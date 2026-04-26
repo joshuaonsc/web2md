@@ -1,11 +1,34 @@
-import requests, sys, re
+import requests, sys, re, os, secrets
+from pathlib import Path
 from datetime import datetime, timezone
+
+UA_CACHE = Path.home() / ".reddit2md_ua"
+
+def get_user_agent():
+    ua = os.environ.get("REDDIT_USER_AGENT")
+    if ua:
+        return ua
+
+    if UA_CACHE.exists():
+        cached = UA_CACHE.read_text().strip()
+        if cached:
+            return cached
+
+    token = secrets.token_hex(8)  # 16-char hex, ~64 bits entropy
+    ua = f"anon-{token}/1.0"
+    UA_CACHE.write_text(ua)
+    print(
+        f"info: generated local User-Agent (saved to {UA_CACHE}). "
+        "Set REDDIT_USER_AGENT env var to override.",
+        file=sys.stderr,
+    )
+    return ua
 
 def fetch(url):
     if "/.json" not in url:
         url = url.rstrip("/") + "/.json"
     url += "?limit=500&raw_json=1"
-    return requests.get(url, headers={"User-Agent": "personal-archive/0.1"}).json()
+    return requests.get(url, headers={"User-Agent": get_user_agent()}).json()
 
 def slugify(title):
     s = title.lower()
