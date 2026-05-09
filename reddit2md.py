@@ -202,10 +202,17 @@ def to_md(data, expand_deep=False):
     if p.get("poll_data"):
         body = (body + "\n\n" if body else "") + render_poll(p["poll_data"])
 
+    url = "https://www.reddit.com" + p["permalink"]
+    recorded = datetime.now().astimezone().isoformat(timespec="seconds")
+
     out = [
         f"# {p['title']}",
         "",
+        f"<{url}>",
+        "",
         f"*u/{p['author']} in r/{p['subreddit']} — {p['score']} pts, {p['num_comments']} comments*",
+        "",
+        f"*Recorded: {recorded}*",
         "",
         body,
         "",
