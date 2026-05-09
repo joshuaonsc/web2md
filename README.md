@@ -33,15 +33,31 @@ To regenerate the cached identifier, delete `~/.reddit2md_ua` and rerun.
 ## Usage
 
 ```bash
-python reddit2md.py "https://www.reddit.com/r/subreddit/comments/abc123/post_title/"
+python reddit2md.py URL [-o DIR] [--expand-deep]
 ```
 
-Quote the URL to prevent shell interpretation of special characters. The script writes a `.md` file named after the post slug to the current directory and prints the filename to stdout.
+Quote the URL to prevent shell interpretation of special characters. The script writes a `.md` file named after the post slug and prints its path to stdout.
+
+**Examples:**
+
+```bash
+# Save to current directory
+python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/"
+
+# Save to a specific directory
+python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/" -o ~/notes
+
+# Recursively fetch deep "continue this thread" branches
+python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/" --expand-deep
+```
+
+Run `python reddit2md.py --help` for the full flag list.
 
 ## Limitations
 
-- Threads with more than ~500 visible comments will contain `[+N collapsed]` markers where Reddit defers loading. Expanding these requires authenticated `/api/morechildren` calls.
-- Unauthenticated requests are rate-limited (~10/min). Use sparingly.
+- Threads with sibling overflow (very long comment lists) contain `[INCOMPLETE: +N sibling comments not fetched]` markers. Expanding these requires authenticated `/api/morechildren` calls and is not currently supported.
+- Without `--expand-deep`, depth-truncated branches show as `[INCOMPLETE: +N comments in continued chain not fetched (re-run with --expand-deep)]`. With the flag, each deep branch costs one additional HTTP request.
+- Unauthenticated requests are rate-limited (~10/min). `--expand-deep` on a thread with many deep chains may hit this limit; failed branches show as `[INCOMPLETE: ... fetch failed: HTTP 429]` rather than crashing.
 - The `poll_data` field is undocumented and may change without notice. Vote counts on live polls are often hidden until close.
 
 ## Notes
