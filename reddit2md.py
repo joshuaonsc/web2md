@@ -399,8 +399,12 @@ def render(node, depth, out, ctx):
 
     d = node["data"]
     indent = "  " * depth
-    body = d["body"].replace("\n", "\n" + indent + "  ")
-    out.append(f"{indent}- **u/{d['author']}** ({d['score']}): {body}")
+    author = d.get("author") or "[unknown]"
+    score = d.get("score", 0)
+    # Some nodes returned by morechildren (or administratively removed comments)
+    # can lack a body; don't let one malformed node abort a long expansion run.
+    body = (d.get("body") or "[unavailable]").replace("\n", "\n" + indent + "  ")
+    out.append(f"{indent}- **u/{author}** ({score}): {body}")
     replies = d.get("replies")
     if isinstance(replies, dict):
         for child in replies["data"]["children"]:
