@@ -14,6 +14,14 @@ import requests
 UA_CACHE = Path.home() / ".reddit2md_ua"
 
 
+class Reddit2MdError(Exception):
+    """Raised for any recoverable failure (bad URL, network error, bad response).
+
+    Replaces the former sys.exit() calls so callers that import this module
+    (e.g. an MCP server wrapper) can catch failures without the process dying.
+    """
+
+
 def get_user_agent():
     ua = os.environ.get("REDDIT_USER_AGENT")
     if ua:
@@ -43,8 +51,8 @@ REDDIT_URL_RE = re.compile(
 
 def validate_url(url):
     if not REDDIT_URL_RE.match(url):
-        sys.exit(
-            f"error: {url!r} is not a valid Reddit thread URL.\n"
+        raise Reddit2MdError(
+            f"{url!r} is not a valid Reddit thread URL.\n"
             f"expected shape: https://www.reddit.com/r/<sub>/comments/<id>/..."
         )
 
@@ -196,15 +204,17 @@ def fetch(url):
     url += "?limit=500&raw_json=1"
     resp, err = _http_get(url)
     if err:
-        sys.exit(f"error: initial fetch failed: {err} ({url})")
+        raise Reddit2MdError(f"initial fetch failed: {err} ({url})")
     try:
         data = resp.json()
     except ValueError:
-        sys.exit(
-            "error: Reddit response was not valid JSON (thread may not exist or be private)"
+        raise Reddit2MdError(
+            "Reddit response was not valid JSON (thread may not exist or be private)"
         )
     if not isinstance(data, list) or len(data) < 2:
-        sys.exit(f"error: unexpected response shape from Reddit: {data!r:.200}")
+        raise Reddit2MdError(
+            f"unexpected response shape from Reddit: {data!r:.200}"
+        )
     return data
 
 
@@ -454,7 +464,11 @@ def to_md(data, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0):
 
 def main():
     args = parse_args()
-    validate_url(args.url)
+
+    try:
+        validate_url(args.url)
+    except Reddit2MdError as e:
+        sys.exit(f"error: {e}")
 
     expand_deep = args.expand_deep or args.full
     expand_wide = args.expand_wide or args.full
@@ -463,14 +477,18 @@ def main():
     if not output_dir.is_dir():
         sys.exit(f"error: output directory does not exist: {output_dir}")
 
-    data = fetch(args.url)
-    title, md = to_md(
-        data,
-        expand_deep=expand_deep,
-        expand_wide=expand_wide,
-        delay=args.delay,
-        buffer=args.buffer,
-    )
+    try:
+        data = fetch(args.url)
+        title, md = to_md(
+            data,
+            expand_deep=expand_deep,
+            expand_wide=expand_wide,
+            delay=args.delay,
+            buffer=args.buffer,
+        )
+    except Reddit2MdError as e:
+        sys.exit(f"error: {e}")
+
     filepath = output_dir / (slugify(title) + ".md")
     with open(filepath, "w", encoding="utf-8") as f:
         f.write(md)
