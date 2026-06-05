@@ -100,7 +100,18 @@ def parse_args():
         type=float,
         default=1.0,
         help="extra seconds added on top of Reddit's reported reset time before "
-             "retrying after a 429, to avoid waking up a hair too early (default: 1.0)",
+             "retrying after a 429, to avoid waking up a hair too early (default: 1.0). "
+             "For the playwright backend, extra wait added on top of --delay after "
+             "each expansion click to absorb slow renders.",
+    )
+    parser.add_argument(
+        "--backend",
+        choices=("playwright", "json"),
+        default="playwright",
+        help="fetching backend. 'playwright' (default) renders the page in "
+             "headless Chromium and scrapes the DOM -- required since Reddit's "
+             "2026-05-31 lockdown of the unauthenticated .json endpoints. 'json' "
+             "is the legacy HTTP fetcher, kept for if/when Reddit rolls that back.",
     )
     return parser.parse_args()
 
@@ -413,7 +424,18 @@ def render(node, depth, out, ctx):
     score = d.get("score", 0)
     # Some nodes returned by morechildren (or administratively removed comments)
     # can lack a body; don't let one malformed node abort a long expansion run.
-    body = (d.get("body") or "[unavailable]").replace("\n", "\n" + indent + "  ")
+    raw = d.get("body") or "[unavailable]"
+    # A multi-paragraph body's continuation lines are indented to the bullet's
+    # content column (marker indent + 2) so CommonMark renders them as further
+    # paragraphs *inside* this comment's list item (aligning with the content
+    # column keeps them paragraphs, never a 4-space code block, at any depth).
+    # Blank separator lines are emitted empty, not padded with trailing
+    # whitespace, which otherwise showed up as ragged indented blank lines.
+    cont = indent + "  "
+    pieces = raw.split("\n")
+    body = pieces[0]
+    for line in pieces[1:]:
+        body += "\n" + (cont + line if line.strip() else "")
     out.append(f"{indent}- **u/{author}** ({score}): {body}")
     replies = d.get("replies")
     if isinstance(replies, dict):
@@ -462,6 +484,71 @@ def to_md(data, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0):
     return p["title"], "\n".join(out)
 
 
+def _append_notes(md, notes):
+    """Append coverage notes so completeness is explicit, never silent.
+
+    The playwright backend reports here both ways: when it can't reach every
+    branch (a click failed, a cap was hit) it says so, and when it fully
+    exhausts expansion it confirms the capture is complete and explains any
+    residual gap versus Reddit's reported count. Either way the caller can
+    trust the result without recounting comments by hand.
+    """
+    if not notes:
+        return md
+    lines = [md, "", "---", "## Coverage Notes", ""]
+    lines += [f"- {n}" for n in notes]
+    return "\n".join(lines)
+
+
+def build_markdown(
+    url,
+    backend="playwright",
+    expand_deep=False,
+    expand_wide=False,
+    delay=2.0,
+    buffer=1.0,
+):
+    """Validate, fetch via the chosen backend, and return (title, markdown).
+
+    Both backends feed the same intermediate listing structure into ``to_md``,
+    so the markdown output is identical regardless of source. The playwright
+    backend expands stubs while scraping, so its tree has no "more" nodes and
+    ``to_md`` is called with expansion off (its HTTP path never triggers).
+
+    The MCP server, which reuses a warm browser, calls ``fetch_playwright_async``
+    directly rather than going through this CLI/library dispatcher.
+    """
+    validate_url(url)
+
+    if backend == "json":
+        data = fetch(url)
+        return to_md(
+            data,
+            expand_deep=expand_deep,
+            expand_wide=expand_wide,
+            delay=delay,
+            buffer=buffer,
+        )
+
+    if backend == "playwright":
+        # Imported here so the json backend has no hard dependency on playwright.
+        from reddit2md_playwright import fetch_playwright
+
+        data, notes = fetch_playwright(
+            url,
+            expand_deep=expand_deep,
+            expand_wide=expand_wide,
+            delay=delay,
+            buffer=buffer,
+        )
+        title, md = to_md(data)
+        return title, _append_notes(md, notes)
+
+    raise Reddit2MdError(
+        f"unknown backend {backend!r} (expected 'playwright' or 'json')"
+    )
+
+
 def main():
     args = parse_args()
 
@@ -478,9 +565,9 @@ def main():
         sys.exit(f"error: output directory does not exist: {output_dir}")
 
     try:
-        data = fetch(args.url)
-        title, md = to_md(
-            data,
+        title, md = build_markdown(
+            args.url,
+            backend=args.backend,
             expand_deep=expand_deep,
             expand_wide=expand_wide,
             delay=args.delay,

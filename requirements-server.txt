@@ -1,2 +1,2 @@
 -r requirements.txt
-mcp
+mcp>=1.0

@@ -1,42 +1,46 @@
 # reddit2md
 
-Convert Reddit threads to a Markdown file for archiving or LLM ingestion. Uses Reddit's public `.json` endpoint, so no API key or OAuth setup is required.
+Convert Reddit threads to a Markdown file for archiving or LLM ingestion. No API key or OAuth setup is required.
+
+> **2026-05-31 migration note.** Reddit disabled unauthenticated access to its `.json` endpoints at the CDN level (every request now returns HTTP 403 "blocked by network security"), and new OAuth app registration is gated behind a manual approval process. reddit2md now defaults to a **Playwright backend** that renders the standard thread page in headless Chromium and scrapes the DOM. The legacy HTTP/JSON backend is preserved behind `--backend json` (CLI) / `backend="json"` (MCP) in case Reddit rolls the lockdown back — it is faster and lighter when it works. Both backends feed the same markdown converter, so output is identical regardless of source.
 
 ## Features
 
-- Renders post body, metadata, and full nested comment tree as Markdown
-- Handles polls (options, vote counts, percentages, close timestamp)
+- Renders post body, metadata, and the full nested comment tree as Markdown
+- Loads Reddit's lazy-rendered comment feed by scrolling, then expands **depth-truncated** ("continue this thread" / "N more replies") and **breadth-truncated** ("more comments" / "load more") branches via `--expand-deep` / `--expand-wide` / `--full`
+- Preserves deleted/removed comments (showing Reddit's placeholder, e.g. "Comment removed by moderator", or falling back to `[deleted]` / `[removed]` if no text remains) and counts them, so reply subthreads beneath a deleted parent are never lost
 - Auto-names the output file from the post title
-- Expands **depth-truncated** branches ("continue this thread") via `--expand-deep`
-- Expands **breadth-truncated** branches ("load more comments") via `--expand-wide`, using the `/api/morechildren` endpoint and reconstructing the reply tree from the flat response
-- Honors Reddit's rate-limit headers: on a `429`, waits until the reported reset (`Retry-After` or `x-ratelimit-reset`) plus a small buffer and retries, rather than failing immediately
-- Marks any branch it still could not fetch with an explicit `[INCOMPLETE: ...]` line, so gaps are always visible instead of silent
+- Reports coverage explicitly — a `## Coverage Notes` section (Playwright) that states whether the capture is complete, or inline `[INCOMPLETE: ...]` markers (legacy JSON) — so nothing is dropped silently
+- Legacy JSON backend additionally renders polls (options, vote counts, percentages, close timestamp) and honors Reddit's rate-limit headers, waiting out a `429` and retrying rather than failing immediately
 
 ## Requirements
 
-- Python 3.8+
-- `requests`
+- Python 3.9+ (the MCP server uses `asyncio.to_thread`)
+- `playwright` (default backend) and `requests` (legacy `--backend json`)
 
 ```bash
-pip install requests
+pip install -r requirements.txt
+playwright install chromium   # one-time download of the Chromium binary
 ```
+
+No session cookies, API keys, or Reddit account credentials are required.
 
 ## Setup
 
-No setup required. On first run, the script generates a random User-Agent string (e.g. `anon-a3f9b2c1d4e5f6a7/1.0`) and caches it at `~/.reddit2md_ua` for reuse on subsequent runs. This isolates your traffic into a stable rate-limit bucket without identifying you.
+The Playwright backend needs the Chromium binary, downloaded once via `playwright install chromium` (see above). Nothing else to configure — page loads use a realistic 1280×800 viewport and a browser-like locale/timezone to reduce bot-detection signals.
 
-To override with a custom User-Agent, set the `REDDIT_USER_AGENT` environment variable:
+The legacy `--backend json` path generates a random User-Agent string (e.g. `anon-a3f9b2c1d4e5f6a7/1.0`) on first use and caches it at `~/.reddit2md_ua`. This isolates your traffic into a stable rate-limit bucket without identifying you. To override it, set `REDDIT_USER_AGENT`:
 
 ```bash
 export REDDIT_USER_AGENT="script:myclient:1.0 (by /u/yourusername)"
 ```
 
-To regenerate the cached identifier, delete `~/.reddit2md_ua` and rerun.
+To regenerate the cached identifier, delete `~/.reddit2md_ua` and rerun. (This affects only the JSON backend; the Playwright backend ignores it.)
 
 ## Usage
 
 ```bash
-python reddit2md.py URL [-o DIR] [--expand-deep] [--expand-wide] [--full] [--delay SECONDS] [--buffer SECONDS]
+python reddit2md.py URL [-o DIR] [--backend {playwright,json}] [--expand-deep] [--expand-wide] [--full] [--delay SECONDS] [--buffer SECONDS]
 ```
 
 Quote the URL to prevent shell interpretation of special characters. The script writes a `.md` file named after the post slug and prints its path to stdout.
@@ -46,11 +50,12 @@ Quote the URL to prevent shell interpretation of special characters. The script 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `-o`, `--output-dir DIR` | `.` | Directory to save the `.md` file. |
-| `--expand-deep` | off | Recursively fetch depth-truncated "continue this thread" branches (one extra request per branch). |
-| `--expand-wide` | off | Fetch breadth-truncated "load more comments" stubs via `morechildren` (batched in groups of 100). This is what fills in `+N sibling comments not fetched`. |
-| `--full` | off | Shorthand for `--expand-deep --expand-wide` (fetch everything; slowest, heaviest on the rate limit). |
-| `--delay SECONDS` | `2.0` | Minimum spacing between expansion requests. Time spent rendering/parsing between requests counts toward this, so the actual wait is only the remainder. Raise it if you keep hitting `429`; lower it toward `0` only if authenticated. |
-| `--buffer SECONDS` | `1.0` | Extra seconds added on top of Reddit's reported reset before retrying after a `429`, so the script resumes just after the window clears instead of a hair too early. |
+| `--backend {playwright,json}` | `playwright` | Fetching backend. `playwright` renders the page in headless Chromium and scrapes the DOM (required since the 2026-05-31 lockdown). `json` is the legacy HTTP fetcher, kept for if/when Reddit restores the `.json` endpoints. |
+| `--expand-deep` | off | Expand depth-truncated branches. Playwright clicks inline "N more replies" stubs and, for chains past Reddit's depth cutoff, navigates the "continue this thread" permalink pages and merges their subtrees back into the tree. The JSON backend refetches each branch. |
+| `--expand-wide` | off | Expand breadth-truncated "load more comments" stubs. Playwright clicks them; the JSON backend uses `morechildren` (batched in groups of 100). This is what fills in `+N sibling comments not fetched`. |
+| `--full` | off | Shorthand for `--expand-deep --expand-wide` (fetch everything; slowest). |
+| `--delay SECONDS` | `2.0` | **Playwright:** seconds to wait between expansion clicks, to avoid tripping client-side rate limiting / bot detection. **JSON:** minimum spacing between expansion requests (elapsed render/parse time counts toward it); raise it if you keep hitting `429`. |
+| `--buffer SECONDS` | `1.0` | **Playwright:** extra seconds added on top of `--delay` after each expansion click to absorb slow renders. **JSON:** extra seconds added on top of Reddit's reported reset before retrying after a `429`. |
 
 Run `python reddit2md.py --help` for the generated flag list.
 
@@ -66,13 +71,38 @@ python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/
 # Fetch deep "continue this thread" branches only
 python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/" --expand-deep
 
-# Fetch everything, with conservative pacing for the unauthenticated rate limit
+# Fetch everything (clicks every "more replies" / "more comments" stub)
 python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/" --full --delay 3 --buffer 2
+
+# Use the legacy JSON backend (only works if Reddit restores .json access)
+python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/" --full --backend json
 ```
 
-## Incompleteness markers
+## MCP Server
 
-The script never drops comments silently. Anything it does not fetch is written into the Markdown as one of:
+`server.py` exposes the converter as an [MCP](https://modelcontextprotocol.io) tool (`reddit_to_markdown`) via a FastMCP server, so an MCP client (e.g. Claude) can scrape a thread on demand. The tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns the markdown (plus the `## Coverage Notes`, and a processing log when one was produced).
+
+```bash
+pip install -r requirements-server.txt   # installs mcp on top of requirements.txt
+playwright install chromium
+python server.py                          # serves streamable-http on 0.0.0.0:3000
+```
+
+The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. `start-reddit2md.sh` is a convenience launcher that activates the virtualenv, runs the server under `caffeinate`, and opens a `cloudflared` tunnel for remote access — adapt its hardcoded paths (virtualenv location, repo path, tunnel name) to your machine.
+
+## Coverage notes
+
+The tool never drops comments silently, and it always tells you whether the scrape is complete.
+
+**Playwright backend.** Each cycle the tool scrolls to pull in Reddit's lazy-loaded comment feed and (with `--expand-deep`/`--expand-wide`/`--full`) clicks "more replies"/"more comments" stubs, repeating until two consecutive cycles add no new comments (the tree has settled) or a 50-cycle safety limit is hit. With `--expand-deep`, it then follows every "continue this thread" permalink page (recursively, up to a 150-page cap) and merges those subtrees in. It then appends a `## Coverage Notes` section containing **exactly one** completeness marker (so completeness can be read mechanically, never inferred):
+
+- **Complete** (`all expansion controls exhausted`) — a fully-expanded run (`--expand-deep`/`--full`) that hit no limits. When the captured count is notably below Reddit's reported count, the note attributes the gap to deleted/removed/ghost comments Reddit doesn't render, *not* missed content. (This matters because Reddit's reported count always runs higher than what renders, so a raw count comparison is misleading — completeness, not the count, is the thing to check.)
+- **Incomplete** (`expansion incomplete (…)`) — a cap was hit, a stub stalled, or a deep-link failed to load; real comments may be missing and re-running often recovers them.
+- **Not fully expanded** (`depth expansion not requested`) — you scraped without `--expand-deep`/`--full`, so "continue this thread" branches weren't followed; re-run with it for complete coverage.
+
+An informational `Followed N 'continue this thread' deep-link(s)` line may appear *in addition to* the marker, never instead of it.
+
+**JSON backend (legacy).** Anything it does not fetch is written inline as one of:
 
 - `[INCOMPLETE: +N sibling comments not fetched (re-run with --expand-wide)]` — a "load more comments" stub left unexpanded because `--expand-wide`/`--full` was not set.
 - `[INCOMPLETE: +N comments in continued chain not fetched (re-run with --expand-deep)]` — a "continue this thread" stub left unexpanded because `--expand-deep`/`--full` was not set.
@@ -80,11 +110,13 @@ The script never drops comments silently. Anything it does not fetch is written 
 
 ## Limitations
 
-- **Unauthenticated rate limit.** Reddit aggressively rate-limits the unauthenticated `.json` endpoint; the exact ceiling isn't published and appears to allow some burst before throttling (an observed run got roughly 75 requests through before the first `429`). `--full` on a large thread issues many requests and will be slow. The script honors `Retry-After`/`x-ratelimit-reset` and retries (up to 6 times per request) with a buffer, so transient throttling self-recovers; only branches that still fail after retries are left as `fetch failed: HTTP 429` markers.
-- **No OAuth.** Authenticating with a registered Reddit app would raise the ceiling to ~100 requests/min and make `--full` far faster, but it is not currently implemented. Unauthenticated `.json` responses also do not always include the `x-ratelimit-*` headers, so reset-aware timing is most accurate when those headers are present.
-- **No resume/caching.** Each run rebuilds the entire file from scratch and re-fetches everything; there is no incremental resume from a previous partial run.
-- **`morechildren` counts are approximate.** Reddit's `+N` count includes nested descendants, so a successful expansion may return fewer top-level siblings than `N`; the remainder come back as further nested stubs (which are expanded recursively) or were deleted. This is expected, not data loss.
-- **Polls.** The `poll_data` field is undocumented and may change without notice. Vote counts on live polls are often hidden until close.
+- **Playwright is slower per page.** A headless render is ~3–10 s per thread versus ~200 ms for the old JSON fetch; `--full` adds a `--delay`-paced click for every expansion stub, and `--expand-deep` loads a full extra page for each "continue this thread" continuation — so a deeply-threaded mega-post can take minutes. This is expected; the MCP server keeps one Chromium instance warm across calls to avoid repeated cold-starts.
+- **DOM scraping is markup-dependent.** Extraction targets Reddit's current `<shreddit-*>` web components. If Reddit ships a markup change, the selectors in `reddit2md_playwright.py` may need updating; a failed render surfaces as a structured error or an empty/partial result with notes, not silent garbage.
+- **Bot detection.** If Reddit serves a login wall, CAPTCHA, or block interstitial, the Playwright backend detects it and returns a structured failure rather than garbage HTML.
+- **Comment-count delta.** With `--expand-deep`/`--full`, the Playwright backend follows "continue this thread" deep-link pages (recursively, up to a 150-page cap), so a fully-expanded scrape should land close to Reddit's reported count. The residual shortfall is mostly deleted/removed comments (preserved, but Reddit may tally them differently). On extremely large threads the deep-link cap can still leave the deepest branches truncated; whenever the captured count falls notably short — or the cap is hit — the tool appends a coverage note saying so.
+- **Polls.** The Playwright backend does not currently extract poll results (the legacy JSON backend did, via the undocumented `poll_data` field).
+- **No resume/caching.** Each run rebuilds the entire file from scratch; there is no incremental resume from a previous partial run.
+- **Legacy JSON backend rate limits.** When usable, `--backend json` is subject to Reddit's unauthenticated rate limit: it honors `Retry-After`/`x-ratelimit-reset` and retries (up to 6 times per request) with a buffer, leaving only branches that still fail as `fetch failed: HTTP 429` markers. As of 2026-05-31 this backend returns HTTP 403 for all requests.
 
 ## Notes
 

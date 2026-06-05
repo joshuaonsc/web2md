@@ -1,0 +1,934 @@
+"""Playwright-based fetching backend for reddit2md.
+
+As of 2026-05-31 Reddit returns HTTP 403 ("blocked by network security") for
+all unauthenticated requests to the ``.json`` endpoints, and new OAuth app
+registration is gated behind a manual approval process. The legacy HTTP/JSON
+fetcher in ``reddit2md.py`` is therefore broken at the network layer and cannot
+be fixed by tweaking headers.
+
+This module renders the standard Reddit thread page in a headless Chromium
+instance, clicks the interactive "more replies" / "more comments" stubs to
+expand the tree, and scrapes the DOM. Crucially, it emits the *same*
+intermediate data structure that the legacy ``fetch()`` produces -- a two-element
+Reddit "listing" list -- so the downstream ``to_md()`` / ``render()`` markdown
+conversion requires zero changes. Only the data *source* differs.
+
+The legacy JSON fetcher is intentionally left untouched in ``reddit2md.py``:
+it is faster and simpler if Reddit ever rolls back the lockdown, and it remains
+the reference implementation for the data model this module reconstructs.
+"""
+
+import asyncio
+import sys
+from urllib.parse import urlparse
+
+from reddit2md import Reddit2MdError, validate_url
+
+# --------------------------------------------------------------------------- #
+# Tuning constants
+# --------------------------------------------------------------------------- #
+
+INITIAL_LOAD_TIMEOUT_MS = 60_000      # global page-load deadline (req. §5)
+COMMENT_WAIT_TIMEOUT_MS = 60_000      # wait for the comment section to render
+EXPANSION_CLICK_TIMEOUT_MS = 10_000   # per-expansion-click deadline (req. §5)
+MAX_EXPANSION_CYCLES = 50             # infinite-loop guard on mega-threads
+MAX_DEEPLINK_FETCHES = 150            # cap on "continue this thread" pages visited
+
+VIEWPORT = {"width": 1280, "height": 800}
+LOCALE = "en-US"
+TIMEZONE = "America/New_York"
+USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+
+# Shreddit (Reddit's current React/web-component SPA) renders comments as
+# <shreddit-comment> custom elements; older/fallback markup uses a testid.
+COMMENT_SELECTOR = "shreddit-comment, [data-testid='comment']"
+POST_SELECTOR = "shreddit-post, [data-testid='post-container']"
+
+# Signals that we got an interstitial instead of the thread (req. §5).
+BLOCK_SIGNALS = (
+    "blocked by network security",
+    "whoa there, pardner",
+    "you've been blocked",
+    "verify you are a human",
+    "complete the captcha",
+)
+
+
+# --------------------------------------------------------------------------- #
+# In-browser extraction (runs inside the page via page.evaluate)
+# --------------------------------------------------------------------------- #
+#
+# Returns a plain JSON object: {"post": {...}, "comments": [flat list]}.
+# Each comment carries its `parentid`; the Python side rebuilds the parent/child
+# tree from `parentid` alone (authoritative and order-independent). A `depth`
+# attribute is also captured for reference but is NOT used for tree-building.
+
+_EXTRACT_JS = r"""
+() => {
+  // --- HTML -> lightweight markdown, preserving paragraphs and links ------
+  function serialize(node) {
+    if (!node) return "";
+    let out = "";
+    node.childNodes.forEach((child) => {
+      if (child.nodeType === Node.TEXT_NODE) {
+        out += child.textContent;
+        return;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = child.tagName.toLowerCase();
+      const inner = serialize(child);
+      switch (tag) {
+        case "a": {
+          const href = child.getAttribute("href") || "";
+          out += href ? `[${inner}](${href})` : inner;
+          break;
+        }
+        case "strong":
+        case "b":
+          out += `**${inner}**`;
+          break;
+        case "em":
+        case "i":
+          out += `*${inner}*`;
+          break;
+        case "code":
+          out += "`" + inner + "`";
+          break;
+        case "pre":
+          out += "\n\n```\n" + child.textContent.replace(/\n+$/, "") + "\n```\n\n";
+          break;
+        case "blockquote":
+          out += "\n\n> " + inner.trim().replace(/\n/g, "\n> ") + "\n\n";
+          break;
+        case "li":
+          out += "\n- " + inner.trim();
+          break;
+        case "ul":
+        case "ol":
+          out += "\n" + inner + "\n";
+          break;
+        case "br":
+          out += "\n";
+          break;
+        case "shreddit-comment":
+          // Never descend into a nested child comment -- its body belongs to
+          // that child, not this one. (Shreddit nests replies in the DOM.)
+          break;
+        case "p":
+        case "div":
+          out += "\n\n" + inner + "\n\n";
+          break;
+        default:
+          out += inner;
+      }
+    });
+    return out;
+  }
+
+  function clean(text) {
+    // Collapse the runaway blank lines that the block rules above can produce,
+    // then trim. Paragraph breaks survive as single "\n\n".
+    return text
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function commentBody(el) {
+    // Shreddit puts the rendered comment in a [slot="comment"] container with
+    // the markdown in a `.md` div. Crucially, child replies are nested as
+    // <shreddit-comment> DOM descendants, so a naive querySelector('.md') on a
+    // bodyless comment (e.g. [deleted]/[removed]) would grab a *child's* body
+    // and duplicate it at the parent's depth. Scope to containers whose nearest
+    // shreddit-comment ancestor is THIS element, so we only ever read its own.
+    const candidates = el.querySelectorAll('[slot="comment"], .md');
+    for (const node of candidates) {
+      if (node.closest("shreddit-comment") !== el) continue;  // belongs to a child
+      const md = node.querySelector(".md") || node;
+      if (md.closest("shreddit-comment") !== el) continue;
+      return clean(serialize(md));
+    }
+    return "";  // bodyless; the caller substitutes [deleted]/[removed]
+  }
+
+  // --- Post metadata -------------------------------------------------------
+  const postEl = document.querySelector("shreddit-post");
+  let post = {};
+  if (postEl) {
+    const subPrefixed =
+      postEl.getAttribute("subreddit-prefixed-name") || ""; // "r/python"
+    const titleEl =
+      postEl.querySelector('[slot="title"]') ||
+      document.querySelector("h1");
+    const bodyEl =
+      postEl.querySelector('[slot="text-body"]') ||
+      postEl.querySelector(".md");
+    post = {
+      id: (postEl.getAttribute("id") || "").replace(/^t3_/, ""),
+      title: (titleEl ? titleEl.textContent : "").trim(),
+      author: postEl.getAttribute("author") || "[unknown]",
+      subreddit: subPrefixed.replace(/^r\//, ""),
+      score: parseInt(postEl.getAttribute("score") || "0", 10) || 0,
+      num_comments:
+        parseInt(postEl.getAttribute("comment-count") || "0", 10) || 0,
+      created: postEl.getAttribute("created-timestamp") || "",
+      selftext: bodyEl ? clean(serialize(bodyEl)) : "",
+    };
+  } else {
+    const h1 = document.querySelector("h1");
+    post = { title: h1 ? h1.textContent.trim() : "", selftext: "" };
+  }
+
+  // --- Comments (flat list) ------------------------------------------------
+  // Every <shreddit-comment> is captured, INCLUDING deleted/removed ones: they
+  // still anchor real reply subthreads, so dropping them would orphan or lose
+  // their children. querySelectorAll returns each element once; the tree is
+  // rebuilt Python-side from each comment's `parentid`.
+  const comments = [];
+  document.querySelectorAll("shreddit-comment").forEach((el) => {
+    const thingid = el.getAttribute("thingid") || "";
+    const timeEl = el.querySelector("time");
+    const author = el.getAttribute("author") || "[unknown]";
+    let body = commentBody(el);
+    if (!body) {
+      // Bodyless comment = deleted or removed. Emit the same literal markers
+      // Reddit's JSON used so the markdown matches the legacy format and the
+      // node is clearly a deleted comment (whose replies still follow) rather
+      // than looking like an extraction miss. User-deleted comments lose their
+      // author ("[deleted]"); mod-removed ones keep it but blank the body.
+      const deleted =
+        author === "[deleted]" ||
+        el.hasAttribute("is-comment-deleted") ||
+        el.getAttribute("is-author-deleted") === "true" ||
+        el.getAttribute("deleted") === "true";
+      body = deleted ? "[deleted]" : "[removed]";
+    }
+    comments.push({
+      name: thingid,
+      parent_id: el.getAttribute("parentid") || "",
+      author: author,
+      score: parseInt(el.getAttribute("score") || "0", 10) || 0,
+      depth: parseInt(el.getAttribute("depth") || "0", 10) || 0,
+      created: timeEl ? timeEl.getAttribute("datetime") || "" : "",
+      body: body,
+    });
+  });
+
+  return { post, comments };
+}
+"""
+
+# Clicks every visible "expand" control matching the enabled categories and
+# returns how many it clicked. Categorising by button text lets `expand_deep`
+# and `expand_wide` stay independent, matching the legacy flags.
+_EXPAND_JS = r"""
+(opts) => {
+  const deepRe = /more repl|continue this thread|continue thread/i;
+  const wideRe = /more comment|load more|view more comment|view entire/i;
+  const candidates = document.querySelectorAll(
+    "button, a, summary, faceplate-partial [role='button'], faceplate-partial button"
+  );
+  let clicked = 0;
+  candidates.forEach((el) => {
+    // Click each control at most once. A real "load more" stub is replaced by
+    // the comments it loads, so it won't be seen again; but a false-positive
+    // match (a toggle, a nav link, an already-collapsed thread control) would
+    // otherwise be re-clicked every cycle forever, freezing the loop. Marking
+    // it the first time we touch it lets the loop actually settle.
+    if (el.dataset.r2mdClicked) return;
+    const txt = (el.textContent || "").trim();
+    if (!txt) return;
+    const isDeep = deepRe.test(txt);
+    const isWide = wideRe.test(txt);
+    if (!isDeep && !isWide) return;
+    if (isDeep && !opts.deep) return;
+    if (isWide && !opts.wide) return;
+    // A "continue this thread" continuation is an <a> linking to a comment
+    // permalink: clicking it would NAVIGATE the page away, dropping every other
+    // comment. These are followed separately (see _DEEPLINKS_JS); never click
+    // them here. Inline "load more" stubs are <button>s, which are fine.
+    if (el.tagName === "A" &&
+        /\/comments\/[^/]+\/comment\//i.test(el.getAttribute("href") || "")) {
+      return;
+    }
+    // Skip things already collapsed/hidden.
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+    el.dataset.r2mdClicked = "1";
+    el.scrollIntoView({ block: "center" });
+    el.click();
+    clicked += 1;
+  });
+  return clicked;
+}
+"""
+
+# Scroll to the bottom repeatedly within a single pass. Reddit's shreddit feed
+# only server-renders a handful of comments and lazy-loads the rest via
+# intersection-observer-driven <faceplate-partial> sentinels near the current
+# bottom -- so without scrolling, querySelectorAll('shreddit-comment') sees only
+# those first few. Each jump to the new scrollHeight reveals the next batch;
+# we stop once the height stops growing (this pass loaded nothing new).
+_SCROLL_JS = r"""
+async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let last = 0;
+  for (let i = 0; i < 40; i++) {
+    window.scrollTo(0, document.body.scrollHeight);
+    await sleep(150);
+    const h = document.body.scrollHeight;
+    if (h === last) break;
+    last = h;
+  }
+  // Nudge back up a little so the next pass can re-trigger a sentinel that
+  // only fires on a fresh downward scroll.
+  window.scrollTo(0, Math.max(0, document.body.scrollHeight - window.innerHeight * 2));
+}
+"""
+
+_COUNT_JS = "() => document.querySelectorAll('shreddit-comment').length"
+
+# Collect "continue this thread" continuation links currently in the DOM. Once a
+# reply chain passes Reddit's depth cutoff, shreddit stops rendering inline
+# "load more" buttons and instead links to a focused permalink page
+# (/r/<sub>/comments/<postid>/comment/<commentid>/) that re-roots at that comment
+# and renders its subtree. We follow those links to recover the buried replies.
+# Filtering by link text avoids grabbing ordinary comment permalinks (the
+# timestamp/share links share the same URL shape but don't say "more replies").
+_DEEPLINKS_JS = r"""
+() => {
+  const re = /more repl|continue (this )?thread/i;
+  const hrefRe = /\/comments\/[^/]+\/comment\//i;
+  const out = [];
+  const seen = new Set();
+  document.querySelectorAll("a[href]").forEach((a) => {
+    const txt = (a.textContent || "").trim();
+    const href = a.getAttribute("href") || "";
+    if (!re.test(txt) || !hrefRe.test(href)) return;
+    let abs;
+    try { abs = new URL(href, location.origin).href; } catch (e) { return; }
+    const key = new URL(abs).pathname;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(abs);
+  });
+  return out;
+}
+"""
+
+
+# --------------------------------------------------------------------------- #
+# Tree assembly: flat depth-tagged list -> Reddit "listing" data structure
+# --------------------------------------------------------------------------- #
+
+
+def _build_listing(post, comments, url):
+    """Turn the scraped dict into the exact shape ``to_md()`` expects.
+
+    ``to_md()`` reads:
+        data[0]["data"]["children"][0]["data"]      -> post fields
+        data[1]["data"]["children"]                  -> comment node tree
+    and each comment node is {"kind": "t1", "data": {... "replies": ...}}.
+    Because the Playwright path expands stubs *before* extraction, the tree
+    contains no "more" nodes, so ``render()`` never takes its HTTP path.
+    """
+    parsed = urlparse(url)
+    # Fall back to URL-derived values so the markdown header is always sane even
+    # if a particular attribute was missing from the DOM.
+    path_parts = [p for p in parsed.path.split("/") if p]
+    url_sub = ""
+    url_id = ""
+    if "r" in path_parts:
+        i = path_parts.index("r")
+        if i + 1 < len(path_parts):
+            url_sub = path_parts[i + 1]
+    if "comments" in path_parts:
+        i = path_parts.index("comments")
+        if i + 1 < len(path_parts):
+            url_id = path_parts[i + 1]
+
+    post_data = {
+        "id": post.get("id") or url_id,
+        "title": post.get("title") or "[untitled]",
+        "author": post.get("author") or "[unknown]",
+        "subreddit": post.get("subreddit") or url_sub,
+        "score": post.get("score", 0),
+        "num_comments": post.get("num_comments", 0),
+        "selftext": post.get("selftext", ""),
+        "permalink": parsed.path or f"/r/{url_sub}/comments/{url_id}/",
+    }
+
+    # Rebuild the parent/child tree purely from `parentid` (each shreddit comment
+    # carries its parent's thingid, or the t3_ post for top-level). parentid is
+    # authoritative and order-independent, so two passes -- build a name->node
+    # index first, then attach -- resolve the tree regardless of the order
+    # comments arrived in, including focused "continue this thread" pages merged
+    # in later. We deliberately do NOT fall back to the DOM `depth` attribute:
+    # after a deep-link merge each page's depths are page-relative (a focused
+    # page re-roots its target comment at depth 0), so a depth heuristic would
+    # misplace nodes. A comment whose parentid resolves to no captured comment
+    # (a genuine orphan, or a t3_ top-level) becomes a root.
+    nodes = []
+    by_name = {}
+    for c in comments:
+        node = {
+            "kind": "t1",
+            "data": {
+                "name": c.get("name", ""),
+                "author": c.get("author", "[unknown]"),
+                "score": c.get("score", 0),
+                "body": c.get("body", ""),
+                "created": c.get("created", ""),
+                "replies": "",
+            },
+        }
+        nodes.append((node, c.get("parent_id", "")))
+        if node["data"]["name"]:
+            by_name[node["data"]["name"]] = node
+
+    def add_child(parent_node, child_node):
+        if not isinstance(parent_node["data"]["replies"], dict):
+            parent_node["data"]["replies"] = {"data": {"children": []}}
+        parent_node["data"]["replies"]["data"]["children"].append(child_node)
+
+    roots = []
+    for node, parent_id in nodes:
+        parent_node = by_name.get(parent_id)  # None for t3_ post or an orphan
+        if parent_node is not None:
+            add_child(parent_node, node)
+        else:
+            roots.append(node)
+
+    return [
+        {"data": {"children": [{"data": post_data}]}},
+        {"data": {"children": roots}},
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# Coverage reporting
+# --------------------------------------------------------------------------- #
+
+# Substrings that mark a captured comment as deleted/removed (Reddit's own
+# placeholder text, or our [deleted]/[removed] fallback when there was no body).
+_DELETED_MARKERS = (
+    "[deleted]",
+    "[removed]",
+    "comment removed",
+    "comment deleted",
+    "removed by moderator",
+    "deleted by user",
+    "removed by reddit",
+)
+
+
+def _add_reason(state, reason):
+    """Record a distinct incompleteness reason (deduped) on the run state."""
+    reasons = state.setdefault("reasons", [])
+    if reason not in reasons:
+        reasons.append(reason)
+
+
+def _is_deleted_comment(c):
+    # `author` is already a bare handle (no "u/" prefix). Do NOT str.lstrip("u/")
+    # here -- lstrip strips a CHARACTER SET, so it would mangle handles starting
+    # with 'u' (e.g. "username" -> "sername").
+    author = (c.get("author") or "").strip().lower()
+    if author == "[deleted]":
+        return True
+    body = (c.get("body") or "").strip().lower()
+    return any(m in body for m in _DELETED_MARKERS)
+
+
+def _append_coverage_note(notes, post, comments, state, expand_deep):
+    """Report coverage in concise, technical terms for an LLM consumer.
+
+    Completeness, not raw count, is the signal: Reddit's reported comment-count
+    includes deleted/removed/ghost comments that never render, so scraped-vs-
+    reported always shows a gap. If every expansion control was exhausted the
+    gap is Reddit-side; if a cap, a stalled stub, or a failed 'continue this
+    thread' deep-link stopped expansion short, renderable comments may be missing.
+
+    Always appends EXACTLY ONE completeness marker so it can be detected
+    mechanically: "expansion incomplete (...)", "depth expansion not requested",
+    or "all expansion controls exhausted" (the clean fully-expanded case). The
+    informational "Followed N ..." line, when present, is in addition to the
+    marker, never instead of it.
+    """
+    reported = post.get("num_comments", 0) or 0
+    scraped_n = len(comments)
+    deleted_n = sum(1 for c in comments if _is_deleted_comment(c))
+
+    followed = state.get("deeplinks_followed", 0)
+    if followed:
+        notes.append(
+            f"Followed {followed} 'continue this thread' deep-link(s) to recover "
+            "nested replies."
+        )
+
+    reasons = list(state.get("reasons", []))
+    if state.get("deeplink_capped"):
+        reasons.append(
+            f"hit the {MAX_DEEPLINK_FETCHES} 'continue this thread' deep-link cap"
+        )
+    failed = state.get("deeplink_failed", 0)
+    if failed:
+        reasons.append(
+            f"{failed} 'continue this thread' deep-link page(s) failed to load"
+        )
+
+    # Incomplete: something stopped expansion short -> real comments may be missing.
+    if reasons:
+        notes.append(
+            f"{scraped_n} comments captured of {reported} reported; expansion "
+            f"incomplete ({'; '.join(reasons)}). Renderable comments may be "
+            "missing; re-running may recover them."
+        )
+        return
+
+    # Past the incompleteness check the scrape settled cleanly. Emit exactly one
+    # completeness marker UNCONDITIONALLY (no early return), so protocol-driven
+    # validation can read completeness mechanically and never has to infer it
+    # from the per-cycle log. Count phrasing adapts to whether Reddit's reported
+    # count was available.
+    tally = (
+        f"{scraped_n} comments captured of {reported} reported"
+        if reported
+        else f"{scraped_n} comments captured"
+    )
+    gap = reported - scraped_n
+    notable_gap = reported >= 10 and scraped_n < reported * 0.85
+
+    # Depth not requested: 'continue this thread' deep-links were left unfollowed,
+    # so full-depth coverage can't be claimed even if the top-level feed settled.
+    if not expand_deep:
+        if notable_gap:
+            notes.append(
+                f"{tally}; depth expansion not requested, so the {gap}-comment "
+                "gap may include unfollowed 'continue this thread' deep-links and "
+                "inline 'more replies' stubs. Re-run with depth expansion "
+                "(full / expand_deep) for complete coverage."
+            )
+        else:
+            notes.append(
+                f"{tally}; depth expansion not requested (run with full / "
+                "expand_deep to also follow 'continue this thread' deep-links)."
+            )
+        return
+
+    # Fully-expanded run with no incompleteness reasons: every expansion control
+    # was exhausted, so the capture is complete. When the gap is notable,
+    # attribute it to Reddit-side ghosts.
+    head = (
+        f"{tally}; all expansion controls exhausted (no 'more replies', "
+        "'load more', or 'continue this thread' deep-links remaining)."
+    )
+    if notable_gap:
+        extra = (
+            f"; includes {deleted_n} deleted/removed placeholder comment(s)"
+            if deleted_n
+            else ""
+        )
+        notes.append(
+            f"{head} {gap}-comment gap possibly attributable to deleted/removed/"
+            f"ghost comments not rendered by Reddit{extra}."
+        )
+    else:
+        notes.append(f"{head} Capture complete.")
+
+
+# --------------------------------------------------------------------------- #
+# Browser management
+# --------------------------------------------------------------------------- #
+
+
+class PlaywrightFetcher:
+    """Owns a warm Chromium browser + context, reused across fetch calls.
+
+    The MCP server keeps one instance alive for its whole session so each
+    scrape avoids Chromium cold-start (req. §6). The CLI creates a throwaway
+    instance per invocation. All async, so a single instance must be driven
+    from one event loop (which is how both callers use it).
+    """
+
+    def __init__(self):
+        self._pw = None
+        self._browser = None
+        self._context = None
+        self._lock = asyncio.Lock()
+
+    async def _ensure_context(self):
+        if self._context is not None:
+            return
+        # Imported lazily so the module imports fine even before
+        # `playwright install chromium` has been run; the error only surfaces
+        # when someone actually selects the playwright backend.
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as e:
+            raise Reddit2MdError(
+                "the 'playwright' package is not installed. Install it with "
+                "`pip install playwright` and `playwright install chromium`."
+            ) from e
+
+        self._pw = await async_playwright().start()
+        self._browser = await self._pw.chromium.launch(headless=True)
+        self._context = await self._browser.new_context(
+            viewport=VIEWPORT,
+            locale=LOCALE,
+            timezone_id=TIMEZONE,
+            user_agent=USER_AGENT,
+        )
+
+    async def close(self):
+        # Best-effort teardown; ignore errors so shutdown never raises.
+        for closer in (
+            getattr(self._context, "close", None),
+            getattr(self._browser, "close", None),
+            getattr(self._pw, "stop", None),
+        ):
+            if closer is None:
+                continue
+            try:
+                await closer()
+            except Exception:  # noqa: BLE001 - teardown must not raise
+                pass
+        self._context = self._browser = self._pw = None
+
+    async def fetch(self, url, expand_deep, expand_wide, delay, buffer):
+        """Render `url`, expand stubs, scrape -> (listing_data, notes).
+
+        `notes` is a list of human-readable warnings about partial expansion;
+        the caller appends them to the markdown so gaps are never silent.
+        Raises Reddit2MdError on hard failures (load error, bot wall).
+        """
+        notes = []
+        # Serialise concurrent calls onto the shared context: one page at a
+        # time keeps memory bounded and avoids cross-talk between scrapes. The
+        # lock also guards _ensure_context, so a first-use race between two
+        # concurrent calls can't launch (and leak) two browsers.
+        async with self._lock:
+            await self._ensure_context()
+            page = await self._context.new_page()
+            page.set_default_timeout(EXPANSION_CLICK_TIMEOUT_MS)
+            try:
+                return await self._fetch_on_page(
+                    page, url, expand_deep, expand_wide, delay, buffer, notes
+                )
+            finally:
+                try:
+                    await page.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    async def _fetch_on_page(
+        self, page, url, expand_deep, expand_wide, delay, buffer, notes
+    ):
+        # `state` accumulates completeness signals across the main page and every
+        # deep-link page, so the coverage note can distinguish "we exhausted
+        # every expansion control" (residual gap is Reddit-side ghosts) from "we
+        # hit a limit and may have missed real content".
+        state = {
+            "reasons": [],          # distinct incompleteness reasons, if any
+            "deeplinks_followed": 0,
+            "deeplink_failed": 0,
+            "deeplink_capped": False,
+        }
+
+        # 1. Load + scrape the main thread page.
+        scraped = await self._open_and_scrape(
+            page, url, expand_deep, expand_wide, delay, buffer, notes, state
+        )
+        post = scraped.get("post", {})
+        comments = list(scraped.get("comments", []))
+
+        # 2. Follow "continue this thread" deep-links (depth expansion). Once a
+        # reply chain passes Reddit's depth cutoff, the rest of the subtree lives
+        # on a focused permalink page rather than behind an in-page click, so we
+        # visit each, scrape its subtree, and merge. The merge is purely by
+        # thingid/parentid (see _build_listing), so a focused page's re-rooted
+        # comments slot back into the main tree at their true position.
+        if expand_deep:
+            await self._follow_deeplinks(
+                page, url, comments, expand_deep, expand_wide, delay, buffer, state
+            )
+
+        # 3. Report coverage in terms the caller can trust without recounting.
+        _append_coverage_note(notes, post, comments, state, expand_deep)
+
+        data = _build_listing(post, comments, url)
+        return data, notes
+
+    async def _open_and_scrape(
+        self, page, url, deep, wide, delay, buffer, notes, state
+    ):
+        """Navigate to `url`, load/expand the comment feed, and extract it.
+
+        Shared by the main thread page and every "continue this thread" focused
+        permalink page. Raises Reddit2MdError on hard failures (load error, bot
+        wall, post never rendered); returns the raw scraped dict on success.
+        """
+        from playwright.async_api import Error as PWError
+        from playwright.async_api import TimeoutError as PWTimeout
+
+        # --- Navigate -------------------------------------------------------
+        try:
+            resp = await page.goto(
+                url, wait_until="domcontentloaded", timeout=INITIAL_LOAD_TIMEOUT_MS
+            )
+        except PWTimeout as e:
+            raise Reddit2MdError(f"page load timed out after "
+                                 f"{INITIAL_LOAD_TIMEOUT_MS // 1000}s: {url}") from e
+        except PWError as e:
+            raise Reddit2MdError(f"page navigation failed: {e} ({url})") from e
+
+        status = resp.status if resp is not None else None
+        if status is not None and status >= 400:
+            raise Reddit2MdError(f"HTTP {status} loading {url}")
+
+        # --- Bot-wall / login / captcha detection (req. §5) -----------------
+        await self._assert_not_blocked(page, status, url)
+
+        # --- Wait for the comment section (req. §1) -------------------------
+        try:
+            await page.wait_for_selector(POST_SELECTOR, timeout=COMMENT_WAIT_TIMEOUT_MS)
+        except PWTimeout:
+            # Re-check for a bot wall that rendered late, else report cleanly.
+            await self._assert_not_blocked(page, status, url)
+            raise Reddit2MdError(
+                f"post content never rendered within "
+                f"{COMMENT_WAIT_TIMEOUT_MS // 1000}s (possible bot wall or removed thread): {url}"
+            )
+        try:
+            await page.wait_for_selector(
+                COMMENT_SELECTOR, timeout=COMMENT_WAIT_TIMEOUT_MS
+            )
+        except PWTimeout:
+            # A thread legitimately can have zero comments; proceed empty.
+            notes.append("no comments rendered (thread may have none)")
+
+        # --- Load + expand the comment tree (req. §1, §2) -------------------
+        # Always run: scrolling is what pulls Reddit's lazy-loaded comment feed
+        # into the DOM (the initial render only contains a few comments), so it
+        # is needed even without expansion. The expand_* flags only gate the
+        # clicking of "more replies" / "more comments" stubs inside the loop.
+        await self._load_comments(page, deep, wide, delay, buffer, state)
+
+        # --- Scrape ---------------------------------------------------------
+        try:
+            return await page.evaluate(_EXTRACT_JS)
+        except PWError as e:
+            raise Reddit2MdError(f"DOM extraction failed: {e} ({url})") from e
+
+    async def _follow_deeplinks(
+        self, page, main_url, comments, deep, wide, delay, buffer, state
+    ):
+        """Breadth-first walk the "continue this thread" permalink pages.
+
+        `comments` is mutated in place: every newly-seen comment (deduped by
+        thingid) is appended, so the caller can build one tree from the whole
+        set. A focused page is discovered, visited once, and may itself reveal
+        further deep-links (deeper cutoffs), which are enqueued. Bounded by
+        MAX_DEEPLINK_FETCHES and a visited set so mega-threads can't run away.
+        Progress and any incompleteness are recorded in `state`; per-page
+        failures degrade to a skip rather than aborting the whole scrape.
+        """
+        from playwright.async_api import Error as PWError
+
+        seen = {c.get("name") for c in comments if c.get("name")}
+        visited = {urlparse(main_url).path}
+        try:
+            queue = list(await page.evaluate(_DEEPLINKS_JS))
+        except PWError:
+            queue = []
+
+        sink = []  # absorbs per-page soft notes so they don't spam the output
+        while queue and state["deeplinks_followed"] < MAX_DEEPLINK_FETCHES:
+            link = queue.pop(0)
+            key = urlparse(link).path
+            if key in visited:
+                continue
+            visited.add(key)
+            state["deeplinks_followed"] += 1
+            if delay:
+                # Pace navigations to stay under client-side bot detection.
+                await page.wait_for_timeout(int(max(0.0, delay) * 1000))
+            try:
+                scraped = await self._open_and_scrape(
+                    page, link, deep, wide, delay, buffer, sink, state
+                )
+            except Reddit2MdError:
+                state["deeplink_failed"] += 1
+                continue
+            for c in scraped.get("comments", []):
+                tid = c.get("name")
+                if tid and tid in seen:
+                    continue
+                if tid:
+                    seen.add(tid)
+                comments.append(c)
+            # A focused page can have its own deeper cutoffs -> enqueue them.
+            try:
+                for nxt in await page.evaluate(_DEEPLINKS_JS):
+                    if urlparse(nxt).path not in visited:
+                        queue.append(nxt)
+            except PWError:
+                pass
+
+        if queue and state["deeplinks_followed"] >= MAX_DEEPLINK_FETCHES:
+            state["deeplink_capped"] = True
+
+    async def _assert_not_blocked(self, page, status, url):
+        from playwright.async_api import Error as PWError
+
+        try:
+            current = page.url or ""
+        except PWError:
+            current = ""
+        if "/login" in current:
+            raise Reddit2MdError(f"redirected to a login wall: {current}")
+        try:
+            text = (await page.inner_text("body")).lower()
+        except PWError:
+            text = ""
+        for signal in BLOCK_SIGNALS:
+            if signal in text:
+                raise Reddit2MdError(
+                    f"bot-detection / block interstitial detected "
+                    f"(matched {signal!r}, HTTP {status}): {url}"
+                )
+
+    async def _load_comments(self, page, deep, wide, delay, buffer, state):
+        """Scroll the lazy feed in and click expansion stubs until settled.
+
+        Each cycle: (1) scroll to the bottom to pull in the next lazy-loaded
+        batch of comments, (2) click any enabled "more replies"/"more comments"
+        stubs, (3) wait for renders (`delay + buffer` plus a best-effort
+        network-idle wait), (4) count the comments now in the DOM. The loop
+        stops once two consecutive cycles add no new comments (the tree has
+        settled), or the safety cap is hit.
+
+        Scrolling runs regardless of the expand flags (it is what loads the
+        top-level feed at all); only stub-clicking is gated. A click error or
+        the cap records an incompleteness reason in `state` and returns a
+        partial result rather than aborting.
+        """
+        from playwright.async_api import Error as PWError
+        from playwright.async_api import TimeoutError as PWTimeout
+
+        wait_ms = int((max(0.0, delay) + max(0.0, buffer)) * 1000)
+        max_count = -1          # high-water mark of comments seen in the DOM
+        no_growth = 0           # consecutive cycles that added nothing new
+        dead_clicks = 0         # clicks during the current no-growth streak
+        for cycle in range(MAX_EXPANSION_CYCLES):
+            try:
+                await page.evaluate(_SCROLL_JS)
+            except PWError:
+                pass  # scrolling is best-effort; keep going
+
+            clicked = 0
+            if deep or wide:
+                try:
+                    clicked = await page.evaluate(
+                        _EXPAND_JS, {"deep": bool(deep), "wide": bool(wide)}
+                    )
+                except PWError:
+                    _add_reason(state, "an expansion click errored out")
+                    return
+
+            # Let newly-requested comments arrive; busy threads may never fully
+            # idle, so the timeout is expected and harmless.
+            try:
+                await page.wait_for_load_state(
+                    "networkidle", timeout=EXPANSION_CLICK_TIMEOUT_MS
+                )
+            except PWTimeout:
+                pass
+            if wait_ms:
+                await page.wait_for_timeout(wait_ms)
+
+            try:
+                count = await page.evaluate(_COUNT_JS)
+            except PWError:
+                count = max_count
+            print(
+                f"[load] cycle {cycle + 1}: {count} comments in DOM, "
+                f"clicked {clicked} stub(s)",
+                file=sys.stderr,
+                flush=True,
+            )
+
+            # Progress is measured by comment growth, NOT by whether stubs were
+            # clicked: a stub that loads nothing (unresponsive deep-link, stale
+            # toggle) must not keep the loop alive. Stop once two consecutive
+            # cycles add no new comments; if stubs were clicked in that stretch
+            # without effect, record it so the coverage gap isn't silent.
+            if count > max_count:
+                max_count = count
+                no_growth = 0
+                dead_clicks = 0
+            else:
+                no_growth += 1
+                dead_clicks += clicked
+            if no_growth >= 2:
+                if dead_clicks:
+                    _add_reason(
+                        state,
+                        "some expansion stubs were clicked but loaded no new "
+                        "comments",
+                    )
+                return
+        else:
+            _add_reason(
+                state,
+                f"comment loading hit the {MAX_EXPANSION_CYCLES}-cycle safety limit",
+            )
+
+
+# --------------------------------------------------------------------------- #
+# Public entry points
+# --------------------------------------------------------------------------- #
+
+
+async def fetch_playwright_async(
+    url,
+    expand_deep=False,
+    expand_wide=False,
+    delay=2.0,
+    buffer=1.0,
+    fetcher=None,
+):
+    """Async backend: returns (listing_data, notes). See PlaywrightFetcher.fetch.
+
+    Pass a long-lived `fetcher` (e.g. from an MCP server) to reuse a warm
+    browser; omit it for a one-shot fetch that tears the browser down after.
+    """
+    validate_url(url)
+    own = fetcher is None
+    f = fetcher or PlaywrightFetcher()
+    try:
+        return await f.fetch(url, expand_deep, expand_wide, delay, buffer)
+    finally:
+        if own:
+            await f.close()
+
+
+def fetch_playwright(
+    url, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0
+):
+    """Synchronous wrapper for the CLI. Returns (listing_data, notes).
+
+    Spins up its own event loop and a throwaway browser for one fetch.
+    """
+    return asyncio.run(
+        fetch_playwright_async(
+            url,
+            expand_deep=expand_deep,
+            expand_wide=expand_wide,
+            delay=delay,
+            buffer=buffer,
+        )
+    )
