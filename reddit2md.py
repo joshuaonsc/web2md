@@ -48,13 +48,26 @@ REDDIT_URL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Reddit app "share" links (https://www.reddit.com/r/<sub>/s/<code>) redirect to
+# the canonical /comments/ URL. They carry no thread id, so the JSON backend
+# can't use them, but the Playwright backend can follow the redirect in-browser.
+REDDIT_SHARE_RE = re.compile(
+    r"^https?://(?:[a-z0-9-]+\.)?reddit\.com/r/[^/]+/s/[A-Za-z0-9]+",
+    re.IGNORECASE,
+)
 
-def validate_url(url):
-    if not REDDIT_URL_RE.match(url):
-        raise Reddit2MdError(
-            f"{url!r} is not a valid Reddit thread URL.\n"
-            f"expected shape: https://www.reddit.com/r/<sub>/comments/<id>/..."
-        )
+
+def validate_url(url, allow_share=False):
+    if REDDIT_URL_RE.match(url):
+        return
+    if allow_share and REDDIT_SHARE_RE.match(url):
+        return
+    raise Reddit2MdError(
+        f"{url!r} is not a valid Reddit thread URL.\n"
+        f"expected shape: https://www.reddit.com/r/<sub>/comments/<id>/..."
+        + ("\n(share links of the form /r/<sub>/s/<code> are also accepted)"
+           if allow_share else "")
+    )
 
 
 def parse_args():
@@ -112,6 +125,15 @@ def parse_args():
              "headless Chromium and scrapes the DOM -- required since Reddit's "
              "2026-05-31 lockdown of the unauthenticated .json endpoints. 'json' "
              "is the legacy HTTP fetcher, kept for if/when Reddit rolls that back.",
+    )
+    parser.add_argument(
+        "--max-runtime",
+        type=float,
+        default=None,
+        help="playwright soft time budget in seconds. When exceeded, the scrape "
+             "stops expanding and writes whatever it has with an 'expansion "
+             "incomplete' note, instead of running unbounded. Default: no limit "
+             "(useful when scraping behind a request timeout, e.g. an MCP server).",
     )
     return parser.parse_args()
 
@@ -507,6 +529,7 @@ def build_markdown(
     expand_wide=False,
     delay=2.0,
     buffer=1.0,
+    max_runtime=None,
 ):
     """Validate, fetch via the chosen backend, and return (title, markdown).
 
@@ -514,11 +537,15 @@ def build_markdown(
     so the markdown output is identical regardless of source. The playwright
     backend expands stubs while scraping, so its tree has no "more" nodes and
     ``to_md`` is called with expansion off (its HTTP path never triggers).
+    ``max_runtime`` (seconds) is the playwright soft time budget; ignored by the
+    json backend.
 
     The MCP server, which reuses a warm browser, calls ``fetch_playwright_async``
     directly rather than going through this CLI/library dispatcher.
     """
-    validate_url(url)
+    # Share links (/r/<sub>/s/<code>) only resolve in-browser, so allow them
+    # for the playwright path but not the json path.
+    validate_url(url, allow_share=(backend == "playwright"))
 
     if backend == "json":
         data = fetch(url)
@@ -540,6 +567,7 @@ def build_markdown(
             expand_wide=expand_wide,
             delay=delay,
             buffer=buffer,
+            max_runtime=max_runtime,
         )
         title, md = to_md(data)
         return title, _append_notes(md, notes)
@@ -552,11 +580,6 @@ def build_markdown(
 def main():
     args = parse_args()
 
-    try:
-        validate_url(args.url)
-    except Reddit2MdError as e:
-        sys.exit(f"error: {e}")
-
     expand_deep = args.expand_deep or args.full
     expand_wide = args.expand_wide or args.full
 
@@ -564,6 +587,8 @@ def main():
     if not output_dir.is_dir():
         sys.exit(f"error: output directory does not exist: {output_dir}")
 
+    # build_markdown validates the URL (share-link-aware per backend), so no
+    # separate pre-check is needed here.
     try:
         title, md = build_markdown(
             args.url,
@@ -572,6 +597,7 @@ def main():
             expand_wide=expand_wide,
             delay=args.delay,
             buffer=args.buffer,
+            max_runtime=args.max_runtime,
         )
     except Reddit2MdError as e:
         sys.exit(f"error: {e}")

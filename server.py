@@ -1,5 +1,6 @@
 import asyncio
 import io
+import os
 import contextlib
 
 from mcp.server.fastmcp import FastMCP
@@ -12,6 +13,14 @@ mcp = FastMCP("reddit2md", host="0.0.0.0", port=3000)
 # launched on the first playwright-backed call and reused thereafter, so we pay
 # Chromium's cold-start cost once instead of per request.
 _fetcher = PlaywrightFetcher()
+
+# Soft time budget (seconds) for a playwright scrape, kept under the typical MCP
+# client / streamable-http / tunnel request timeout so a deep-link-heavy thread
+# returns partial data with an "expansion incomplete" note instead of being
+# killed mid-flight (and discarding everything). Override via env; 0 disables.
+_MAX_RUNTIME = float(os.environ.get("REDDIT2MD_MAX_RUNTIME", "240"))
+if _MAX_RUNTIME <= 0:
+    _MAX_RUNTIME = None
 
 
 @mcp.tool()
@@ -45,7 +54,9 @@ async def reddit_to_markdown(
     stderr_capture = io.StringIO()
     try:
         with contextlib.redirect_stderr(stderr_capture):
-            validate_url(url)
+            # Share links (/r/<sub>/s/<code>) resolve in-browser, so allow them
+            # for the playwright backend.
+            validate_url(url, allow_share=(backend == "playwright"))
             if backend == "playwright":
                 # Reuse the warm browser; expansion happens during scraping so
                 # the resulting tree has no "more" nodes for to_md to chase.
@@ -56,6 +67,7 @@ async def reddit_to_markdown(
                     delay=delay,
                     buffer=buffer,
                     fetcher=_fetcher,
+                    max_runtime=_MAX_RUNTIME,
                 )
                 _, md = to_md(data)
                 md = _append_notes(md, notes)

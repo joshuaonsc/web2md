@@ -20,6 +20,7 @@ the reference implementation for the data model this module reconstructs.
 
 import asyncio
 import sys
+import time
 from urllib.parse import urlparse
 
 from reddit2md import Reddit2MdError, validate_url
@@ -34,12 +35,32 @@ EXPANSION_CLICK_TIMEOUT_MS = 10_000   # per-expansion-click deadline (req. §5)
 MAX_EXPANSION_CYCLES = 50             # infinite-loop guard on mega-threads
 MAX_DEEPLINK_FETCHES = 150            # cap on "continue this thread" pages visited
 
+# A "continue this thread" permalink page is small and loads fast, so it does
+# not need the heavy main-feed settle waits. These keep deep-link-heavy threads
+# (30+ pages) from blowing past a request timeout.
+LIGHT_IDLE_TIMEOUT_MS = 2_500         # network-idle wait on focused pages
+LIGHT_SETTLE_MS = 300                 # render settle on focused pages
+
 VIEWPORT = {"width": 1280, "height": 800}
 LOCALE = "en-US"
 TIMEZONE = "America/New_York"
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+ACCEPT_LANGUAGE = "en-US,en;q=0.9"
+# Low-risk, no-dependency headless hardening. `--disable-blink-features=
+# AutomationControlled` removes the most-checked `navigator.webdriver` tell at
+# the browser level; the init script papers over a few more obvious ones. NOTE:
+# this reduces DOM-level fingerprinting only -- it does NOT defeat a network/IP
+# or TLS-level block (the "blocked by network security" interstitial), which is
+# upstream of the browser. See _assert_not_blocked.
+LAUNCH_ARGS = ["--disable-blink-features=AutomationControlled"]
+_STEALTH_JS = (
+    "Object.defineProperty(navigator,'webdriver',{get:()=>undefined});"
+    "Object.defineProperty(navigator,'languages',{get:()=>['en-US','en']});"
+    "Object.defineProperty(navigator,'plugins',{get:()=>[1,2,3,4,5]});"
+    "window.chrome=window.chrome||{runtime:{}};"
 )
 
 # Shreddit (Reddit's current React/web-component SPA) renders comments as
@@ -82,7 +103,12 @@ _EXTRACT_JS = r"""
       const inner = serialize(child);
       switch (tag) {
         case "a": {
-          const href = child.getAttribute("href") || "";
+          let href = child.getAttribute("href") || "";
+          // Reddit auto-links bare keywords to internal /search/?q=... — these
+          // aren't links the commenter wrote, so unwrap to plain text.
+          if (/\/search\/?\?q=/i.test(href)) { out += inner; break; }
+          // Absolutize relative Reddit links so they're valid outside the page.
+          if (href.startsWith("/")) href = "https://www.reddit.com" + href;
           out += href ? `[${inner}](${href})` : inner;
           break;
         }
@@ -432,6 +458,16 @@ def _add_reason(state, reason):
         reasons.append(reason)
 
 
+def _budget_reason(state):
+    """Canonical incompleteness reason for hitting the soft time budget.
+
+    Identical from every call site so _add_reason dedups it to a single marker
+    even when both the main-page loader and the deep-link loop trip it.
+    """
+    mr = state.get("max_runtime")
+    return f"hit the {mr:.0f}s time budget" if mr else "hit the time budget"
+
+
 def _is_deleted_comment(c):
     # `author` is already a bare handle (no "u/" prefix). Do NOT str.lstrip("u/")
     # here -- lstrip strips a CHARACTER SET, so it would mangle handles starting
@@ -575,13 +611,17 @@ class PlaywrightFetcher:
             ) from e
 
         self._pw = await async_playwright().start()
-        self._browser = await self._pw.chromium.launch(headless=True)
+        self._browser = await self._pw.chromium.launch(
+            headless=True, args=LAUNCH_ARGS
+        )
         self._context = await self._browser.new_context(
             viewport=VIEWPORT,
             locale=LOCALE,
             timezone_id=TIMEZONE,
             user_agent=USER_AGENT,
+            extra_http_headers={"Accept-Language": ACCEPT_LANGUAGE},
         )
+        await self._context.add_init_script(_STEALTH_JS)
 
     async def close(self):
         # Best-effort teardown; ignore errors so shutdown never raises.
@@ -598,11 +638,16 @@ class PlaywrightFetcher:
                 pass
         self._context = self._browser = self._pw = None
 
-    async def fetch(self, url, expand_deep, expand_wide, delay, buffer):
+    async def fetch(self, url, expand_deep, expand_wide, delay, buffer,
+                    max_runtime=None):
         """Render `url`, expand stubs, scrape -> (listing_data, notes).
 
         `notes` is a list of human-readable warnings about partial expansion;
         the caller appends them to the markdown so gaps are never silent.
+        `max_runtime` (seconds) is a soft deadline: when exceeded the scrape
+        stops expanding and returns whatever it has with an "expansion
+        incomplete" marker, instead of running until an upstream request timeout
+        kills it and discards everything. None/0 means no limit.
         Raises Reddit2MdError on hard failures (load error, bot wall).
         """
         notes = []
@@ -616,7 +661,8 @@ class PlaywrightFetcher:
             page.set_default_timeout(EXPANSION_CLICK_TIMEOUT_MS)
             try:
                 return await self._fetch_on_page(
-                    page, url, expand_deep, expand_wide, delay, buffer, notes
+                    page, url, expand_deep, expand_wide, delay, buffer, notes,
+                    max_runtime,
                 )
             finally:
                 try:
@@ -625,25 +671,41 @@ class PlaywrightFetcher:
                     pass
 
     async def _fetch_on_page(
-        self, page, url, expand_deep, expand_wide, delay, buffer, notes
+        self, page, url, expand_deep, expand_wide, delay, buffer, notes,
+        max_runtime=None,
     ):
         # `state` accumulates completeness signals across the main page and every
         # deep-link page, so the coverage note can distinguish "we exhausted
         # every expansion control" (residual gap is Reddit-side ghosts) from "we
-        # hit a limit and may have missed real content".
+        # hit a limit and may have missed real content". The soft deadline lives
+        # here too so the load/deeplink loops can bail gracefully.
+        deadline = None
+        if max_runtime and max_runtime > 0:
+            deadline = time.monotonic() + max_runtime
         state = {
             "reasons": [],          # distinct incompleteness reasons, if any
             "deeplinks_followed": 0,
             "deeplink_failed": 0,
             "deeplink_capped": False,
+            "deadline": deadline,
+            "max_runtime": max_runtime,
         }
 
-        # 1. Load + scrape the main thread page.
+        # 1. Load + scrape the main thread page (heavy settle; not "light").
         scraped = await self._open_and_scrape(
             page, url, expand_deep, expand_wide, delay, buffer, notes, state
         )
         post = scraped.get("post", {})
         comments = list(scraped.get("comments", []))
+
+        # A share link (/r/<sub>/s/<code>) redirects to the canonical thread;
+        # use the RESOLVED url for tree-building and deep-link dedup. This also
+        # keeps the permalink/subreddit accurate for any redirected URL.
+        resolved_url = page.url or url
+        if "/comments/" not in urlparse(resolved_url).path:
+            raise Reddit2MdError(
+                f"URL did not resolve to a thread (landed on {resolved_url})"
+            )
 
         # 2. Follow "continue this thread" deep-links (depth expansion). Once a
         # reply chain passes Reddit's depth cutoff, the rest of the subtree lives
@@ -653,23 +715,27 @@ class PlaywrightFetcher:
         # comments slot back into the main tree at their true position.
         if expand_deep:
             await self._follow_deeplinks(
-                page, url, comments, expand_deep, expand_wide, delay, buffer, state
+                page, resolved_url, comments, expand_deep, expand_wide,
+                delay, buffer, state,
             )
 
         # 3. Report coverage in terms the caller can trust without recounting.
         _append_coverage_note(notes, post, comments, state, expand_deep)
 
-        data = _build_listing(post, comments, url)
+        data = _build_listing(post, comments, resolved_url)
         return data, notes
 
     async def _open_and_scrape(
-        self, page, url, deep, wide, delay, buffer, notes, state
+        self, page, url, deep, wide, delay, buffer, notes, state, light=False
     ):
         """Navigate to `url`, load/expand the comment feed, and extract it.
 
         Shared by the main thread page and every "continue this thread" focused
-        permalink page. Raises Reddit2MdError on hard failures (load error, bot
-        wall, post never rendered); returns the raw scraped dict on success.
+        permalink page. `light=True` (used for focused pages, which are small
+        and load fast) uses shorter render-settle waits so deep-link-heavy
+        threads don't blow past a request timeout. Raises Reddit2MdError on hard
+        failures (load error, bot wall, post never rendered); returns the raw
+        scraped dict on success.
         """
         from playwright.async_api import Error as PWError
         from playwright.async_api import TimeoutError as PWTimeout
@@ -715,7 +781,7 @@ class PlaywrightFetcher:
         # into the DOM (the initial render only contains a few comments), so it
         # is needed even without expansion. The expand_* flags only gate the
         # clicking of "more replies" / "more comments" stubs inside the loop.
-        await self._load_comments(page, deep, wide, delay, buffer, state)
+        await self._load_comments(page, deep, wide, delay, buffer, state, light)
 
         # --- Scrape ---------------------------------------------------------
         try:
@@ -745,8 +811,12 @@ class PlaywrightFetcher:
         except PWError:
             queue = []
 
+        deadline = state.get("deadline")
         sink = []  # absorbs per-page soft notes so they don't spam the output
         while queue and state["deeplinks_followed"] < MAX_DEEPLINK_FETCHES:
+            if deadline and time.monotonic() > deadline:
+                _add_reason(state, _budget_reason(state))
+                return
             link = queue.pop(0)
             key = urlparse(link).path
             if key in visited:
@@ -758,7 +828,7 @@ class PlaywrightFetcher:
                 await page.wait_for_timeout(int(max(0.0, delay) * 1000))
             try:
                 scraped = await self._open_and_scrape(
-                    page, link, deep, wide, delay, buffer, sink, state
+                    page, link, deep, wide, delay, buffer, sink, state, light=True
                 )
             except Reddit2MdError:
                 state["deeplink_failed"] += 1
@@ -798,32 +868,50 @@ class PlaywrightFetcher:
             if signal in text:
                 raise Reddit2MdError(
                     f"bot-detection / block interstitial detected "
-                    f"(matched {signal!r}, HTTP {status}): {url}"
+                    f"(matched {signal!r}, HTTP {status}): {url}. This is an "
+                    "IP/session-level block upstream of the browser (not fixable "
+                    "by delay/buffer or an immediate retry, which can escalate "
+                    "it); it is typically intermittent -- retry later from a "
+                    "different network, or use an authenticated/proxied egress."
                 )
 
-    async def _load_comments(self, page, deep, wide, delay, buffer, state):
+    async def _load_comments(self, page, deep, wide, delay, buffer, state,
+                             light=False):
         """Scroll the lazy feed in and click expansion stubs until settled.
 
         Each cycle: (1) scroll to the bottom to pull in the next lazy-loaded
         batch of comments, (2) click any enabled "more replies"/"more comments"
-        stubs, (3) wait for renders (`delay + buffer` plus a best-effort
-        network-idle wait), (4) count the comments now in the DOM. The loop
-        stops once two consecutive cycles add no new comments (the tree has
-        settled), or the safety cap is hit.
+        stubs, (3) wait for renders (a best-effort network-idle wait plus a
+        settle pause), (4) count the comments now in the DOM. The loop stops
+        once two consecutive cycles add no new comments (the tree has settled),
+        the safety cap is hit, or the soft time budget is exhausted.
+
+        `light=True` is for focused "continue this thread" permalink pages: they
+        are small and load fast, so it uses a short network-idle timeout and a
+        small fixed settle (instead of the full `delay + buffer`), which is what
+        keeps deep-link-heavy threads from running for many minutes.
 
         Scrolling runs regardless of the expand flags (it is what loads the
-        top-level feed at all); only stub-clicking is gated. A click error or
-        the cap records an incompleteness reason in `state` and returns a
-        partial result rather than aborting.
+        top-level feed at all); only stub-clicking is gated. A click error, the
+        cap, or the time budget records an incompleteness reason in `state` and
+        returns a partial result rather than aborting.
         """
         from playwright.async_api import Error as PWError
         from playwright.async_api import TimeoutError as PWTimeout
 
-        wait_ms = int((max(0.0, delay) + max(0.0, buffer)) * 1000)
+        deadline = state.get("deadline")
+        idle_timeout = LIGHT_IDLE_TIMEOUT_MS if light else EXPANSION_CLICK_TIMEOUT_MS
+        wait_ms = (
+            LIGHT_SETTLE_MS if light
+            else int((max(0.0, delay) + max(0.0, buffer)) * 1000)
+        )
         max_count = -1          # high-water mark of comments seen in the DOM
         no_growth = 0           # consecutive cycles that added nothing new
         dead_clicks = 0         # clicks during the current no-growth streak
         for cycle in range(MAX_EXPANSION_CYCLES):
+            if deadline and time.monotonic() > deadline:
+                _add_reason(state, _budget_reason(state))
+                return
             try:
                 await page.evaluate(_SCROLL_JS)
             except PWError:
@@ -842,9 +930,7 @@ class PlaywrightFetcher:
             # Let newly-requested comments arrive; busy threads may never fully
             # idle, so the timeout is expected and harmless.
             try:
-                await page.wait_for_load_state(
-                    "networkidle", timeout=EXPANSION_CLICK_TIMEOUT_MS
-                )
+                await page.wait_for_load_state("networkidle", timeout=idle_timeout)
             except PWTimeout:
                 pass
             if wait_ms:
@@ -900,24 +986,29 @@ async def fetch_playwright_async(
     delay=2.0,
     buffer=1.0,
     fetcher=None,
+    max_runtime=None,
 ):
     """Async backend: returns (listing_data, notes). See PlaywrightFetcher.fetch.
 
     Pass a long-lived `fetcher` (e.g. from an MCP server) to reuse a warm
     browser; omit it for a one-shot fetch that tears the browser down after.
+    `max_runtime` is the soft time budget in seconds (None = no limit).
     """
-    validate_url(url)
+    validate_url(url, allow_share=True)  # /s/ links resolve via the browser
     own = fetcher is None
     f = fetcher or PlaywrightFetcher()
     try:
-        return await f.fetch(url, expand_deep, expand_wide, delay, buffer)
+        return await f.fetch(
+            url, expand_deep, expand_wide, delay, buffer, max_runtime
+        )
     finally:
         if own:
             await f.close()
 
 
 def fetch_playwright(
-    url, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0
+    url, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0,
+    max_runtime=None,
 ):
     """Synchronous wrapper for the CLI. Returns (listing_data, notes).
 
@@ -930,5 +1021,6 @@ def fetch_playwright(
             expand_wide=expand_wide,
             delay=delay,
             buffer=buffer,
+            max_runtime=max_runtime,
         )
     )

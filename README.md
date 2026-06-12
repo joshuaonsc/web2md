@@ -56,8 +56,11 @@ Quote the URL to prevent shell interpretation of special characters. The script 
 | `--full` | off | Shorthand for `--expand-deep --expand-wide` (fetch everything; slowest). |
 | `--delay SECONDS` | `2.0` | **Playwright:** seconds to wait between expansion clicks, to avoid tripping client-side rate limiting / bot detection. **JSON:** minimum spacing between expansion requests (elapsed render/parse time counts toward it); raise it if you keep hitting `429`. |
 | `--buffer SECONDS` | `1.0` | **Playwright:** extra seconds added on top of `--delay` after each expansion click to absorb slow renders. **JSON:** extra seconds added on top of Reddit's reported reset before retrying after a `429`. |
+| `--max-runtime SECONDS` | none | **Playwright:** soft time budget. When exceeded, the scrape stops expanding and writes whatever it has with an *expansion incomplete* note, instead of running unbounded. Default is no limit (CLI); the MCP server defaults to 240s so it returns partial data before an upstream request timeout fires. |
 
 Run `python reddit2md.py --help` for the generated flag list.
+
+The Playwright backend also accepts Reddit app **share links** (`https://www.reddit.com/r/<sub>/s/<code>`); it follows the redirect in-browser to the canonical thread.
 
 **Examples:**
 
@@ -88,7 +91,7 @@ playwright install chromium
 python server.py                          # serves streamable-http on 0.0.0.0:3000
 ```
 
-The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. `start-reddit2md.sh` is a convenience launcher that activates the virtualenv, runs the server under `caffeinate`, and opens a `cloudflared` tunnel for remote access — adapt its hardcoded paths (virtualenv location, repo path, tunnel name) to your machine.
+The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. Each scrape is bounded by a soft time budget (default 240s, override with the `REDDIT2MD_MAX_RUNTIME` env var; `0` disables) so a deep-link-heavy thread returns partial data with an *expansion incomplete* note instead of being killed by an upstream request timeout. `start-reddit2md.sh` is a convenience launcher that activates the virtualenv, runs the server under `caffeinate`, and opens a `cloudflared` tunnel for remote access — adapt its hardcoded paths (virtualenv location, repo path, tunnel name) to your machine.
 
 ## Coverage notes
 
@@ -110,9 +113,9 @@ An informational `Followed N 'continue this thread' deep-link(s)` line may appea
 
 ## Limitations
 
-- **Playwright is slower per page.** A headless render is ~3–10 s per thread versus ~200 ms for the old JSON fetch; `--full` adds a `--delay`-paced click for every expansion stub, and `--expand-deep` loads a full extra page for each "continue this thread" continuation — so a deeply-threaded mega-post can take minutes. This is expected; the MCP server keeps one Chromium instance warm across calls to avoid repeated cold-starts.
+- **Playwright is slower per page.** A headless render is ~3–10 s per thread versus ~200 ms for the old JSON fetch, and `--expand-deep` loads a full extra page for each "continue this thread" continuation. Focused continuation pages use a lighter, faster settle than the main feed, so even 30+ deep-link threads stay manageable; `--max-runtime` (and the MCP server's 240s default) caps the worst case by returning partial data with an *expansion incomplete* note rather than running unbounded. The MCP server keeps one warm Chromium across calls to avoid cold-starts.
 - **DOM scraping is markup-dependent.** Extraction targets Reddit's current `<shreddit-*>` web components. If Reddit ships a markup change, the selectors in `reddit2md_playwright.py` may need updating; a failed render surfaces as a structured error or an empty/partial result with notes, not silent garbage.
-- **Bot detection.** If Reddit serves a login wall, CAPTCHA, or block interstitial, the Playwright backend detects it and returns a structured failure rather than garbage HTML.
+- **Bot detection.** If Reddit serves a login wall, CAPTCHA, or "blocked by network security" interstitial, the Playwright backend detects it and returns a structured failure rather than garbage HTML. The browser is launched with light headless-fingerprint hardening, but a block here is **IP/session-level, upstream of the browser** — it is not fixable by `--delay`/`--buffer` or an immediate retry (which can escalate it). It tends to be intermittent; retry later, from a different network, or via an authenticated/proxied egress.
 - **Comment-count delta.** With `--expand-deep`/`--full`, the Playwright backend follows "continue this thread" deep-link pages (recursively, up to a 150-page cap), so a fully-expanded scrape should land close to Reddit's reported count. The residual shortfall is mostly deleted/removed comments (preserved, but Reddit may tally them differently). On extremely large threads the deep-link cap can still leave the deepest branches truncated; whenever the captured count falls notably short — or the cap is hit — the tool appends a coverage note saying so.
 - **Polls.** The Playwright backend does not currently extract poll results (the legacy JSON backend did, via the undocumented `poll_data` field).
 - **No resume/caching.** Each run rebuilds the entire file from scratch; there is no incremental resume from a previous partial run.
