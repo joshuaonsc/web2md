@@ -598,7 +598,23 @@ class PlaywrightFetcher:
 
     async def _ensure_context(self):
         if self._context is not None:
-            return
+            # Self-heal: a long-lived server's warm Chromium can die out from
+            # under us (crash, OOM kill, manual quit). Without this check the
+            # stale handles would poison every subsequent scrape until the
+            # whole server was restarted; instead, detect the dead browser and
+            # relaunch a fresh one.
+            try:
+                alive = self._browser is not None and self._browser.is_connected()
+            except Exception:  # noqa: BLE001 - any probe failure means dead
+                alive = False
+            if alive:
+                return
+            print(
+                "warning: warm browser connection lost; relaunching Chromium",
+                file=sys.stderr,
+                flush=True,
+            )
+            await self.close()  # best-effort teardown; resets all handles
         # Imported lazily so the module imports fine even before
         # `playwright install chromium` has been run; the error only surfaces
         # when someone actually selects the playwright backend.
