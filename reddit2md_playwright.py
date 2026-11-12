@@ -995,6 +995,24 @@ class PlaywrightFetcher:
 # --------------------------------------------------------------------------- #
 
 
+def _reject_json_endpoint_url(url):
+    """Reject a legacy ``.json`` endpoint URL before any navigation.
+
+    This backend renders the normal thread page, so a ``.json`` path can only
+    fail -- and Reddit's HTTP 403 for it reads like a bot block rather than a
+    wrong-URL mistake. The URL is never rewritten here; the caller must pass
+    the plain thread URL.
+    """
+    if urlparse(url).path.rstrip("/").lower().endswith(".json"):
+        raise Reddit2MdError(
+            f"{url!r} looks like the legacy JSON-endpoint URL (its path ends in "
+            "'.json'). Reddit blocks that endpoint and the playwright backend "
+            "renders the normal thread page instead -- pass the plain thread "
+            "URL: drop the '.json' suffix and its query string, e.g. "
+            "https://www.reddit.com/r/<sub>/comments/<id>/<slug>/"
+        )
+
+
 async def fetch_playwright_async(
     url,
     expand_deep=False,
@@ -1011,6 +1029,7 @@ async def fetch_playwright_async(
     `max_runtime` is the soft time budget in seconds (None = no limit).
     """
     validate_url(url, allow_share=True)  # /s/ links resolve via the browser
+    _reject_json_endpoint_url(url)
     own = fetcher is None
     f = fetcher or PlaywrightFetcher()
     try:
