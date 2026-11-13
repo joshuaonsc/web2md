@@ -40,7 +40,7 @@ To regenerate the cached identifier, delete `~/.reddit2md_ua` and rerun. (This a
 ## Usage
 
 ```bash
-python reddit2md.py URL [-o DIR] [--backend {playwright,json}] [--expand-deep] [--expand-wide] [--full] [--delay SECONDS] [--buffer SECONDS]
+python reddit2md.py URL [-o DIR] [--backend {playwright,json}] [--expand-deep] [--expand-wide] [--full] [--delay SECONDS] [--buffer SECONDS] [--nav-delay SECONDS]
 ```
 
 Quote the URL to prevent shell interpretation of special characters. The script writes a `.md` file named after the post slug and prints its path to stdout.
@@ -56,6 +56,7 @@ Quote the URL to prevent shell interpretation of special characters. The script 
 | `--full` | off | Shorthand for `--expand-deep --expand-wide` (fetch everything; slowest). |
 | `--delay SECONDS` | `2.0` | **Playwright:** seconds to wait between expansion clicks, to avoid tripping client-side rate limiting / bot detection. **JSON:** minimum spacing between expansion requests (elapsed render/parse time counts toward it); raise it if you keep hitting `429`. |
 | `--buffer SECONDS` | `1.0` | **Playwright:** extra seconds added on top of `--delay` after each expansion click to absorb slow renders. **JSON:** extra seconds added on top of Reddit's reported reset before retrying after a `429`. |
+| `--nav-delay SECONDS` | same as `--delay` | **Playwright:** seconds to pause before loading each "continue this thread" page. Separate from `--delay` so those page loads can be paced on their own: lowering it speeds up deep-link-heavy threads without loosening the pacing of expansion clicks. |
 | `--max-runtime SECONDS` | none | **Playwright:** soft time budget. When exceeded, the scrape stops expanding and writes whatever it has with an *expansion incomplete* note, instead of running unbounded. Default is no limit (CLI); the MCP server defaults to 240s so it returns partial data before an upstream request timeout fires. |
 
 Run `python reddit2md.py --help` for the generated flag list.
@@ -91,7 +92,7 @@ playwright install chromium
 python server.py                          # serves streamable-http on 0.0.0.0:3000
 ```
 
-The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. Each scrape is bounded by a soft time budget (default 240s, override with the `REDDIT2MD_MAX_RUNTIME` env var; `0` disables) so a deep-link-heavy thread returns partial data with an *expansion incomplete* note instead of being killed by an upstream request timeout. `start-reddit2md.sh` is a convenience launcher that activates the virtualenv, runs the server under `caffeinate`, and opens a `cloudflared` tunnel for remote access — adapt its hardcoded paths (virtualenv location, repo path, tunnel name) to your machine.
+The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. Each scrape is bounded by a soft time budget (default 240s, override with the `REDDIT2MD_MAX_RUNTIME` env var; `0` disables) so a deep-link-heavy thread returns partial data with an *expansion incomplete* note instead of being killed by an upstream request timeout. The pause before each "continue this thread" page follows the call's `delay` unless the `REDDIT2MD_NAV_DELAY` env var sets it separately (seconds; `0` removes the pause). `start-reddit2md.sh` is a convenience launcher that activates the virtualenv, runs the server under `caffeinate`, and opens a `cloudflared` tunnel for remote access — adapt its hardcoded paths (virtualenv location, repo path, tunnel name) to your machine.
 
 ## Coverage notes
 

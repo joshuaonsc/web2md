@@ -135,6 +135,14 @@ def parse_args():
              "incomplete' note, instead of running unbounded. Default: no limit "
              "(useful when scraping behind a request timeout, e.g. an MCP server).",
     )
+    parser.add_argument(
+        "--nav-delay",
+        type=float,
+        default=None,
+        help="playwright only: seconds to pause before loading each 'continue "
+             "this thread' page (default: same as --delay). Set it to pace those "
+             "page loads separately from the expansion clicks --delay governs.",
+    )
     return parser.parse_args()
 
 
@@ -530,6 +538,7 @@ def build_markdown(
     delay=2.0,
     buffer=1.0,
     max_runtime=None,
+    nav_delay=None,
 ):
     """Validate, fetch via the chosen backend, and return (title, markdown).
 
@@ -537,8 +546,9 @@ def build_markdown(
     so the markdown output is identical regardless of source. The playwright
     backend expands stubs while scraping, so its tree has no "more" nodes and
     ``to_md`` is called with expansion off (its HTTP path never triggers).
-    ``max_runtime`` (seconds) is the playwright soft time budget; ignored by the
-    json backend.
+    ``max_runtime`` (seconds) is the playwright soft time budget and
+    ``nav_delay`` (seconds) its pause before each "continue this thread" page
+    (None = use ``delay``); both are ignored by the json backend.
 
     The MCP server, which reuses a warm browser, calls ``fetch_playwright_async``
     directly rather than going through this CLI/library dispatcher.
@@ -568,6 +578,7 @@ def build_markdown(
             delay=delay,
             buffer=buffer,
             max_runtime=max_runtime,
+            nav_delay=nav_delay,
         )
         title, md = to_md(data)
         return title, _append_notes(md, notes)
@@ -598,6 +609,7 @@ def main():
             delay=args.delay,
             buffer=args.buffer,
             max_runtime=args.max_runtime,
+            nav_delay=args.nav_delay,
         )
     except Reddit2MdError as e:
         sys.exit(f"error: {e}")

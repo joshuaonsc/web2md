@@ -21,6 +21,7 @@ the reference implementation for the data model this module reconstructs.
 import asyncio
 import sys
 import time
+from collections import Counter
 from urllib.parse import urlparse
 
 from reddit2md import Reddit2MdError, validate_url
@@ -468,6 +469,21 @@ def _budget_reason(state):
     return f"hit the {mr:.0f}s time budget" if mr else "hit the time budget"
 
 
+def _anon_key(c):
+    """Stand-in identity for a comment that was scraped without a thingid.
+
+    The thingid is the merge key. Without one, the same comment met again on a
+    "continue this thread" page can only be recognised by where it sits and what
+    it says. Score is left out: it drifts between page loads.
+    """
+    return (
+        c.get("parent_id") or "",
+        c.get("author") or "",
+        c.get("created") or "",
+        c.get("body") or "",
+    )
+
+
 def _is_deleted_comment(c):
     # `author` is already a bare handle (no "u/" prefix). Do NOT str.lstrip("u/")
     # here -- lstrip strips a CHARACTER SET, so it would mangle handles starting
@@ -655,7 +671,7 @@ class PlaywrightFetcher:
         self._context = self._browser = self._pw = None
 
     async def fetch(self, url, expand_deep, expand_wide, delay, buffer,
-                    max_runtime=None):
+                    max_runtime=None, nav_delay=None):
         """Render `url`, expand stubs, scrape -> (listing_data, notes).
 
         `notes` is a list of human-readable warnings about partial expansion;
@@ -664,6 +680,8 @@ class PlaywrightFetcher:
         stops expanding and returns whatever it has with an "expansion
         incomplete" marker, instead of running until an upstream request timeout
         kills it and discards everything. None/0 means no limit.
+        `nav_delay` (seconds) is the pause before each "continue this thread"
+        page navigation; None means "use `delay`".
         Raises Reddit2MdError on hard failures (load error, bot wall).
         """
         notes = []
@@ -678,7 +696,7 @@ class PlaywrightFetcher:
             try:
                 return await self._fetch_on_page(
                     page, url, expand_deep, expand_wide, delay, buffer, notes,
-                    max_runtime,
+                    max_runtime, nav_delay,
                 )
             finally:
                 try:
@@ -688,7 +706,7 @@ class PlaywrightFetcher:
 
     async def _fetch_on_page(
         self, page, url, expand_deep, expand_wide, delay, buffer, notes,
-        max_runtime=None,
+        max_runtime=None, nav_delay=None,
     ):
         # `state` accumulates completeness signals across the main page and every
         # deep-link page, so the coverage note can distinguish "we exhausted
@@ -732,7 +750,7 @@ class PlaywrightFetcher:
         if expand_deep:
             await self._follow_deeplinks(
                 page, resolved_url, comments, expand_deep, expand_wide,
-                delay, buffer, state,
+                delay, buffer, state, nav_delay,
             )
 
         # 3. Report coverage in terms the caller can trust without recounting.
@@ -806,21 +824,35 @@ class PlaywrightFetcher:
             raise Reddit2MdError(f"DOM extraction failed: {e} ({url})") from e
 
     async def _follow_deeplinks(
-        self, page, main_url, comments, deep, wide, delay, buffer, state
+        self, page, main_url, comments, deep, wide, delay, buffer, state,
+        nav_delay=None,
     ):
         """Breadth-first walk the "continue this thread" permalink pages.
 
         `comments` is mutated in place: every newly-seen comment (deduped by
-        thingid) is appended, so the caller can build one tree from the whole
-        set. A focused page is discovered, visited once, and may itself reveal
-        further deep-links (deeper cutoffs), which are enqueued. Bounded by
-        MAX_DEEPLINK_FETCHES and a visited set so mega-threads can't run away.
-        Progress and any incompleteness are recorded in `state`; per-page
-        failures degrade to a skip rather than aborting the whole scrape.
+        thingid, or by content when it has none) is appended, so the caller can
+        build one tree from the whole set. A focused page is discovered, visited
+        once, and may itself reveal further deep-links (deeper cutoffs), which
+        are enqueued. Bounded by MAX_DEEPLINK_FETCHES and a visited set so
+        mega-threads can't run away. Progress and any incompleteness are
+        recorded in `state`; per-page failures degrade to a skip rather than
+        aborting the whole scrape.
+
+        `nav_delay` is the pause before each navigation. It defaults to `delay`
+        but is a separate setting: these pages take the light settle, so the
+        pause is the only pacing between one page load and the next, whereas
+        `delay` otherwise paces expansion clicks within a page.
         """
         from playwright.async_api import Error as PWError
 
+        nav_pause_ms = int(
+            max(0.0, delay if nav_delay is None else nav_delay) * 1000
+        )
         seen = {c.get("name") for c in comments if c.get("name")}
+        # Counted, not set-tested: one page can hold several identical id-less
+        # comments, so a later page adds only the copies beyond what an earlier
+        # page already supplied.
+        anon_seen = Counter(_anon_key(c) for c in comments if not c.get("name"))
         visited = {urlparse(main_url).path}
         try:
             queue = list(await page.evaluate(_DEEPLINKS_JS))
@@ -839,9 +871,9 @@ class PlaywrightFetcher:
                 continue
             visited.add(key)
             state["deeplinks_followed"] += 1
-            if delay:
+            if nav_pause_ms:
                 # Pace navigations to stay under client-side bot detection.
-                await page.wait_for_timeout(int(max(0.0, delay) * 1000))
+                await page.wait_for_timeout(nav_pause_ms)
             try:
                 scraped = await self._open_and_scrape(
                     page, link, deep, wide, delay, buffer, sink, state, light=True
@@ -849,12 +881,19 @@ class PlaywrightFetcher:
             except Reddit2MdError:
                 state["deeplink_failed"] += 1
                 continue
+            page_anon = Counter()
             for c in scraped.get("comments", []):
                 tid = c.get("name")
-                if tid and tid in seen:
-                    continue
                 if tid:
+                    if tid in seen:
+                        continue
                     seen.add(tid)
+                else:
+                    key = _anon_key(c)
+                    page_anon[key] += 1
+                    if page_anon[key] <= anon_seen[key]:
+                        continue
+                    anon_seen[key] = page_anon[key]
                 comments.append(c)
             # A focused page can have its own deeper cutoffs -> enqueue them.
             try:
@@ -1021,12 +1060,15 @@ async def fetch_playwright_async(
     buffer=1.0,
     fetcher=None,
     max_runtime=None,
+    nav_delay=None,
 ):
     """Async backend: returns (listing_data, notes). See PlaywrightFetcher.fetch.
 
     Pass a long-lived `fetcher` (e.g. from an MCP server) to reuse a warm
     browser; omit it for a one-shot fetch that tears the browser down after.
     `max_runtime` is the soft time budget in seconds (None = no limit).
+    `nav_delay` is the pause in seconds before each "continue this thread" page
+    navigation (None = use `delay`).
     """
     validate_url(url, allow_share=True)  # /s/ links resolve via the browser
     _reject_json_endpoint_url(url)
@@ -1034,7 +1076,7 @@ async def fetch_playwright_async(
     f = fetcher or PlaywrightFetcher()
     try:
         return await f.fetch(
-            url, expand_deep, expand_wide, delay, buffer, max_runtime
+            url, expand_deep, expand_wide, delay, buffer, max_runtime, nav_delay
         )
     finally:
         if own:
@@ -1043,7 +1085,7 @@ async def fetch_playwright_async(
 
 def fetch_playwright(
     url, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0,
-    max_runtime=None,
+    max_runtime=None, nav_delay=None,
 ):
     """Synchronous wrapper for the CLI. Returns (listing_data, notes).
 
@@ -1057,5 +1099,6 @@ def fetch_playwright(
             delay=delay,
             buffer=buffer,
             max_runtime=max_runtime,
+            nav_delay=nav_delay,
         )
     )

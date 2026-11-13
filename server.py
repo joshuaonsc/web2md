@@ -22,6 +22,12 @@ _MAX_RUNTIME = float(os.environ.get("REDDIT2MD_MAX_RUNTIME", "240"))
 if _MAX_RUNTIME <= 0:
     _MAX_RUNTIME = None
 
+# Pause (seconds) before each "continue this thread" page navigation. Unset, a
+# scrape uses its own `delay`; set it to pace those page loads separately from
+# in-page expansion clicks (0 = no pause).
+_NAV_DELAY = os.environ.get("REDDIT2MD_NAV_DELAY")
+_NAV_DELAY = float(_NAV_DELAY) if _NAV_DELAY else None
+
 
 @mcp.tool()
 async def reddit_to_markdown(
@@ -68,6 +74,7 @@ async def reddit_to_markdown(
                     buffer=buffer,
                     fetcher=_fetcher,
                     max_runtime=_MAX_RUNTIME,
+                    nav_delay=_NAV_DELAY,
                 )
                 _, md = to_md(data)
                 md = _append_notes(md, notes)
