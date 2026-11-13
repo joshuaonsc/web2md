@@ -609,4 +609,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Run main() from the importable `reddit2md` module, not this `__main__`
+    # copy of the file. reddit2md_playwright imports `reddit2md`, so the errors
+    # it raises are that module's Reddit2MdError -- a different class object
+    # from `__main__`'s, which main()'s `except Reddit2MdError` would not match.
+    import reddit2md
+
+    reddit2md.main()
