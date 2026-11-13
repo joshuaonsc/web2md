@@ -469,6 +469,20 @@ def _budget_reason(state):
     return f"hit the {mr:.0f}s time budget" if mr else "hit the time budget"
 
 
+async def _report(state, message):
+    """Tell the caller where the scrape has got to, if it asked to be told.
+
+    Best-effort: a reporter that fails must never fail the scrape.
+    """
+    on_progress = state.get("on_progress")
+    if on_progress is None:
+        return
+    try:
+        await on_progress(message)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _anon_key(c):
     """Stand-in identity for a comment that was scraped without a thingid.
 
@@ -671,7 +685,7 @@ class PlaywrightFetcher:
         self._context = self._browser = self._pw = None
 
     async def fetch(self, url, expand_deep, expand_wide, delay, buffer,
-                    max_runtime=None, nav_delay=None):
+                    max_runtime=None, nav_delay=None, on_progress=None):
         """Render `url`, expand stubs, scrape -> (listing_data, notes).
 
         `notes` is a list of human-readable warnings about partial expansion;
@@ -682,6 +696,8 @@ class PlaywrightFetcher:
         kills it and discards everything. None/0 means no limit.
         `nav_delay` (seconds) is the pause before each "continue this thread"
         page navigation; None means "use `delay`".
+        `on_progress` is an optional async callable that is handed a short
+        status line as the scrape advances.
         Raises Reddit2MdError on hard failures (load error, bot wall).
         """
         notes = []
@@ -696,7 +712,7 @@ class PlaywrightFetcher:
             try:
                 return await self._fetch_on_page(
                     page, url, expand_deep, expand_wide, delay, buffer, notes,
-                    max_runtime, nav_delay,
+                    max_runtime, nav_delay, on_progress,
                 )
             finally:
                 try:
@@ -706,7 +722,7 @@ class PlaywrightFetcher:
 
     async def _fetch_on_page(
         self, page, url, expand_deep, expand_wide, delay, buffer, notes,
-        max_runtime=None, nav_delay=None,
+        max_runtime=None, nav_delay=None, on_progress=None,
     ):
         # `state` accumulates completeness signals across the main page and every
         # deep-link page, so the coverage note can distinguish "we exhausted
@@ -723,9 +739,11 @@ class PlaywrightFetcher:
             "deeplink_capped": False,
             "deadline": deadline,
             "max_runtime": max_runtime,
+            "on_progress": on_progress,
         }
 
         # 1. Load + scrape the main thread page (heavy settle; not "light").
+        await _report(state, "loading the thread page")
         scraped = await self._open_and_scrape(
             page, url, expand_deep, expand_wide, delay, buffer, notes, state
         )
@@ -871,6 +889,11 @@ class PlaywrightFetcher:
                 continue
             visited.add(key)
             state["deeplinks_followed"] += 1
+            await _report(
+                state,
+                f"loading 'continue this thread' page {state['deeplinks_followed']} "
+                f"({len(comments)} comments so far)",
+            )
             if nav_pause_ms:
                 # Pace navigations to stay under client-side bot detection.
                 await page.wait_for_timeout(nav_pause_ms)
@@ -1001,6 +1024,10 @@ class PlaywrightFetcher:
                 file=sys.stderr,
                 flush=True,
             )
+            if not light:
+                await _report(
+                    state, f"main page, pass {cycle + 1}: {count} comments loaded"
+                )
 
             # Progress is measured by comment growth, NOT by whether stubs were
             # clicked: a stub that loads nothing (unresponsive deep-link, stale
@@ -1061,6 +1088,7 @@ async def fetch_playwright_async(
     fetcher=None,
     max_runtime=None,
     nav_delay=None,
+    on_progress=None,
 ):
     """Async backend: returns (listing_data, notes). See PlaywrightFetcher.fetch.
 
@@ -1069,6 +1097,8 @@ async def fetch_playwright_async(
     `max_runtime` is the soft time budget in seconds (None = no limit).
     `nav_delay` is the pause in seconds before each "continue this thread" page
     navigation (None = use `delay`).
+    `on_progress` is an optional async callable handed a short status line as
+    the scrape advances.
     """
     validate_url(url, allow_share=True)  # /s/ links resolve via the browser
     _reject_json_endpoint_url(url)
@@ -1076,7 +1106,8 @@ async def fetch_playwright_async(
     f = fetcher or PlaywrightFetcher()
     try:
         return await f.fetch(
-            url, expand_deep, expand_wide, delay, buffer, max_runtime, nav_delay
+            url, expand_deep, expand_wide, delay, buffer, max_runtime, nav_delay,
+            on_progress,
         )
     finally:
         if own:

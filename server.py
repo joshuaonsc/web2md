@@ -2,8 +2,11 @@ import asyncio
 import io
 import os
 import contextlib
+from typing import Optional
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import ToolAnnotations
 from reddit2md import build_markdown, to_md, validate_url, Reddit2MdError, _append_notes
 from reddit2md_playwright import PlaywrightFetcher, fetch_playwright_async
 
@@ -14,11 +17,14 @@ mcp = FastMCP("reddit2md", host="0.0.0.0", port=3000)
 # Chromium's cold-start cost once instead of per request.
 _fetcher = PlaywrightFetcher()
 
-# Soft time budget (seconds) for a playwright scrape, kept under the typical MCP
-# client / streamable-http / tunnel request timeout so a deep-link-heavy thread
-# returns partial data with an "expansion incomplete" note instead of being
-# killed mid-flight (and discarding everything). Override via env; 0 disables.
-_MAX_RUNTIME = float(os.environ.get("REDDIT2MD_MAX_RUNTIME", "240"))
+# Soft time budget (seconds) for a playwright scrape. It has to END inside the
+# client's tool-call timeout -- 240s for Claude's connector
+# (https://claude.com/docs/connectors/building) -- because a late result is
+# discarded whole. The budget only stops between steps, so the default leaves
+# room for the longest single step (~19s: a full scroll, the 10s network-idle
+# wait, then delay + buffer) plus a cold browser start and the result's trip
+# back. Override via env; 0 disables.
+_MAX_RUNTIME = float(os.environ.get("REDDIT2MD_MAX_RUNTIME", "210"))
 if _MAX_RUNTIME <= 0:
     _MAX_RUNTIME = None
 
@@ -28,8 +34,21 @@ if _MAX_RUNTIME <= 0:
 _NAV_DELAY = os.environ.get("REDDIT2MD_NAV_DELAY")
 _NAV_DELAY = float(_NAV_DELAY) if _NAV_DELAY else None
 
+_TITLE = "Reddit thread to Markdown"
 
-@mcp.tool()
+
+@mcp.tool(
+    title=_TITLE,
+    # Read-only: it fetches and converts, and changes nothing anywhere.
+    # Open-world: what it reads is the live web, not a closed data set.
+    annotations=ToolAnnotations(
+        title=_TITLE, readOnlyHint=True, openWorldHint=True
+    ),
+    # The result is one Markdown document. Without this the SDK wraps the `str`
+    # return in an output schema and sends the whole document a second time as
+    # structured content, doubling it against the client's result-size cap.
+    structured_output=False,
+)
 async def reddit_to_markdown(
     url: str,
     expand_deep: bool = False,
@@ -38,6 +57,7 @@ async def reddit_to_markdown(
     delay: float = 2.0,
     buffer: float = 1.0,
     backend: str = "playwright",
+    ctx: Optional[Context] = None,
 ) -> str:
     """Convert a Reddit thread URL to markdown.
 
@@ -46,7 +66,12 @@ async def reddit_to_markdown(
         expand_deep: Expand depth-truncated "continue this thread" branches.
         expand_wide: Expand breadth-truncated "load more comments" stubs.
         full: Shorthand for expand_deep + expand_wide (fetch everything).
-        delay: Seconds between expansion steps (raise to avoid bot detection).
+        delay: Seconds to wait after each round of expansion clicks and, unless
+            the server sets its own value, before each "continue this thread"
+            page. The default suits normal use. A higher value slows the scrape,
+            so large threads reach the time budget sooner, and it neither
+            prevents nor clears a bot-detection block; raise it only after a
+            rate-limit response (HTTP 429).
         buffer: Extra seconds added on top of delay to absorb slow renders.
         backend: "playwright" (default) renders the page in headless Chromium
             and scrapes the DOM -- required since Reddit's 2026-05-31 lockdown
@@ -56,6 +81,15 @@ async def reddit_to_markdown(
     if full:
         expand_deep = True
         expand_wide = True
+
+    step = 0
+
+    async def on_progress(message):
+        # MCP progress has to increase with every notification and a scrape's
+        # length is not known up front, so count steps and leave the total open.
+        nonlocal step
+        step += 1
+        await ctx.report_progress(step, message=message)
 
     stderr_capture = io.StringIO()
     try:
@@ -75,6 +109,7 @@ async def reddit_to_markdown(
                     fetcher=_fetcher,
                     max_runtime=_MAX_RUNTIME,
                     nav_delay=_NAV_DELAY,
+                    on_progress=on_progress if ctx is not None else None,
                 )
                 _, md = to_md(data)
                 md = _append_notes(md, notes)
@@ -96,7 +131,9 @@ async def reddit_to_markdown(
                 )
     except Reddit2MdError as e:
         log_output = stderr_capture.getvalue()
-        return f"FAILED: {e}\n\nDiagnostic log:\n{log_output}"
+        # Raised rather than returned so the result is flagged as an error in
+        # the protocol (isError); the text still carries the reason and the log.
+        raise ToolError(f"FAILED: {e}\n\nDiagnostic log:\n{log_output}") from e
 
     log_output = stderr_capture.getvalue()
     if log_output.strip():
