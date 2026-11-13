@@ -122,6 +122,15 @@ An informational `Followed N 'continue this thread' deep-link(s)` line may appea
 - **No resume/caching.** Each run rebuilds the entire file from scratch; there is no incremental resume from a previous partial run.
 - **Legacy JSON backend rate limits.** When usable, `--backend json` is subject to Reddit's unauthenticated rate limit: it honors `Retry-After`/`x-ratelimit-reset` and retries (up to 6 times per request) with a buffer, leaving only branches that still fail as `fetch failed: HTTP 429` markers. As of 2026-05-31 this backend returns HTTP 403 for all requests.
 
+## Tests
+
+A network- and browser-free pytest suite (`tests/`) covers the conversion and coverage logic (tree assembly, the coverage-note completeness markers, multi-paragraph rendering, the backend dispatcher), the "continue this thread" pacing and merge, progress reporting, the command line's error handling, and what the MCP server shows a client (tool labelling, unchanged parameters, error results, the time-budget setting), checked over an in-memory MCP connection. The server tests are skipped when `mcp` is not installed.
+
+```bash
+pip install pytest
+pytest
+```
+
 ## Notes
 
 For personal archiving and research use. Respect Reddit's terms of service and rate limits.

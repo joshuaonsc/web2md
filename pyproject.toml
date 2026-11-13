@@ -13,5 +13,9 @@ dependencies = [
 [project.optional-dependencies]
 server = ["mcp>=1.0"]
 
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
 [tool.pylint.messages_control]
 disable = ["missing-module-docstring", "missing-function-docstring"]
