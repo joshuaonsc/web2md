@@ -1,2 +1,4 @@
 -r requirements.txt
-mcp>=1.0
+# server.py is written against version 1 of the MCP SDK. Version 2 renamed what
+# it imports (there is no mcp.server.fastmcp any more), so stay below it.
+mcp>=1.27,<2

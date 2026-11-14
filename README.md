@@ -19,8 +19,9 @@ A second converter, `article2md` (article pages), is scaffolded but not implemen
 
 ## Requirements
 
-- Python 3.9+ (the MCP server uses `asyncio.to_thread`)
+- Python 3.9+ for the command line; 3.10+ for the MCP server (the minimum for the `mcp` package)
 - `playwright` (default backend) and `requests` (legacy `--backend json`)
+- For the MCP server, version 1 of the `mcp` SDK (`mcp>=1.27,<2`, as `requirements-server.txt` has it). Version 2 renamed the modules `server.py` imports, so the server does not start on it yet.
 
 ```bash
 pip install -r requirements.txt
