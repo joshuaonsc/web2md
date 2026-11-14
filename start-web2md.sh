@@ -69,21 +69,30 @@ tunnel)
 "")
     [[ "$(uname)" == "Darwin" ]] ||
         die "opening Terminal windows works on macOS only. Run '$self server' and '$self tunnel' in two terminals instead."
-    # Each window runs this same script in one of the modes above, so nothing
-    # machine-specific has to be written into the AppleScript. Windows rather
-    # than tabs: Terminal can only be made to open a tab by simulating a key
-    # press, which needs the Accessibility permission and fails without it.
-    osascript - "$self" "$tunnel" <<'APPLESCRIPT'
-on run argv
-    set launcher to quoted form of (item 1 of argv)
-    set tunnelName to item 2 of argv
-    tell application "Terminal"
-        activate
-        do script launcher & " server"
-        if tunnelName is not "" then do script launcher & " tunnel"
-    end tell
-end run
-APPLESCRIPT
+    # Each window runs this same script in one of the modes above. Terminal is
+    # handed one small file per window to open, the way Finder hands it a
+    # double-clicked script: it runs each in a new window of its own whether or
+    # not it was already running, and nothing needs permission to control it.
+    # (Telling Terminal by AppleScript to run the two commands lost the second
+    # one when Terminal had no window open yet, and a tab can only be opened by
+    # simulating a key press.)
+    tmp="${TMPDIR:-/tmp}"
+    stubs="${tmp%/}/web2md-launcher"
+    mkdir -p "$stubs"
+    for mode in server tunnel; do
+        if [[ "$mode" == tunnel && -z "$tunnel" ]]; then
+            continue
+        fi
+        stub="$stubs/web2md-$mode.command"
+        printf '#!/bin/bash\nexec %q %q\n' "$self" "$mode" >"$stub"
+        chmod +x "$stub"
+        open -a Terminal "$stub"
+    done
+    if [[ -n "$tunnel" ]]; then
+        echo "Opened two Terminal windows: one for the server, one for the tunnel."
+    else
+        echo "Opened a Terminal window for the server (no tunnel is set in .env)."
+    fi
     ;;
 *)
     die "unknown argument '$1' (expected 'server', 'tunnel', or nothing)."

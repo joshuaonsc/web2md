@@ -1,8 +1,8 @@
 """start-web2md.sh: settings come from .env, and each mode runs the right thing.
 
 The script is copied into a temp folder next to stand-in programs (`python`,
-`cloudflared`, `caffeinate`, `uname`, `osascript`), and PATH holds nothing
-else, so no server, tunnel or Terminal window is ever started."""
+`cloudflared`, `caffeinate`, `uname`, `open`) that come first on PATH, so no
+server, tunnel or Terminal window is ever started."""
 
 import shutil
 import subprocess
@@ -52,6 +52,7 @@ class Sandbox:
 
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
+        self.tmp = tmp_path / "temp dir"  # where the launcher keeps its window files
 
     def program(self, name, body=REPORT):
         _program(self.bin / name, body)
@@ -59,10 +60,12 @@ class Sandbox:
     def env_file(self, text):
         (self.root / ".env").write_text(text)
 
-    def run(self, *args):
+    def run(self, *args, command=None, system_tools=False):
+        # system_tools lets the real mkdir and chmod through, behind the stand-ins.
+        path = f"{self.bin}:/usr/bin:/bin" if system_tools else str(self.bin)
         return subprocess.run(
-            [str(self.script), *args],
-            env={"PATH": str(self.bin), "HOME": str(self.root)},
+            [str(command or self.script), *args],
+            env={"PATH": path, "HOME": str(self.root), "TMPDIR": f"{self.tmp}/"},
             capture_output=True, text=True, timeout=30,
         )
 
@@ -156,47 +159,71 @@ def test_an_unknown_argument_is_refused(box):
     assert "unknown argument 'everything'" in proc.stderr
 
 
+# Stands in for macOS's `open`: shows its arguments, then the file it was handed.
+OPEN = (
+    'for a in "$@"; do printf "[%s]" "$a"; last=$a; done; echo\n'
+    'while IFS= read -r line; do printf "%s\\n" "$line"; done < "$last"\n'
+)
+
+
 def test_opening_windows_is_refused_off_macos_with_the_alternative(box):
     box.env_file("WEB2MD_TUNNEL=t\n")
     box.program("uname", "echo Linux\n")
-    box.program("osascript", "echo must-not-run\n")
-    proc = box.run()
+    box.program("open", "echo must-not-run\n")
+    proc = box.run(system_tools=True)
     assert proc.returncode == 1
     assert "macOS only" in proc.stderr
     assert f"{box.script.resolve()} server" in proc.stderr
     assert proc.stdout == ""
 
 
-def test_on_macos_the_windows_are_told_to_run_this_same_script(box):
-    box.env_file('WEB2MD_TUNNEL="my tunnel"\n')
+def test_on_macos_each_piece_gets_a_window_running_this_same_script(box):
+    box.env_file(f'WEB2MD_VENV="{box.venv}"\nWEB2MD_TUNNEL="my tunnel"\n')
     box.program("uname", "echo Darwin\n")
-    # Stands in for osascript: shows its arguments, then the script it was fed.
-    box.program("osascript",
-                'for a in "$@"; do printf "[%s]" "$a"; done; echo\n'
-                'while IFS= read -r line; do echo "$line"; done\n')
-    proc = box.run()
+    box.program("open", OPEN)
+    proc = box.run(system_tools=True)
     assert proc.returncode == 0, proc.stderr
-    first, *applescript = proc.stdout.splitlines()
-    assert first == f"[-][{box.script.resolve()}][my tunnel]"
-    text = "\n".join(applescript)
-    assert 'do script launcher & " server"' in text
-    assert 'do script launcher & " tunnel"' in text
-    assert "quoted form of (item 1 of argv)" in text
-    # No simulated key presses: those need the Accessibility permission.
-    assert "keystroke" not in text and "System Events" not in text
+
+    server_file = box.tmp / "web2md-launcher" / "web2md-server.command"
+    tunnel_file = box.tmp / "web2md-launcher" / "web2md-tunnel.command"
+    lines = proc.stdout.splitlines()
+    assert lines[0] == f"[-a][Terminal][{server_file}]"
+    assert lines[1] == "#!/bin/bash"
+    assert lines[2].startswith("exec ") and lines[2].endswith(" server")
+    assert lines[3] == f"[-a][Terminal][{tunnel_file}]"
+    assert lines[5].startswith("exec ") and lines[5].endswith(" tunnel")
+    assert lines[6] == (
+        "Opened two Terminal windows: one for the server, one for the tunnel.")
+
+    # What Terminal would do next: run each file. They lead back to this script
+    # in the right mode, despite the spaces in both folder names.
+    box.program("cloudflared")
+    ran = box.run(command=server_file)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.splitlines()[:3] == [
+        "python[server.py]", f"cwd={box.root.resolve()}", "activated=yes"]
+    ran = box.run(command=tunnel_file)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.splitlines()[0] == "cloudflared[tunnel][run][my tunnel]"
 
 
-@pytest.mark.skipif(shutil.which("osacompile") is None,
-                    reason="needs macOS's AppleScript compiler")
-def test_the_applescript_compiles(tmp_path):
-    # Compiles the embedded AppleScript without running it.
+def test_without_a_tunnel_only_the_server_window_opens(box):
+    box.env_file("WEB2MD_TUNNEL=\n")
+    box.program("uname", "echo Darwin\n")
+    box.program("open", OPEN)
+    proc = box.run(system_tools=True)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.count("[-a][Terminal]") == 1
+    assert "web2md-server.command" in proc.stdout
+    assert proc.stdout.splitlines()[-1] == (
+        "Opened a Terminal window for the server (no tunnel is set in .env).")
+
+
+def test_terminal_is_not_driven_by_applescript():
+    # "do script" lost the tunnel's command when Terminal had no window open
+    # yet. Handing Terminal a file per window does not depend on its state.
     text = SCRIPT.read_text()
-    source = text.split("<<'APPLESCRIPT'\n", 1)[1].split("\nAPPLESCRIPT\n", 1)[0]
-    proc = subprocess.run(
-        ["osacompile", "-o", str(tmp_path / "launcher.scpt"), "-"],
-        input=source, capture_output=True, text=True, timeout=60,
-    )
-    assert proc.returncode == 0, proc.stderr
+    assert "osascript" not in text and "do script" not in text
 
 
 def test_env_example_lists_every_setting_the_launcher_reads():
