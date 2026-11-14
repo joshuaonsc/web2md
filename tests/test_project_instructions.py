@@ -48,6 +48,9 @@ def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
     "DOM extraction failed",
     "blocked by network security",
     "login wall",
+    "failed to load",
+    "[deeplink]",
+    "HTTP 429",
 ])
 def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
     assert phrase in INSTRUCTIONS
