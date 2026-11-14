@@ -1,6 +1,8 @@
-# reddit2md
+# web2md
 
-Convert Reddit threads to a Markdown file for archiving or LLM ingestion. No API key or OAuth setup is required.
+Web pages to Markdown, for archiving or LLM ingestion. Each converter works from the command line and as a tool on the project's MCP server, so an assistant such as Claude can run it on demand.
+
+web2md currently has one converter, **reddit2md**, which turns a Reddit thread into a Markdown file. The rest of this README describes it. No API key or OAuth setup is required.
 
 > **2026-05-31 migration note.** Reddit disabled unauthenticated access to its `.json` endpoints at the CDN level (every request now returns HTTP 403 "blocked by network security"), and new OAuth app registration is gated behind a manual approval process. reddit2md now defaults to a **Playwright backend** that renders the standard thread page in headless Chromium and scrapes the DOM. The legacy HTTP/JSON backend is preserved behind `--backend json` (CLI) / `backend="json"` (MCP) in case Reddit rolls the lockdown back — it is faster and lighter when it works. Both backends feed the same markdown converter, so output is identical regardless of source.
 
@@ -84,7 +86,7 @@ python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/
 
 ## MCP Server
 
-`server.py` exposes the converter as an [MCP](https://modelcontextprotocol.io) tool (`reddit_to_markdown`) via a FastMCP server, so an MCP client (e.g. Claude) can scrape a thread on demand. The tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns the markdown (plus the `## Coverage Notes`, and a processing log when one was produced). The tool is annotated as read-only. A hard failure comes back as an MCP tool error (`isError`) whose text carries `FAILED: <reason>` and a `Diagnostic log:` block, and while a scrape runs the server sends progress notifications ("main page, pass 3: 142 comments loaded") to clients that ask for them.
+`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes the converter as a tool, `reddit_to_markdown`, so an MCP client (e.g. Claude) can scrape a thread on demand. The tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns the markdown (plus the `## Coverage Notes`, and a processing log when one was produced). The tool is annotated as read-only. A hard failure comes back as an MCP tool error (`isError`) whose text carries `FAILED: <reason>` and a `Diagnostic log:` block, and while a scrape runs the server sends progress notifications ("main page, pass 3: 142 comments loaded") to clients that ask for them.
 
 ```bash
 pip install -r requirements-server.txt   # installs mcp on top of requirements.txt

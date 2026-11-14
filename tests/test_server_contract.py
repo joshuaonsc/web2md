@@ -43,6 +43,12 @@ def _fake_scrape(monkeypatch, messages=()):
     monkeypatch.setattr(server, "fetch_playwright_async", fake_fetch)
 
 
+def test_server_introduces_itself_by_the_project_name():
+    # The converters keep their own names (reddit2md, reddit_to_markdown); the
+    # server that hosts them carries the project's.
+    assert server.mcp.name == "web2md"
+
+
 def test_tool_is_labelled_and_its_parameters_are_unchanged():
     async def check(client):
         (tool,) = (await client.list_tools()).tools

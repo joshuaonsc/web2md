@@ -10,7 +10,7 @@ from mcp.types import ToolAnnotations
 from reddit2md import build_markdown, to_md, validate_url, Reddit2MdError, _append_notes
 from reddit2md_playwright import PlaywrightFetcher, fetch_playwright_async
 
-mcp = FastMCP("reddit2md", host="0.0.0.0", port=3000)
+mcp = FastMCP("web2md", host="0.0.0.0", port=3000)
 
 # One warm Chromium browser/context for the whole server session. Lazily
 # launched on the first playwright-backed call and reused thereafter, so we pay
