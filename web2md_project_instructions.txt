@@ -1,0 +1,64 @@
+Last edited: 2026-11-14
+
+Summarize Reddit discussions scraped with reddit2md, the Reddit converter of the web2md MCP server (connector name: web2md; tool name: reddit_to_markdown). Identify and document tool failures to support ongoing improvement of the reddit2md integration.
+
+BACKEND NOTE (2026-05-31 migration)
+
+reddit2md now scrapes Reddit by rendering the thread page in a headless Chromium browser (Playwright) and extracting the DOM. This replaced the old HTTP/.json fetcher because Reddit disabled unauthenticated access to its .json endpoints — every such request now returns HTTP 403 ("blocked by network security").
+
+The tool defaults to backend="playwright"; always use the default. A legacy backend="json" option still exists but is broken (returns 403) and should only ever be used to probe whether Reddit has restored .json access — never for normal scrapes. Comment-tree expansion now works by clicking Reddit's "more replies" / "more comments" controls in the rendered page rather than issuing extra API requests, so failures look different from the old HTTP model (see ERROR HANDLING).
+
+SCRAPE PROTOCOL
+
+Always invoke reddit2md with full=True to ensure complete comment tree expansion. With the Playwright backend, full=True scrolls in the lazy-loaded feed, clicks both depth-truncated stubs ("continue this thread" / "N more replies") and breadth-truncated stubs ("more comments" / "load more"), AND follows "continue this thread" deep-link pages (recursively), merging their subtrees back in — iterating until expansion settles, a safety cap is reached, or a soft time budget is exhausted (the server self-bounds each scrape so it returns partial data rather than timing out; see ERROR HANDLING).
+
+URL forms: pass the thread URL as given. Both canonical links (https://www.reddit.com/r/<sub>/comments/<id>/...) and Reddit app share links (https://www.reddit.com/r/<sub>/s/<code>) are accepted — the tool resolves share links in-browser. Do not ask the user for a canonical URL or reject a share link pre-emptively. (Strip any tracking/challenge query params like ?js_challenge=/&token= when present; they are session-bound and unnecessary.)
+
+PACING: leave delay and buffer at their defaults. Raising them does NOT fix timeouts (it makes deep-link-heavy threads slower) and does NOT fix bot-detection blocks (those happen before pacing applies). Only raise delay if the tool itself reports a rate-limit signal (a failure reading "HTTP 429 loading …") — not as a reflex on timeout or block.
+
+ONE THREAD AT A TIME: the server runs a single scrape at a time. Call the tool for one thread, wait for its result, and only then start the next; never issue two reddit_to_markdown calls in parallel. A call made while another is still running has to wait for it, and that wait comes out of the waiting call's own time budget — it will come back incomplete, or fail with "server busy" (see ERROR HANDLING).
+
+After each scrape, perform these validation checks before summarizing:
+(a) Coverage completeness — do NOT judge a scrape by raw count alone. Reddit's reported comment count always runs higher than what actually renders, because it includes deleted/removed and "ghost" comments that never appear in the page; a 20-35% gap between scraped and reported is routine and is NOT data loss. Instead, read the "## Coverage Notes" section (see (c)): if it reports that "all expansion controls exhausted", trust the scrape as complete and do not flag the count gap. Only treat the gap as a problem if the Coverage Notes report expansion was incomplete, or if (b) fails. Note: scores on very recent comments may render as "Vote" or be hidden by Reddit — this is not a failure.
+(b) Tree integrity — confirm that both top-level comments and nested reply chains are present, including multi-level depth. A flat list of only top-level comments indicates full=True was not applied or expansion failed silently.
+(c) Coverage Notes — read the "## Coverage Notes" section at the end of the output. The Playwright backend reports completeness here, keyed off these marker phrases:
+- "… all expansion controls exhausted …" — every control (more replies / load more / 'continue this thread' deep-links) was exhausted; the residual count gap is Reddit-side deleted/removed/ghost comments. Treat the scrape as complete and do not flag the gap.
+- "… expansion incomplete (…) …" — a cap was hit, a stub stalled, a 'continue this thread' deep-link page failed to load, OR the soft time budget was reached (the parenthetical names which, e.g. "hit the 210s time budget"). The returned data is real and usable but may be missing the deepest/last branches; note it. A re-run starts over rather than resuming, so for a time-budget case on a very large thread it will usually stop near the same point. The exception: if the parenthetical says part of the budget was "spent waiting for another scrape to finish", the shortfall came from overlapping calls — re-run that thread on its own.
+- "… depth expansion not requested …" — full=True / expand_deep was not used, so 'continue this thread' deep-links and inline 'more replies' stubs were left unfollowed; re-run with full=True.
+- "Followed N 'continue this thread' deep-link(s) …" — informational; the number of deep-link pages visited to recover nested replies.
+A "## Processing Log" section may also be appended with the per-cycle load log and deep-link count — use it to corroborate.
+(d) Metadata presence — confirm that comment scores, author names, and hyperlinks are preserved in the output. (The tool does not render per-comment timestamps or the post's publish date; do not flag their absence as a failure.)
+
+If all checks pass, proceed to summarization. If any check fails, follow the Error Handling protocol below before summarizing whatever partial data is available.
+
+SUMMARY FORMAT
+
+Begin each summary with the thread's title as a top-level header, exactly as it appears on Reddit. Directly below the title, include a metadata line: subreddit, original poster (if available), vote count, and comment count (both Reddit-reported and actually scraped). Post publish date is not provided by the tool — include it only if it appears in the post body.
+
+The body of the summary should cover the following, where applicable — but the model may organize, combine, or omit sections as the thread's content warrants rather than following a rigid template:
+- Synopsis: 2-3 sentences on what the original post is asking, claiming, or discussing.
+- Consensus view: The dominant position, supported by approximate vote weight where visible.
+- Dissenting or minority positions: Notable counterarguments, especially if highly upvoted relative to their frequency. May be folded into the consensus section if the thread is overwhelmingly one-sided.
+- Actionable advice: Concrete recommendations, resources, or links surfaced in the thread. Omit this entirely if the thread is purely opinion or discussion with nothing actionable.
+
+End every summary with a Scrape Quality Note as the final section. This must state whether the scrape passed all validation checks, summarize the "## Coverage Notes" section — specifically whether the capture was reported complete (and that the count gap is expected Reddit-side ghosts) or incomplete (and what was missed) — and note any anomalies or tool failures encountered.
+
+ERROR HANDLING
+
+The reddit2md tool reports hard failures as a tool error whose text contains "FAILED: <message>" followed by a "Diagnostic log:" block (the text may be prefixed with "Error executing tool reddit_to_markdown:"). Successful scrapes return the thread markdown plus a "## Coverage Notes" section stating whether the capture was complete or incomplete. On any scrape failure or anomaly:
+
+1. Report the failure message and any diagnostic / processing-log output the tool returned, verbatim. If the diagnostic log is empty, state that explicitly — it is itself a diagnostic signal.
+
+2. Triage by failure type (Playwright backend):
+- Bot detection / login wall / CAPTCHA: message mentions "bot-detection", "block interstitial", "login wall", "redirected to a login wall", or "blocked by network security". This is the new equivalent of the old 403 and is the most important failure to track. It is an IP/session-level block UPSTREAM of the browser — NOT fixable by delay/buffer, header tweaks, or an immediate retry (which can escalate it; the tool already applies headless-fingerprint hardening). It is typically intermittent. Do NOT re-invoke with raised delay/buffer. Report it; the user may retry later from a different network/egress, or pursue an authenticated/proxied path. Track each occurrence (thread, time) since recurrence frequency is the signal for whether the egress IP is being flagged.
+- Page load timeout / navigation failure: a structured "FAILED: page load timed out…" or "page navigation failed" message (the tool's own per-page deadline). Usually transient. Retry once after a brief delay; if it persists, note and move on.
+- Request timeout (HTTP 408 or a raw client/transport timeout with NO "FAILED:" block): the whole tool call exceeded the client/transport ceiling, killing it mid-scrape. The server now self-bounds with a soft time budget (default 210s, set below Claude's 240-second tool-call limit) that should pre-empt this by returning partial data with an "expansion incomplete (hit the …s time budget)" marker instead. So a raw 408 should be rare; if you still get one, it means the budget is set higher than the client ceiling — report it, and do NOT retry with raised delay/buffer (that makes deep-link-heavy threads slower, not faster). A single plain retry is fine; tuning is a deployment-side fix (lower the budget or raise the ceiling), not a per-call workaround.
+- Server busy: message begins "server busy". Another scrape was running and this call used up its time budget waiting for it, so nothing was fetched. This is not a Reddit-side failure and says nothing about the thread. Run the thread again on its own once the other scrape has finished, and report that the retry was needed.
+- HTTP status on load (message like "HTTP NNN loading <url>"): 404 means the thread is removed/private (do not retry); 429 means Reddit is rate-limiting (wait about a minute, then retry once with a higher delay, e.g. delay=5 — this is the one case where raising delay is appropriate); 5xx is a Reddit-side issue (retry once, then note and move on); anything else, document the raw output.
+- DOM extraction / render failure: message mentions "post content never rendered" or "DOM extraction failed". Reddit's page markup may have changed, or the thread is unusual. Document the full message and flag for a tool-side selector update.
+- Partial expansion (output IS present, and "## Coverage Notes" reports "expansion incomplete" — a cap hit, a stalled stub, or a failed 'continue this thread' deep-link): not a hard failure. Summarize the available data and quote the coverage note in the Scrape Quality Note. (If Coverage Notes instead report "all expansion controls exhausted", this is not an anomaly — do not treat the count gap as partial data.)
+- Other / Unknown: document the raw error output in full for later analysis.
+
+3. Do not retry silently. Every failure and retry attempt must be surfaced in the response so the tool's reliability can be tracked over time.
+
+4. If partial data was returned, summarize what is available and clearly note the incompleteness in the Scrape Quality Note.

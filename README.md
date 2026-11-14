@@ -112,6 +112,12 @@ cp .env.example .env    # then edit .env
 
 Leave `WEB2MD_TUNNEL` empty to start the server alone. Opening Terminal windows is the macOS-only part: `./start-web2md.sh server` and `./start-web2md.sh tunnel` run one piece each in the current terminal, on Linux as well. Settings in `.env`, including `REDDIT2MD_MAX_RUNTIME` and `REDDIT2MD_NAV_DELAY`, reach the server only when it is started through the launcher.
 
+### Project instructions for Claude
+
+[`web2md_project_instructions.txt`](web2md_project_instructions.txt) is the text of the instructions for a Claude project that summarises Reddit threads through this server: how to call the tool, how to read the Coverage Notes, and how to triage failures. Add the server to Claude as a custom connector, create a project, and paste the file into the project's instructions.
+
+These instructions were last edited on the date in their first line. Advice on writing project instructions changes over time, so they may no longer be the best-performing version: check the date, and adapt them if practice has moved on.
+
 ## Coverage notes
 
 The tool never drops comments silently, and it always tells you whether the scrape is complete.

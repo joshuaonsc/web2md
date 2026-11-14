@@ -1,0 +1,65 @@
+"""web2md_project_instructions.txt tells a Claude project how to read what the
+tool returns, so it has to keep naming things the code really produces, and it
+carries the date it was last edited."""
+
+import datetime
+import re
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+INSTRUCTIONS = (REPO / "web2md_project_instructions.txt").read_text()
+CODE = "".join(
+    (REPO / name).read_text()
+    for name in ("reddit2md.py", "reddit2md_playwright.py", "server.py")
+)
+
+
+def test_first_line_is_the_last_edited_date():
+    first = INSTRUCTIONS.splitlines()[0]
+    assert re.fullmatch(r"Last edited: \d{4}-\d{2}-\d{2}", first), first
+    edited = datetime.date.fromisoformat(first.split(": ")[1])
+    assert edited <= datetime.date.today() + datetime.timedelta(days=1)
+
+
+def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
+    readme = (REPO / "README.md").read_text()
+    assert "(web2md_project_instructions.txt)" in readme
+    assert "last edited on the date in their first line" in readme
+    assert "may no longer be the best-performing version" in readme
+
+
+# Wording the instructions tell the model to look for in a result.
+@pytest.mark.parametrize("phrase", [
+    "## Coverage Notes",
+    "## Processing Log",
+    "all expansion controls exhausted",
+    "expansion incomplete",
+    "depth expansion not requested",
+    "spent waiting for another scrape to finish",
+    "FAILED: ",
+    "Diagnostic log:",
+    "server busy",
+    "page load timed out",
+    "page navigation failed",
+    "post content never rendered",
+    "DOM extraction failed",
+    "blocked by network security",
+    "login wall",
+])
+def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
+    assert phrase in INSTRUCTIONS
+    assert phrase in CODE
+
+
+def test_instructions_name_the_tool_and_parameters_the_server_offers():
+    assert "reddit_to_markdown" in INSTRUCTIONS and "def reddit_to_markdown(" in CODE
+    for parameter in ("full", "delay", "buffer", "backend"):
+        assert re.search(rf"\b{parameter}\b", INSTRUCTIONS)
+        assert re.search(rf"^\s+{parameter}: ", CODE, re.M)
+
+
+def test_the_time_budget_the_instructions_quote_is_the_servers_default():
+    (quoted,) = set(re.findall(r"default (\d+)s", INSTRUCTIONS))
+    assert f'"REDDIT2MD_MAX_RUNTIME", "{quoted}"' in CODE
