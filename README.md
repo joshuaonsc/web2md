@@ -94,7 +94,18 @@ playwright install chromium
 python server.py                          # serves streamable-http on 0.0.0.0:3000
 ```
 
-The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. Each scrape is bounded by a soft time budget (default 210s, override with the `REDDIT2MD_MAX_RUNTIME` env var; `0` disables) so a deep-link-heavy thread returns partial data with an *expansion incomplete* note instead of being killed by the client's request timeout. Claude's connector allows a tool call 240 seconds and discards a late result whole; the budget only stops between steps, so the default sits below that limit by the longest single step plus delivery time. Keep any override under your client's limit by the same margin. The pause before each "continue this thread" page follows the call's `delay` unless the `REDDIT2MD_NAV_DELAY` env var sets it separately (seconds; `0` removes the pause). `start-reddit2md.sh` is a convenience launcher that activates the virtualenv, runs the server under `caffeinate`, and opens a `cloudflared` tunnel for remote access — adapt its hardcoded paths (virtualenv location, repo path, tunnel name) to your machine.
+The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. Each scrape is bounded by a soft time budget (default 210s, override with the `REDDIT2MD_MAX_RUNTIME` env var; `0` disables) so a deep-link-heavy thread returns partial data with an *expansion incomplete* note instead of being killed by the client's request timeout. Claude's connector allows a tool call 240 seconds and discards a late result whole; the budget only stops between steps, so the default sits below that limit by the longest single step plus delivery time. Keep any override under your client's limit by the same margin. The pause before each "continue this thread" page follows the call's `delay` unless the `REDDIT2MD_NAV_DELAY` env var sets it separately (seconds; `0` removes the pause).
+
+### Launcher (macOS)
+
+`start-web2md.sh` starts the server and a `cloudflared` tunnel together, each in its own Terminal tab, and keeps the Mac awake (`caffeinate`) while the server runs. The values that differ from one machine to the next, the virtualenv folder and the tunnel's name, come from a `.env` file next to the script, which git ignores:
+
+```bash
+cp .env.example .env    # then edit .env
+./start-web2md.sh
+```
+
+Leave `WEB2MD_TUNNEL` empty to start the server alone. Opening Terminal tabs is the macOS-only part: `./start-web2md.sh server` and `./start-web2md.sh tunnel` run one piece each in the current terminal, on Linux as well. Settings in `.env`, including `REDDIT2MD_MAX_RUNTIME` and `REDDIT2MD_NAV_DELAY`, reach the server only when it is started through the launcher.
 
 ## Coverage notes
 
