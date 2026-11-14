@@ -100,14 +100,14 @@ The server launches Chromium once and **keeps it warm across calls**, so each sc
 
 ### Launcher (macOS)
 
-`start-web2md.sh` starts the server and a `cloudflared` tunnel together, each in its own Terminal tab, and keeps the Mac awake (`caffeinate`) while the server runs. The values that differ from one machine to the next, the virtualenv folder and the tunnel's name, come from a `.env` file next to the script, which git ignores:
+`start-web2md.sh` starts the server and a `cloudflared` tunnel together, each in its own Terminal window, and keeps the Mac awake (`caffeinate`) while the server runs. The values that differ from one machine to the next, the virtualenv folder and the tunnel's name, come from a `.env` file next to the script, which git ignores:
 
 ```bash
 cp .env.example .env    # then edit .env
 ./start-web2md.sh
 ```
 
-Leave `WEB2MD_TUNNEL` empty to start the server alone. Opening Terminal tabs is the macOS-only part: `./start-web2md.sh server` and `./start-web2md.sh tunnel` run one piece each in the current terminal, on Linux as well. Settings in `.env`, including `REDDIT2MD_MAX_RUNTIME` and `REDDIT2MD_NAV_DELAY`, reach the server only when it is started through the launcher.
+Leave `WEB2MD_TUNNEL` empty to start the server alone. Opening Terminal windows is the macOS-only part: `./start-web2md.sh server` and `./start-web2md.sh tunnel` run one piece each in the current terminal, on Linux as well. Settings in `.env`, including `REDDIT2MD_MAX_RUNTIME` and `REDDIT2MD_NAV_DELAY`, reach the server only when it is started through the launcher.
 
 ## Coverage notes
 

@@ -156,7 +156,7 @@ def test_an_unknown_argument_is_refused(box):
     assert "unknown argument 'everything'" in proc.stderr
 
 
-def test_opening_tabs_is_refused_off_macos_with_the_alternative(box):
+def test_opening_windows_is_refused_off_macos_with_the_alternative(box):
     box.env_file("WEB2MD_TUNNEL=t\n")
     box.program("uname", "echo Linux\n")
     box.program("osascript", "echo must-not-run\n")
@@ -167,7 +167,7 @@ def test_opening_tabs_is_refused_off_macos_with_the_alternative(box):
     assert proc.stdout == ""
 
 
-def test_on_macos_the_tabs_are_told_to_run_this_same_script(box):
+def test_on_macos_the_windows_are_told_to_run_this_same_script(box):
     box.env_file('WEB2MD_TUNNEL="my tunnel"\n')
     box.program("uname", "echo Darwin\n")
     # Stands in for osascript: shows its arguments, then the script it was fed.
@@ -180,8 +180,10 @@ def test_on_macos_the_tabs_are_told_to_run_this_same_script(box):
     assert first == f"[-][{box.script.resolve()}][my tunnel]"
     text = "\n".join(applescript)
     assert 'do script launcher & " server"' in text
-    assert 'do script launcher & " tunnel" in front window' in text
+    assert 'do script launcher & " tunnel"' in text
     assert "quoted form of (item 1 of argv)" in text
+    # No simulated key presses: those need the Accessibility permission.
+    assert "keystroke" not in text and "System Events" not in text
 
 
 @pytest.mark.skipif(shutil.which("osacompile") is None,

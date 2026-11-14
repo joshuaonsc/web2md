@@ -2,8 +2,8 @@
 #
 # Start the web2md MCP server and, optionally, a Cloudflare tunnel to it.
 #
-#   ./start-web2md.sh           macOS only: open a Terminal window with the
-#                               server in one tab and the tunnel in a second
+#   ./start-web2md.sh           macOS only: open two Terminal windows, one
+#                               running the server and one the tunnel
 #   ./start-web2md.sh server    run the server in this terminal
 #   ./start-web2md.sh tunnel    run the tunnel in this terminal
 #
@@ -68,9 +68,11 @@ tunnel)
     ;;
 "")
     [[ "$(uname)" == "Darwin" ]] ||
-        die "opening Terminal tabs works on macOS only. Run '$self server' and '$self tunnel' in two terminals instead."
-    # Each tab runs this same script in one of the modes above, so nothing
-    # machine-specific has to be written into the AppleScript.
+        die "opening Terminal windows works on macOS only. Run '$self server' and '$self tunnel' in two terminals instead."
+    # Each window runs this same script in one of the modes above, so nothing
+    # machine-specific has to be written into the AppleScript. Windows rather
+    # than tabs: Terminal can only be made to open a tab by simulating a key
+    # press, which needs the Accessibility permission and fails without it.
     osascript - "$self" "$tunnel" <<'APPLESCRIPT'
 on run argv
     set launcher to quoted form of (item 1 of argv)
@@ -78,16 +80,7 @@ on run argv
     tell application "Terminal"
         activate
         do script launcher & " server"
-        if tunnelName is not "" then
-            try
-                tell application "System Events" to keystroke "t" using command down
-                delay 0.5
-                do script launcher & " tunnel" in front window
-            on error
-                -- Not allowed to send keystrokes: use a second window, not a tab.
-                do script launcher & " tunnel"
-            end try
-        end if
+        if tunnelName is not "" then do script launcher & " tunnel"
     end tell
 end run
 APPLESCRIPT
