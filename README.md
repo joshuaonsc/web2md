@@ -146,6 +146,8 @@ pip install pytest
 pytest
 ```
 
+The same suite runs on GitHub on every push (`.github/workflows/tests.yml`).
+
 ## Notes
 
 For personal archiving and research use. Respect Reddit's terms of service and rate limits.

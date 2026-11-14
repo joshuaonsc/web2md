@@ -1,0 +1,29 @@
+name: tests
+
+# Runs the offline test suite on every push, and on demand from the Actions tab.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      # No "playwright install chromium": the suite never starts a browser.
+      - name: Install dependencies
+        run: pip install -r requirements-server.txt pytest
+
+      - name: Run the tests
+        run: pytest -q
