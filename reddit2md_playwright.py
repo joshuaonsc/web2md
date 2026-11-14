@@ -42,6 +42,14 @@ MAX_DEEPLINK_FETCHES = 150            # cap on "continue this thread" pages visi
 LIGHT_IDLE_TIMEOUT_MS = 2_500         # network-idle wait on focused pages
 LIGHT_SETTLE_MS = 300                 # render settle on focused pages
 
+# One scrape runs at a time, so a call that arrives while another is running
+# waits for the browser, and the wait comes out of its own time budget.
+QUEUE_WAIT_WORTH_REPORTING_S = 1.0    # shorter waits are not mentioned anywhere
+# Least budget a call that had to wait may start with. Loading the thread page
+# and making a first pass over it takes about this long, and the budget is only
+# checked between steps, so with less left the answer would arrive late.
+MIN_BUDGET_TO_START_S = 30.0
+
 VIEWPORT = {"width": 1280, "height": 800}
 LOCALE = "en-US"
 TIMEZONE = "America/New_York"
@@ -466,7 +474,11 @@ def _budget_reason(state):
     even when both the main-page loader and the deep-link loop trip it.
     """
     mr = state.get("max_runtime")
-    return f"hit the {mr:.0f}s time budget" if mr else "hit the time budget"
+    reason = f"hit the {mr:.0f}s time budget" if mr else "hit the time budget"
+    waited = state.get("waited") or 0
+    if waited >= QUEUE_WAIT_WORTH_REPORTING_S:
+        reason += f", {waited:.0f}s of it spent waiting for another scrape to finish"
+    return reason
 
 
 async def _report(state, message):
@@ -693,7 +705,10 @@ class PlaywrightFetcher:
         `max_runtime` (seconds) is a soft deadline: when exceeded the scrape
         stops expanding and returns whatever it has with an "expansion
         incomplete" marker, instead of running until an upstream request timeout
-        kills it and discards everything. None/0 means no limit.
+        kills it and discards everything. None/0 means no limit. It is counted
+        from the moment this call is made, including any time spent waiting
+        for another scrape to finish; a call left with too little of it to
+        load the thread fails at once with a "server busy" error.
         `nav_delay` (seconds) is the pause before each "continue this thread"
         page navigation; None means "use `delay`".
         `on_progress` is an optional async callable that is handed a short
@@ -701,11 +716,36 @@ class PlaywrightFetcher:
         Raises Reddit2MdError on hard failures (load error, bot wall).
         """
         notes = []
+        arrived = time.monotonic()
+        if self._lock.locked():
+            await _report({"on_progress": on_progress},
+                          "waiting for another scrape to finish")
         # Serialise concurrent calls onto the shared context: one page at a
         # time keeps memory bounded and avoids cross-talk between scrapes. The
         # lock also guards _ensure_context, so a first-use race between two
         # concurrent calls can't launch (and leak) two browsers.
         async with self._lock:
+            # The time budget runs from the moment the call arrived, not from
+            # the moment it got the browser. Whoever made the call has been
+            # counting since then (Claude drops a tool call at 240s), so a call
+            # that queued for most of its budget must not take a full budget
+            # more once its turn comes.
+            waited = time.monotonic() - arrived
+            if waited >= QUEUE_WAIT_WORTH_REPORTING_S:
+                print(
+                    f"waited {waited:.0f}s for another scrape to finish",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if max_runtime and max_runtime - waited < MIN_BUDGET_TO_START_S:
+                    # Too little left to load the thread at all: say so now
+                    # rather than answer after the caller has stopped listening.
+                    raise Reddit2MdError(
+                        f"server busy: another scrape was running and this "
+                        f"call spent {waited:.0f}s of its {max_runtime:.0f}s "
+                        f"time budget waiting for it. Nothing was fetched; run "
+                        f"this thread again once the other scrape has finished."
+                    )
             await self._ensure_context()
             page = await self._context.new_page()
             page.set_default_timeout(EXPANSION_CLICK_TIMEOUT_MS)
@@ -713,6 +753,7 @@ class PlaywrightFetcher:
                 return await self._fetch_on_page(
                     page, url, expand_deep, expand_wide, delay, buffer, notes,
                     max_runtime, nav_delay, on_progress,
+                    arrived=arrived, waited=waited,
                 )
             finally:
                 try:
@@ -723,15 +764,19 @@ class PlaywrightFetcher:
     async def _fetch_on_page(
         self, page, url, expand_deep, expand_wide, delay, buffer, notes,
         max_runtime=None, nav_delay=None, on_progress=None,
+        arrived=None, waited=0.0,
     ):
         # `state` accumulates completeness signals across the main page and every
         # deep-link page, so the coverage note can distinguish "we exhausted
         # every expansion control" (residual gap is Reddit-side ghosts) from "we
         # hit a limit and may have missed real content". The soft deadline lives
-        # here too so the load/deeplink loops can bail gracefully.
+        # here too so the load/deeplink loops can bail gracefully. It is counted
+        # from `arrived` (when the call came in, before any wait for the
+        # browser); `waited` is how long that wait was, for the coverage note.
         deadline = None
         if max_runtime and max_runtime > 0:
-            deadline = time.monotonic() + max_runtime
+            started = time.monotonic() if arrived is None else arrived
+            deadline = started + max_runtime
         state = {
             "reasons": [],          # distinct incompleteness reasons, if any
             "deeplinks_followed": 0,
@@ -739,6 +784,7 @@ class PlaywrightFetcher:
             "deeplink_capped": False,
             "deadline": deadline,
             "max_runtime": max_runtime,
+            "waited": waited,
             "on_progress": on_progress,
         }
 
