@@ -21,9 +21,13 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
 
-      # No "playwright install chromium": the suite never starts a browser.
       - name: Install dependencies
         run: pip install -r requirements-server.txt pytest
+
+      # tests/test_fake_reddit.py runs the real scraper in headless Chromium
+      # against pages served from inside the test; nothing reaches Reddit.
+      - name: Install Chromium for the browser tests
+        run: python -m playwright install --with-deps chromium
 
       - name: Run the tests
         run: pytest -q
