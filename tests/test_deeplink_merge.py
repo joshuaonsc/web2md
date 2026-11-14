@@ -27,7 +27,10 @@ class FakePage:
         self.waits = []
 
     async def evaluate(self, script, *args):
-        return self._link_batches.pop(0) if self._link_batches else []
+        # The shape the page script returns: links worth a page load, and how
+        # many hidden ones were left out.
+        links = self._link_batches.pop(0) if self._link_batches else []
+        return {"links": links, "skipped": 0}
 
     async def wait_for_timeout(self, ms):
         self.waits.append(ms)

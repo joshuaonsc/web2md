@@ -1,0 +1,257 @@
+"""The scraper, run for real in headless Chromium against a fake Reddit.
+
+Every request the browser makes is answered from inside the test, so nothing
+leaves the machine. The fake pages copy the features of Reddit's markup that
+decide what gets clicked and which pages get loaded (seen on a live thread,
+2026-11-14):
+
+  - every comment that has replies carries a hidden "More replies" link to its
+    own page, which is NOT a sign that anything is missing;
+  - a real depth cutoff is a comment with replies and none of them on the page,
+    with a link Reddit actually shows;
+  - some inline "N more replies" loaders are hidden by CSS and still work.
+
+Skipped when Playwright's Chromium is not installed.
+"""
+
+import asyncio
+import io
+import contextlib
+from urllib.parse import urlparse
+
+import pytest
+
+import reddit2md
+import reddit2md_playwright as backend
+from reddit2md_playwright import PlaywrightFetcher
+
+BASE = "/r/test/comments/p1"
+MAIN = f"https://www.reddit.com{BASE}/title/"
+
+LOADER_SCRIPT = """
+<script>
+document.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button");
+  const loader = btn && btn.closest("faceplate-partial");
+  if (!loader) return;
+  window.loaderClicks = (window.loaderClicks || 0) + 1;
+  if (loader.hasAttribute("data-dead")) return;
+  const owner = loader.closest("shreddit-comment");
+  const depth = parseInt(owner.getAttribute("depth"), 10) + 1;
+  for (const id of loader.getAttribute("data-loads").split(",")) {
+    const c = document.createElement("shreddit-comment");
+    c.setAttribute("thingid", "t1_" + id);
+    c.setAttribute("parentid", owner.getAttribute("thingid"));
+    c.setAttribute("depth", String(depth));
+    c.setAttribute("author", "late");
+    c.setAttribute("score", "1");
+    c.innerHTML = '<div slot="comment"><div class="md"><p>loaded ' + id + "</p></div></div>";
+    owner.appendChild(c);
+  }
+  loader.parentElement.remove();
+});
+</script>
+"""
+
+
+def comment(cid, parent, depth, *inside, replies_link="hidden"):
+    """One comment. `replies_link`: "hidden" = Reddit's always-present link to
+    the comment's own page (only for comments given replies or a cutoff),
+    "cutoff" = a shown link plus the hidden copy, None = no link at all."""
+    link = f'<a href="{BASE}/comment/{cid}/?force-legacy-sct=1">More replies</a>'
+    hidden = f'<details><div style="display:none"><div><div>{link}</div></div></div></details>'
+    shown = f"<details open><div><div>{link.replace('More replies', '1 more reply')}</div></div></details>"
+    links = {"hidden": hidden, "cutoff": shown + hidden, None: ""}[replies_link]
+    return (
+        f'<shreddit-comment thingid="t1_{cid}" parentid="{parent}" depth="{depth}" '
+        f'author="user_{cid}" score="2">'
+        f'<div slot="comment"><div class="md"><p>body of {cid}</p></div></div>'
+        f"{links}{''.join(inside)}</shreddit-comment>"
+    )
+
+
+def loader(loads, dead=False):
+    """An inline "N more replies" loader, hidden by CSS the way Reddit hides
+    some of them, holding two copies of its button."""
+    return (
+        '<div style="display:none"><faceplate-partial loading="action" '
+        f'src="/svc/shreddit/more-comments/test/t3_p1?x=1" data-loads="{loads}"'
+        f'{" data-dead" if dead else ""}>'
+        "<button>2 more replies</button><button>2 more replies</button>"
+        "</faceplate-partial></div>"
+    )
+
+
+def page(*comments, count=12):
+    return (
+        "<!doctype html><html><body>"
+        f'<shreddit-post id="t3_p1" author="op" score="5" comment-count="{count}" '
+        'subreddit-prefixed-name="r/test">'
+        '<h1 slot="title">A fake thread</h1>'
+        '<shreddit-post-text-body slot="text-body"><div slot="text-body">'
+        '<div class="md"><p>First paragraph.</p><p>Second paragraph.</p></div>'
+        '<div><button id="t3_p1-read-more-button" class="md"><span><span>Read more'
+        "</span></span></button></div>"
+        "</div></shreddit-post-text-body></shreddit-post>"
+        f"{''.join(comments)}{LOADER_SCRIPT}</body></html>"
+    )
+
+
+def site(dead_loader=False):
+    """path -> html. Eleven comments in all: six on the main page at first, two
+    behind a hidden inline loader, three behind two levels of real cutoff."""
+    return {
+        f"{BASE}/title/": page(
+            comment("a", "t3_p1", 0,
+                    comment("b", "t1_a", 1,
+                            comment("c", "t1_b", 2, replies_link="cutoff"))),
+            comment("d", "t3_p1", 0,
+                    comment("e", "t1_d", 1, loader("e1,e2", dead=dead_loader),
+                            replies_link=None)),
+            comment("f", "t3_p1", 0, replies_link=None),
+        ),
+        f"{BASE}/comment/c/": page(
+            comment("c", "t1_b", 0,
+                    comment("c1", "t1_c", 1,
+                            comment("c2", "t1_c1", 2, replies_link="cutoff"))),
+        ),
+        f"{BASE}/comment/c2/": page(
+            comment("c2", "t1_c1", 0, comment("c3", "t1_c2", 1, replies_link=None)),
+        ),
+        # Only reached if the inline loader under `e` fails to load.
+        f"{BASE}/comment/e/": page(
+            comment("e", "t1_d", 0,
+                    comment("e1", "t1_e", 1, replies_link=None),
+                    comment("e2", "t1_e", 1, replies_link=None)),
+        ),
+    }
+
+
+def scrape(pages, status=None):
+    """Run the real fetch against `pages`; returns (markdown, log, requested paths)."""
+    status = status or {}
+    requested = []
+
+    async def answer(route):
+        path = urlparse(route.request.url).path
+        if route.request.resource_type == "document":
+            requested.append(path)
+        if path in status:
+            await route.fulfill(status=status[path], content_type="text/html",
+                                body="<html><body>no</body></html>")
+        elif path in pages:
+            await route.fulfill(status=200, content_type="text/html", body=pages[path])
+        else:
+            await route.fulfill(status=404, content_type="text/plain", body="")
+
+    async def run():
+        fetcher = PlaywrightFetcher()
+        try:
+            try:
+                await fetcher._ensure_context()
+            except Exception as e:  # noqa: BLE001
+                if "Executable doesn't exist" in str(e) or "playwright install" in str(e):
+                    pytest.skip("Playwright's Chromium is not installed")
+                raise
+            await fetcher._context.route("**/*", answer)
+            return await fetcher.fetch(MAIN, True, True, 0, 0, nav_delay=0)
+        finally:
+            await fetcher.close()
+
+    log = io.StringIO()
+    with contextlib.redirect_stderr(log):
+        data, notes = asyncio.run(run())
+    _, md = reddit2md.to_md(data)
+    return reddit2md._append_notes(md, notes), log.getvalue(), requested
+
+
+@pytest.fixture(scope="module")
+def clean_run():
+    return scrape(site())
+
+
+def test_everything_is_captured(clean_run):
+    md, log, requested = clean_run
+    assert md.count("- **u/") == 11
+    for body in ("body of c1", "body of c2", "body of c3", "loaded e1", "loaded e2"):
+        assert body in md
+    assert "all expansion controls exhausted" in md
+    assert "11 comments captured of 12 reported" in md
+
+
+def test_only_real_cutoffs_cost_a_page_load(clean_run):
+    md, log, requested = clean_run
+    # The main page and the two cutoffs. Not a, b, c-again or d, whose hidden
+    # links point at replies that are already on the page.
+    assert requested == [f"{BASE}/title/", f"{BASE}/comment/c/", f"{BASE}/comment/c2/"]
+    assert "Followed 2 'continue this thread' deep-link(s)" in md
+    assert "main page: 1 continuation page(s) to load; skipped 3 hidden link(s)" in log
+
+
+def test_a_hidden_inline_loader_is_clicked_once_and_loads(clean_run):
+    md, log, requested = clean_run
+    assert "loaded e1" in md and "loaded e2" in md
+    assert f"{BASE}/comment/e/" not in requested  # loaded in place, no page needed
+
+
+def test_each_continuation_page_is_logged_with_what_it_added(clean_run):
+    md, log, requested = clean_run
+    assert f"[deeplink] page 1: {BASE}/comment/c/ added 2 comment(s), queued 1 further page(s)" in log
+    assert f"[deeplink] page 2: {BASE}/comment/c2/ added 1 comment(s), queued 0 further page(s)" in log
+
+
+def test_the_read_more_button_is_not_part_of_the_post(clean_run):
+    md, log, requested = clean_run
+    assert "First paragraph." in md and "Second paragraph." in md
+    assert "Read more" not in md
+
+
+def test_a_refused_page_is_logged_tallied_and_not_to_be_retried_at_once():
+    md, log, requested = scrape(site(), status={f"{BASE}/comment/c2/": 429})
+    assert md.count("- **u/") == 10 and "body of c3" not in md
+    assert f"[deeplink] page 2: {BASE}/comment/c2/ FAILED" in log
+    assert "HTTP 429 loading" in log
+    assert ("expansion incomplete (1 'continue this thread' deep-link page(s) "
+            "failed to load: HTTP 429 ×1)") in md
+    assert "do not re-run right away" in md
+    assert "all expansion controls exhausted" not in md
+
+
+def test_an_inline_loader_that_does_not_load_falls_back_to_the_comments_page():
+    md, log, requested = scrape(site(dead_loader=True))
+    # The loader stayed put, so the page of the comment it hangs under is loaded.
+    assert f"{BASE}/comment/e/" in requested
+    assert md.count("- **u/") == 11
+    assert "body of e1" in md and "body of e2" in md
+
+
+@pytest.mark.parametrize("message, kind", [
+    ("HTTP 429 loading https://x", "HTTP 429"),
+    ("HTTP 503 loading https://x", "HTTP 503"),
+    ("bot-detection / block interstitial detected (matched 'x', HTTP 200)", "bot-detection block"),
+    ("redirected to a login wall: https://x/login", "login wall"),
+    ("page load timed out after 60s: https://x", "page load timed out"),
+    ("page navigation failed: net::ERR (https://x)", "page navigation failed"),
+    ("post content never rendered within 60s", "post content never rendered"),
+    ("DOM extraction failed: boom", "DOM extraction failed"),
+    ("something else entirely", "other error"),
+])
+def test_failure_kinds(message, kind):
+    assert backend._failure_kind(message) == kind
+
+
+@pytest.mark.parametrize("state, advice", [
+    ({"reasons": ["hit the 210s time budget"]}, "A re-run starts from the beginning"),
+    ({"reasons": [], "deeplink_failed": 2,
+      "deeplink_failures": {"page load timed out": 2}}, "Re-running may recover them."),
+    ({"reasons": ["hit the 210s time budget"], "deeplink_failed": 1,
+      "deeplink_failures": {"HTTP 429": 1}}, "do not re-run right away"),
+    ({"reasons": [], "deeplink_failed": 1,
+      "deeplink_failures": {"bot-detection block": 1}}, "do not re-run right away"),
+])
+def test_an_incomplete_note_ends_with_advice_that_fits_the_cause(state, advice):
+    notes = []
+    backend._append_coverage_note(
+        notes, {"num_comments": 50}, [{"author": "a", "body": "x"}] * 40, state, True)
+    (marker,) = [n for n in notes if "expansion incomplete" in n]
+    assert advice in marker
