@@ -51,8 +51,8 @@ def test_server_introduces_itself_by_the_project_name():
 
 def test_tool_is_labelled_and_its_parameters_are_unchanged():
     async def check(client):
-        (tool,) = (await client.list_tools()).tools
-        return tool
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        return tools["reddit_to_markdown"]
 
     tool = _with_client(check)
     assert tool.name == "reddit_to_markdown"

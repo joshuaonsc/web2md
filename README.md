@@ -2,7 +2,9 @@
 
 Web pages to Markdown, for archiving or LLM ingestion. Each converter works from the command line and as a tool on the project's MCP server, so an assistant such as Claude can run it on demand.
 
-web2md currently has one converter, **reddit2md**, which turns a Reddit thread into a Markdown file. The rest of this README describes it. No API key or OAuth setup is required.
+web2md currently has one working converter, **reddit2md**, which turns a Reddit thread into a Markdown file. The rest of this README describes it. No API key or OAuth setup is required.
+
+A second converter, `article2md` (article pages), is scaffolded but not implemented: its fetch is a placeholder, and the server does not offer its tool until that is written. The note at the top of `article2md.py` says what is in place.
 
 > **2026-05-31 migration note.** Reddit disabled unauthenticated access to its `.json` endpoints at the CDN level (every request now returns HTTP 403 "blocked by network security"), and new OAuth app registration is gated behind a manual approval process. reddit2md now defaults to a **Playwright backend** that renders the standard thread page in headless Chromium and scrapes the DOM. The legacy HTTP/JSON backend is preserved behind `--backend json` (CLI) / `backend="json"` (MCP) in case Reddit rolls the lockdown back — it is faster and lighter when it works. Both backends feed the same markdown converter, so output is identical regardless of source.
 

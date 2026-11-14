@@ -7,6 +7,7 @@ from typing import Optional
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
+import article2md
 from reddit2md import build_markdown, to_md, validate_url, Reddit2MdError, _append_notes
 from reddit2md_playwright import PlaywrightFetcher, fetch_playwright_async
 
@@ -139,6 +140,44 @@ async def reddit_to_markdown(
     if log_output.strip():
         return f"{md}\n\n---\n## Processing Log\n```\n{log_output}```"
     return md
+
+
+_ARTICLE_TITLE = "Article to Markdown"
+
+
+async def article_to_markdown(url: str) -> str:
+    """Convert an article page URL to markdown.
+
+    Args:
+        url: The article's web address (http or https).
+    """
+    try:
+        # A blocking fetch; run it off the event loop, like the json backend.
+        _, md = await asyncio.to_thread(article2md.build_markdown, url)
+    except article2md.Article2MdError as e:
+        # Flagged as an error in the protocol, with the reason after "FAILED:",
+        # the same way reddit_to_markdown reports its failures.
+        raise ToolError(f"FAILED: {e}") from e
+    return md
+
+
+def register_article_tool(app):
+    """Offer article_to_markdown on `app`, labelled like the Reddit tool."""
+    app.add_tool(
+        article_to_markdown,
+        title=_ARTICLE_TITLE,
+        annotations=ToolAnnotations(
+            title=_ARTICLE_TITLE, readOnlyHint=True, openWorldHint=True
+        ),
+        structured_output=False,
+    )
+
+
+# article2md's fetch is still a placeholder. Until that module says it is
+# implemented, the tool stays out of the list clients see: a tool that can only
+# fail has no place in anyone's tool list.
+if article2md.IMPLEMENTED:
+    register_article_tool(mcp)
 
 
 if __name__ == "__main__":
