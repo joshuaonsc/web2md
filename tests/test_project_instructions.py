@@ -17,10 +17,11 @@ CODE = "".join(
 
 
 def test_first_line_is_the_last_edited_date():
+    # Date and time, so that two edits on one day can be told apart.
     first = INSTRUCTIONS.splitlines()[0]
-    assert re.fullmatch(r"Last edited: \d{4}-\d{2}-\d{2}", first), first
-    edited = datetime.date.fromisoformat(first.split(": ")[1])
-    assert edited <= datetime.date.today() + datetime.timedelta(days=1)
+    assert re.fullmatch(r"Last edited: \d{4}-\d{2}-\d{2} \d{2}:\d{2}", first), first
+    edited = datetime.datetime.strptime(first.split(": ", 1)[1], "%Y-%m-%d %H:%M")
+    assert edited <= datetime.datetime.now() + datetime.timedelta(days=1)
 
 
 def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
