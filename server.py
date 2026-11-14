@@ -1,7 +1,9 @@
 import asyncio
+import contextvars
 import io
 import os
 import contextlib
+import sys
 from typing import Optional
 
 from mcp.server.fastmcp import Context, FastMCP
@@ -34,6 +36,55 @@ if _MAX_RUNTIME <= 0:
 # in-page expansion clicks (0 = no pause).
 _NAV_DELAY = os.environ.get("REDDIT2MD_NAV_DELAY")
 _NAV_DELAY = float(_NAV_DELAY) if _NAV_DELAY else None
+
+# The log of the tool call running in the current context; None outside a call.
+_call_log = contextvars.ContextVar("web2md_call_log", default=None)
+
+
+class _PerCallStderr:
+    """Stands in for sys.stderr and files each line under the call that wrote it.
+
+    Both backends report what they are doing by printing to stderr, and every
+    result carries that log. contextlib.redirect_stderr cannot collect it here:
+    it swaps sys.stderr for the whole process, so two calls that overlap capture
+    each other's lines and leave sys.stderr pointing at a dead buffer. A context
+    variable is private to each call (every request runs in its own context,
+    and asyncio.to_thread carries it into the json backend's worker thread), so
+    what is written during a call goes to that call's buffer and everything
+    else goes to the real stderr.
+    """
+
+    def __init__(self, real):
+        self._real = real
+
+    def _target(self):
+        buffer = _call_log.get()
+        return self._real if buffer is None else buffer
+
+    def write(self, text):
+        return self._target().write(text)
+
+    def flush(self):
+        self._target().flush()
+
+    def __getattr__(self, name):
+        # isatty, fileno, encoding ...: whatever else is asked of stderr.
+        return getattr(self._real, name)
+
+
+@contextlib.contextmanager
+def _capture_log(buffer):
+    """Send what the current tool call prints to stderr into `buffer`."""
+    # Installed on first use rather than at import, and re-installed if
+    # something else has replaced sys.stderr since.
+    if not isinstance(sys.stderr, _PerCallStderr):
+        sys.stderr = _PerCallStderr(sys.stderr)
+    token = _call_log.set(buffer)
+    try:
+        yield
+    finally:
+        _call_log.reset(token)
+
 
 _TITLE = "Reddit thread to Markdown"
 
@@ -94,7 +145,7 @@ async def reddit_to_markdown(
 
     stderr_capture = io.StringIO()
     try:
-        with contextlib.redirect_stderr(stderr_capture):
+        with _capture_log(stderr_capture):
             # Share links (/r/<sub>/s/<code>) resolve in-browser, so allow them
             # for the playwright backend.
             validate_url(url, allow_share=(backend == "playwright"))
