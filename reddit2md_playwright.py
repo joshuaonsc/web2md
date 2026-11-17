@@ -48,6 +48,15 @@ LIGHT_SETTLE_MS = 300                 # render settle on focused pages
 LIGHT_LOAD_TIMEOUT_MS = 20_000
 LIGHT_COMMENT_WAIT_MS = 10_000
 
+# The load loop makes passes over a page until this many in a row add no
+# comments.
+QUIET_CYCLES_TO_STOP = 2
+# A focused page arrives whole: on the 25 loaded from live threads
+# (2026-11-14 and 2026-11-16) the count never changed after the first pass, so
+# one quiet pass ends it. That holds only while nothing there has needed a
+# second look; see _load_comments for when the full count applies instead.
+LIGHT_QUIET_CYCLES_TO_STOP = 1
+
 # One scrape runs at a time, so a call that arrives while another is running
 # waits for the browser, and the wait comes out of its own time budget.
 QUEUE_WAIT_WORTH_REPORTING_S = 1.0    # shorter waits are not mentioned anywhere
@@ -1244,7 +1253,12 @@ class PlaywrightFetcher:
         `light=True` is for focused "continue this thread" permalink pages: they
         are small and load fast, so it uses a short network-idle timeout and a
         small fixed settle (instead of the full `delay + buffer`), which is what
-        keeps deep-link-heavy threads from running for many minutes.
+        keeps deep-link-heavy threads from running for many minutes. One cycle
+        that adds nothing ends such a page, where the main page needs two. The
+        exception is a focused page that needed a second look: once a control
+        has been clicked there (a loader may not have answered by the end of
+        the cycle that clicked it), or a count could not be read, it too needs
+        two.
 
         Scrolling runs regardless of the expand flags (it is what loads the
         top-level feed at all); only stub-clicking is gated. A click error, the
@@ -1263,6 +1277,10 @@ class PlaywrightFetcher:
         max_count = -1          # high-water mark of comments seen in the DOM
         no_growth = 0           # consecutive cycles that added nothing new
         dead_clicks = 0         # clicks during the current no-growth streak
+        # Quiet cycles in a row that end the loop. A focused page starts at
+        # the lighter figure and goes back to the full one for good the moment
+        # a control is clicked or a count is missed.
+        quiet_needed = LIGHT_QUIET_CYCLES_TO_STOP if light else QUIET_CYCLES_TO_STOP
         for cycle in range(MAX_EXPANSION_CYCLES):
             if deadline and time.monotonic() > deadline:
                 _add_reason(state, _budget_reason(state))
@@ -1282,6 +1300,8 @@ class PlaywrightFetcher:
                 except PWError:
                     _add_reason(state, "an expansion click errored out")
                     return
+                if clicked:
+                    quiet_needed = QUIET_CYCLES_TO_STOP
 
             # Let newly-requested comments arrive; busy threads may never fully
             # idle, so the timeout is expected and harmless.
@@ -1296,6 +1316,7 @@ class PlaywrightFetcher:
                 count = await page.evaluate(_COUNT_JS)
             except PWError:
                 count = max_count
+                quiet_needed = QUIET_CYCLES_TO_STOP
             print(
                 f"[load] cycle {cycle + 1}: {count} comments in DOM, "
                 f"clicked {clicked} stub(s)",
@@ -1309,9 +1330,10 @@ class PlaywrightFetcher:
 
             # Progress is measured by comment growth, NOT by whether stubs were
             # clicked: a stub that loads nothing (unresponsive deep-link, stale
-            # toggle) must not keep the loop alive. Stop once two consecutive
-            # cycles add no new comments; if stubs were clicked in that stretch
-            # without effect, record it so the coverage gap isn't silent.
+            # toggle) must not keep the loop alive. Stop once enough consecutive
+            # cycles add no new comments (`quiet_needed`); if stubs were clicked
+            # in that stretch without effect, record it so the coverage gap
+            # isn't silent.
             if count > max_count:
                 max_count = count
                 no_growth = 0
@@ -1319,7 +1341,7 @@ class PlaywrightFetcher:
             else:
                 no_growth += 1
                 dead_clicks += clicked
-            if no_growth >= 2:
+            if no_growth >= quiet_needed:
                 if dead_clicks:
                     _add_reason(
                         state,

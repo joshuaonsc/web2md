@@ -332,6 +332,62 @@ def test_the_log_times_the_main_page_and_the_whole_run(clean_run):
     assert "[done] 11 comments, 2 continuation page(s), " in log
 
 
+def passes_per_page(log):
+    """How many passes the load loop made over each page, in the order the
+    pages were loaded: the thread page first, then each continuation page."""
+    passes, current = [], 0
+    for line in log.splitlines():
+        if line.startswith("[load] cycle"):
+            current += 1
+        elif line.startswith(("[main] thread page", "[deeplink] page")):
+            passes.append(current)
+            current = 0
+    return passes
+
+
+def test_a_continuation_page_with_nothing_to_click_is_checked_twice(clean_run):
+    md, log, requested = clean_run
+    main, *continuation = passes_per_page(log)
+    # The thread page: one pass that finds everything, then two that add nothing.
+    assert main == 3
+    assert continuation == [2, 2]
+    assert md.count("- **u/") == 11  # and nothing was lost to the shorter check
+
+
+def test_a_skipped_loader_does_not_cost_a_continuation_page_a_third_pass(revisit_run):
+    md, log, requested = revisit_run
+    # x's page holds a loader, but it sits under a comment already delivered
+    # and is left alone, so nothing was clicked there.
+    assert passes_per_page(log)[1:] == [2, 2]
+
+
+def loader_on_a_continuation_page():
+    """g is a real cutoff. Its own page shows one reply, g1, whose two replies
+    sit behind an inline loader there."""
+    return {
+        f"{BASE}/title/": page(comment("g", "t3_p1", 0, replies_link="cutoff"), count=4),
+        f"{BASE}/comment/g/": page(
+            comment("g", "t3_p1", 0,
+                    comment("g1", "t1_g", 1, loader("g2,g3"), replies_link=None)),
+            count=4),
+        # Only reached if the loader on g's page is given up on.
+        f"{BASE}/comment/g1/": page(
+            comment("g1", "t1_g", 0,
+                    comment("g2", "t1_g1", 1, replies_link=None),
+                    comment("g3", "t1_g1", 1, replies_link=None)),
+            count=4),
+    }
+
+
+def test_a_continuation_page_that_clicked_a_loader_keeps_its_third_pass():
+    md, log, requested = scrape(loader_on_a_continuation_page())
+    assert passes_per_page(log)[1:] == [3]
+    assert requested == [f"{BASE}/title/", f"{BASE}/comment/g/"]  # loaded in place
+    assert "loaded g2" in md and "loaded g3" in md
+    assert md.count("- **u/") == 4
+    assert "all expansion controls exhausted" in md
+
+
 def test_an_inline_loader_that_does_not_load_falls_back_to_the_comments_page():
     md, log, requested = scrape(site(dead_loader=True))
     # The loader stayed put, so the page of the comment it hangs under is loaded.
