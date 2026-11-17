@@ -42,6 +42,11 @@ MAX_DEEPLINK_FETCHES = 150            # cap on "continue this thread" pages visi
 # (30+ pages) from blowing past a request timeout.
 LIGHT_IDLE_TIMEOUT_MS = 2_500         # network-idle wait on focused pages
 LIGHT_SETTLE_MS = 300                 # render settle on focused pages
+# A focused page is one of many, so one that stalls must not eat the budget the
+# way the main page is allowed to: it gets this long to load, and this long for
+# its comments to appear, before the walk moves on.
+LIGHT_LOAD_TIMEOUT_MS = 20_000
+LIGHT_COMMENT_WAIT_MS = 10_000
 
 # One scrape runs at a time, so a call that arrives while another is running
 # waits for the browser, and the wait comes out of its own time budget.
@@ -268,6 +273,9 @@ _EXPAND_JS = r"""
 (opts) => {
   const deepRe = /more repl|continue this thread|continue thread/i;
   const wideRe = /more comment|load more|view more comment|view entire/i;
+  // Set on continuation pages only: the comments earlier pages delivered, and
+  // the comment this page is rooted at (opts.focus).
+  const known = opts.known ? new Set(opts.known) : null;
   const candidates = document.querySelectorAll(
     "button, a, summary, faceplate-partial [role='button'], faceplate-partial button"
   );
@@ -295,6 +303,19 @@ _EXPAND_JS = r"""
       return;
     }
     const loader = el.closest('faceplate-partial[src*="more-comments"]');
+    if (known) {
+      // A continuation page re-roots the tree at one comment and shows again
+      // whole branches that an earlier page delivered in full. Expanding those
+      // a second time once cost a single page 62 seconds and added nothing.
+      // Only the focused comment's own controls, and those under comments not
+      // seen before, can lead to anything new.
+      const owner = el.closest("shreddit-comment");
+      const ownerId = owner ? owner.getAttribute("thingid") : null;
+      if (ownerId && ownerId !== opts.focus && known.has(ownerId)) {
+        if (loader) loader.dataset.r2mdSkipped = "1";
+        return;
+      }
+    }
     if (loader) {
       // A real inline loader: its src is the request that fetches the replies.
       // Reddit hides some of these with CSS (seen on depth-4 comments, where
@@ -363,43 +384,64 @@ _COUNT_JS = "() => document.querySelectorAll('shreddit-comment').length"
 # loader that is still present after expansion did not load, so its comment's
 # own page is returned as the way to reach those replies.
 #
-# Returns {links: [...], skipped: n}; `skipped` counts the hidden links left out.
+# Two kinds are returned, because they are worth different amounts:
+#   cutoffs  the comment has replies and none of them are here (a real cutoff),
+#            or an inline loader was clicked and did not load;
+#   shown    Reddit shows the link although some replies are here. Often the
+#            missing one is a deleted reply that no page will ever render.
+# Cutoffs are followed first, so a scrape that runs out of time has spent it
+# where new comments were most likely.
+#
+# On a continuation page `scope.known` lists the comments earlier pages
+# delivered. Links to those are ignored: each was dealt with on the page that
+# first showed it (its replies were there, or its link was queued from there),
+# and a continuation page shows it again without its replies, which would make
+# every one of them look like a cutoff.
+#
+# Returns {cutoffs: [...], shown: [...], skipped: n}; `skipped` counts the
+# hidden links left out.
 _DEEPLINKS_JS = r"""
-() => {
+(scope) => {
+  const known = scope && scope.known ? new Set(scope.known) : null;
   const re = /more repl|continue (this )?thread/i;
   const hrefRe = /\/comments\/[^/]+\/comment\/([^/?#]+)/i;
   const hasReplies = (id) =>
     !!document.querySelector('shreddit-comment[parentid="' + CSS.escape(id) + '"]');
-  const links = [];
+  const cutoffs = [];
+  const shown = [];
   const seen = new Set();
-  const skipped = new Set();
-  const add = (href) => {
+  const hidden = new Set();
+  const add = (href, list) => {
     let abs;
     try { abs = new URL(href, location.origin).href; } catch (e) { return; }
     const key = new URL(abs).pathname;
     if (seen.has(key)) return;
     seen.add(key);
-    links.push(abs);
+    list.push(abs);
   };
   document.querySelectorAll("a[href]").forEach((a) => {
     const txt = (a.textContent || "").trim();
     const href = a.getAttribute("href") || "";
     const m = hrefRe.exec(href);
     if (!re.test(txt) || !m) return;
+    const target = "t1_" + m[1];
+    if (known && known.has(target)) return;
     const rect = a.getBoundingClientRect();
-    const shown = !(rect.width === 0 && rect.height === 0);
-    if (!shown && hasReplies("t1_" + m[1])) { skipped.add(m[1]); return; }
-    add(href);
+    const isShown = !(rect.width === 0 && rect.height === 0);
+    const replies = hasReplies(target);
+    if (!isShown && replies) { hidden.add(m[1]); return; }
+    add(href, replies ? shown : cutoffs);
   });
   const base = /^\/r\/[^/]+\/comments\/[^/]+/.exec(location.pathname);
   document.querySelectorAll('faceplate-partial[src*="more-comments"]').forEach((p) => {
+    if (p.dataset.r2mdSkipped) return;  // left alone on purpose, see _EXPAND_JS
     const owner = p.closest("shreddit-comment");
     const id = owner ? (owner.getAttribute("thingid") || "").replace(/^t1_/, "") : "";
-    if (base && id) add(base[0] + "/comment/" + id + "/");
+    if (base && id) add(base[0] + "/comment/" + id + "/", cutoffs);
   });
-  links.forEach((abs) => skipped.delete(
+  cutoffs.concat(shown).forEach((abs) => hidden.delete(
     (hrefRe.exec(new URL(abs).pathname) || [])[1]));
-  return { links, skipped: skipped.size };
+  return { cutoffs, shown, skipped: hidden.size };
 }
 """
 
@@ -557,15 +599,28 @@ def _failure_kind(message):
     return "other error"
 
 
-async def _continuation_links(page):
-    """(links worth a page load, hidden links skipped) for the current page."""
+# Causes that mean Reddit is declining to serve this address, as opposed to a
+# page that was slow or broken. Pressing on after one of these is how a short
+# block becomes a long one.
+_REFUSALS = ("HTTP 429", "HTTP 403", "bot-detection block", "login wall")
+
+
+async def _continuation_links(page, scope=None):
+    """(cutoffs, shown, hidden links skipped) for the current page.
+
+    See _DEEPLINKS_JS for the two kinds and for `scope`.
+    """
     try:
-        found = await page.evaluate(_DEEPLINKS_JS)
+        found = await page.evaluate(_DEEPLINKS_JS, scope)
     except Exception:  # noqa: BLE001 - a page that cannot be asked has no links
-        return [], 0
+        return [], [], 0
     if not isinstance(found, dict):
-        return [], 0
-    return list(found.get("links") or []), int(found.get("skipped") or 0)
+        return [], [], 0
+    return (
+        list(found.get("cutoffs") or []),
+        list(found.get("shown") or []),
+        int(found.get("skipped") or 0),
+    )
 
 
 async def _report(state, message):
@@ -647,6 +702,14 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
             f"{failed} 'continue this thread' deep-link page(s) failed to load"
             + (f": {why}" if why else "")
         )
+    left = state.get("deeplink_unvisited", 0)
+    if state.get("deeplink_refused"):
+        reasons.append(
+            "stopped following 'continue this thread' pages after that refusal"
+            + (f", leaving {left} unvisited" if left else "")
+        )
+    elif left:
+        reasons.append(f"{left} 'continue this thread' page(s) left unvisited")
 
     # Incomplete: something stopped expansion short -> real comments may be missing.
     if reasons:
@@ -654,8 +717,7 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
         # starts from the beginning when repeated, and repeating a run that
         # Reddit refused pages to is how a temporary block becomes a longer one.
         kinds = state.get("deeplink_failures") or {}
-        refused = any(k in ("HTTP 429", "HTTP 403", "bot-detection block",
-                            "login wall") for k in kinds)
+        refused = any(k in _REFUSALS for k in kinds)
         out_of_time = any("time budget" in r for r in reasons)
         if refused:
             advice = ("Reddit refused some pages, so do not re-run right away; "
@@ -895,11 +957,16 @@ class PlaywrightFetcher:
 
         # 1. Load + scrape the main thread page (heavy settle; not "light").
         await _report(state, "loading the thread page")
+        began = time.monotonic()
         scraped = await self._open_and_scrape(
             page, url, expand_deep, expand_wide, delay, buffer, notes, state
         )
         post = scraped.get("post", {})
         comments = list(scraped.get("comments", []))
+        _log(
+            f"[main] thread page: {len(comments)} comments "
+            f"({time.monotonic() - began:.1f}s)"
+        )
 
         # A share link (/r/<sub>/s/<code>) redirects to the canonical thread;
         # use the RESOLVED url for tree-building and deep-link dedup. This also
@@ -924,6 +991,13 @@ class PlaywrightFetcher:
 
         # 3. Report coverage in terms the caller can trust without recounting.
         _append_coverage_note(notes, post, comments, state, expand_deep)
+        _log(
+            f"[done] {len(comments)} comments, "
+            f"{state['deeplinks_followed']} continuation page(s), "
+            f"{time.monotonic() - began:.1f}s"
+            + (f" after waiting {waited:.0f}s for another scrape"
+               if waited >= QUEUE_WAIT_WORTH_REPORTING_S else "")
+        )
 
         data = _build_listing(post, comments, resolved_url)
         return data, notes
@@ -943,14 +1017,18 @@ class PlaywrightFetcher:
         from playwright.async_api import Error as PWError
         from playwright.async_api import TimeoutError as PWTimeout
 
+        load_ms = LIGHT_LOAD_TIMEOUT_MS if light else INITIAL_LOAD_TIMEOUT_MS
+        post_ms = LIGHT_LOAD_TIMEOUT_MS if light else COMMENT_WAIT_TIMEOUT_MS
+        comment_ms = LIGHT_COMMENT_WAIT_MS if light else COMMENT_WAIT_TIMEOUT_MS
+
         # --- Navigate -------------------------------------------------------
         try:
             resp = await page.goto(
-                url, wait_until="domcontentloaded", timeout=INITIAL_LOAD_TIMEOUT_MS
+                url, wait_until="domcontentloaded", timeout=load_ms
             )
         except PWTimeout as e:
             raise Reddit2MdError(f"page load timed out after "
-                                 f"{INITIAL_LOAD_TIMEOUT_MS // 1000}s: {url}") from e
+                                 f"{load_ms // 1000}s: {url}") from e
         except PWError as e:
             raise Reddit2MdError(f"page navigation failed: {e} ({url})") from e
 
@@ -963,18 +1041,16 @@ class PlaywrightFetcher:
 
         # --- Wait for the comment section (req. §1) -------------------------
         try:
-            await page.wait_for_selector(POST_SELECTOR, timeout=COMMENT_WAIT_TIMEOUT_MS)
+            await page.wait_for_selector(POST_SELECTOR, timeout=post_ms)
         except PWTimeout:
             # Re-check for a bot wall that rendered late, else report cleanly.
             await self._assert_not_blocked(page, status, url)
             raise Reddit2MdError(
                 f"post content never rendered within "
-                f"{COMMENT_WAIT_TIMEOUT_MS // 1000}s (possible bot wall or removed thread): {url}"
+                f"{post_ms // 1000}s (possible bot wall or removed thread): {url}"
             )
         try:
-            await page.wait_for_selector(
-                COMMENT_SELECTOR, timeout=COMMENT_WAIT_TIMEOUT_MS
-            )
+            await page.wait_for_selector(COMMENT_SELECTOR, timeout=comment_ms)
         except PWTimeout:
             # A thread legitimately can have zero comments; proceed empty.
             notes.append("no comments rendered (thread may have none)")
@@ -1021,20 +1097,27 @@ class PlaywrightFetcher:
         # page already supplied.
         anon_seen = Counter(_anon_key(c) for c in comments if not c.get("name"))
         visited = {urlparse(main_url).path}
-        queue, skipped = await _continuation_links(page)
+        # Two queues, cutoffs first: see _DEEPLINKS_JS for why they differ.
+        cutoffs, shown, skipped = await _continuation_links(page)
+        first, later = list(cutoffs), list(shown)
         _log(
-            f"[deeplink] main page: {len(queue)} continuation page(s) to load"
+            f"[deeplink] main page: {len(first)} cutoff page(s) and "
+            f"{len(later)} partly shown thread(s) to load"
             + (f"; skipped {skipped} hidden link(s) to replies already loaded"
                if skipped else "")
         )
 
+        def unvisited():
+            return len({urlparse(q).path for q in first + later} - visited)
+
         deadline = state.get("deadline")
         sink = []  # absorbs per-page soft notes so they don't spam the output
-        while queue and state["deeplinks_followed"] < MAX_DEEPLINK_FETCHES:
+        while (first or later) and state["deeplinks_followed"] < MAX_DEEPLINK_FETCHES:
             if deadline and time.monotonic() > deadline:
                 _add_reason(state, _budget_reason(state))
+                state["deeplink_unvisited"] = unvisited()
                 return
-            link = queue.pop(0)
+            link = first.pop(0) if first else later.pop(0)
             path = urlparse(link).path
             if path in visited:
                 continue
@@ -1049,6 +1132,14 @@ class PlaywrightFetcher:
             if nav_pause_ms:
                 # Pace navigations to stay under client-side bot detection.
                 await page.wait_for_timeout(nav_pause_ms)
+            # What earlier pages delivered, and the comment this page is rooted
+            # at: on this page only what hangs off new comments is expanded or
+            # queued (see _EXPAND_JS and _DEEPLINKS_JS).
+            scope = {
+                "known": sorted(seen),
+                "focus": "t1_" + path.rstrip("/").rsplit("/", 1)[-1],
+            }
+            state["expand_scope"] = scope
             began = time.monotonic()
             try:
                 scraped = await self._open_and_scrape(
@@ -1058,14 +1149,28 @@ class PlaywrightFetcher:
                 # One page failing must not sink the scrape, but it must not
                 # pass unrecorded either: why it failed is what tells a slow
                 # page from Reddit refusing to serve this address.
+                kind = _failure_kind(str(e))
                 state["deeplink_failed"] += 1
-                state.setdefault("deeplink_failures", Counter())[
-                    _failure_kind(str(e))] += 1
+                state.setdefault("deeplink_failures", Counter())[kind] += 1
                 _log(
                     f"[deeplink] page {number}: {path} FAILED after "
                     f"{time.monotonic() - began:.1f}s: {_first_line(e)}"
                 )
+                if kind in _REFUSALS:
+                    # Reddit is declining to serve this address. Asking for
+                    # the remaining pages one after another would only add to
+                    # whatever tripped it, so the walk ends here.
+                    state["deeplink_refused"] = kind
+                    state["deeplink_unvisited"] = unvisited()
+                    _log(
+                        f"[deeplink] stopping: Reddit refused page {number} "
+                        f"({kind}); {state['deeplink_unvisited']} queued "
+                        f"page(s) left unvisited"
+                    )
+                    return
                 continue
+            finally:
+                state.pop("expand_scope", None)
             had = len(comments)
             page_anon = Counter()
             for c in scraped.get("comments", []):
@@ -1082,22 +1187,23 @@ class PlaywrightFetcher:
                     anon_seen[anon] = page_anon[anon]
                 comments.append(c)
             # A focused page can have its own deeper cutoffs -> enqueue them.
-            further, _ = await _continuation_links(page)
-            queued = {urlparse(q).path for q in queue}
+            more_cutoffs, more_shown, _ = await _continuation_links(page, scope)
+            queued = {urlparse(q).path for q in first + later}
             added = 0
-            for nxt in further:
-                nxt_path = urlparse(nxt).path
-                if nxt_path not in visited and nxt_path not in queued:
-                    queue.append(nxt)
-                    queued.add(nxt_path)
-                    added += 1
+            for found, queue in ((more_cutoffs, first), (more_shown, later)):
+                for nxt in found:
+                    nxt_path = urlparse(nxt).path
+                    if nxt_path not in visited and nxt_path not in queued:
+                        queue.append(nxt)
+                        queued.add(nxt_path)
+                        added += 1
             _log(
                 f"[deeplink] page {number}: {path} added {len(comments) - had} "
                 f"comment(s), queued {added} further page(s) "
                 f"({time.monotonic() - began:.1f}s)"
             )
 
-        if queue and state["deeplinks_followed"] >= MAX_DEEPLINK_FETCHES:
+        if (first or later) and state["deeplinks_followed"] >= MAX_DEEPLINK_FETCHES:
             state["deeplink_capped"] = True
 
     async def _assert_not_blocked(self, page, status, url):
@@ -1168,10 +1274,11 @@ class PlaywrightFetcher:
 
             clicked = 0
             if deep or wide:
+                opts = {"deep": bool(deep), "wide": bool(wide)}
+                if light:
+                    opts.update(state.get("expand_scope") or {})
                 try:
-                    clicked = await page.evaluate(
-                        _EXPAND_JS, {"deep": bool(deep), "wide": bool(wide)}
-                    )
+                    clicked = await page.evaluate(_EXPAND_JS, opts)
                 except PWError:
                     _add_reason(state, "an expansion click errored out")
                     return

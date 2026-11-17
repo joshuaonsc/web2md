@@ -185,7 +185,8 @@ def test_only_real_cutoffs_cost_a_page_load(clean_run):
     # links point at replies that are already on the page.
     assert requested == [f"{BASE}/title/", f"{BASE}/comment/c/", f"{BASE}/comment/c2/"]
     assert "Followed 2 'continue this thread' deep-link(s)" in md
-    assert "main page: 1 continuation page(s) to load; skipped 3 hidden link(s)" in log
+    assert ("main page: 1 cutoff page(s) and 0 partly shown thread(s) to load; "
+            "skipped 3 hidden link(s)") in log
 
 
 def test_a_hidden_inline_loader_is_clicked_once_and_loads(clean_run):
@@ -212,9 +213,123 @@ def test_a_refused_page_is_logged_tallied_and_not_to_be_retried_at_once():
     assert f"[deeplink] page 2: {BASE}/comment/c2/ FAILED" in log
     assert "HTTP 429 loading" in log
     assert ("expansion incomplete (1 'continue this thread' deep-link page(s) "
-            "failed to load: HTTP 429 ×1)") in md
+            "failed to load: HTTP 429 ×1; stopped following 'continue this "
+            "thread' pages after that refusal)") in md
     assert "do not re-run right away" in md
     assert "all expansion controls exhausted" not in md
+
+
+def wide_site():
+    """Three top-level comments, each a real cutoff with one reply on its own page."""
+    pages = {
+        f"{BASE}/title/": page(
+            comment("p", "t3_p1", 0, replies_link="cutoff"),
+            comment("q", "t3_p1", 0, replies_link="cutoff"),
+            comment("r", "t3_p1", 0, replies_link="cutoff"),
+            count=6,
+        ),
+    }
+    for cid in "pqr":
+        pages[f"{BASE}/comment/{cid}/"] = page(
+            comment(cid, "t3_p1", 0,
+                    comment(cid + "1", "t1_" + cid, 1, replies_link=None)),
+            count=6)
+    return pages
+
+
+@pytest.mark.parametrize("status", [429, 403])
+def test_the_walk_stops_at_the_first_page_reddit_refuses(status):
+    md, log, requested = scrape(wide_site(), status={f"{BASE}/comment/q/": status})
+    # p is read, q is refused, and r is never asked for.
+    assert requested == [f"{BASE}/title/", f"{BASE}/comment/p/", f"{BASE}/comment/q/"]
+    assert "body of p1" in md and "body of r1" not in md
+    assert (f"[deeplink] stopping: Reddit refused page 2 (HTTP {status}); "
+            "1 queued page(s) left unvisited") in log
+    assert (f"1 'continue this thread' deep-link page(s) failed to load: HTTP "
+            f"{status} ×1; stopped following 'continue this thread' pages after "
+            "that refusal, leaving 1 unvisited") in md
+    assert "do not re-run right away" in md
+
+
+def test_a_page_that_is_merely_broken_does_not_stop_the_walk():
+    md, log, requested = scrape(wide_site(), status={f"{BASE}/comment/q/": 503})
+    assert requested == [f"{BASE}/title/", f"{BASE}/comment/p/",
+                         f"{BASE}/comment/q/", f"{BASE}/comment/r/"]
+    assert "body of p1" in md and "body of r1" in md
+    assert "failed to load: HTTP 503 ×1)" in md
+    assert "stopped following" not in md
+    assert "Re-running may recover them." in md
+
+
+def revisit_site():
+    """A thread where a continuation page shows again, unexpanded, a branch the
+    main page already delivered in full.
+
+    Main page: x has two replies here (y, whose own reply y1 is here too, and
+    z) plus a link Reddit SHOWS for one more, and w is a real cutoff. x's own
+    page lists a new reply (n) but shows y without y1 behind a loader, and with
+    a shown link to y's page."""
+    y_again = (
+        comment("y", "t1_x", 1, loader("y1"),
+                replies_link="cutoff")  # a shown link, and no reply of y on this page
+    )
+    return {
+        f"{BASE}/title/": page(
+            comment("x", "t3_p1", 0,
+                    comment("y", "t1_x", 1,
+                            comment("y1", "t1_y", 2, replies_link=None)),
+                    comment("z", "t1_x", 1, replies_link=None),
+                    replies_link="cutoff"),
+            comment("w", "t3_p1", 0, replies_link="cutoff"),
+            count=7,
+        ),
+        f"{BASE}/comment/x/": page(
+            comment("x", "t3_p1", 0,
+                    y_again,
+                    comment("z", "t1_x", 1, replies_link=None),
+                    comment("n", "t1_x", 1, replies_link=None)),
+            count=7),
+        f"{BASE}/comment/w/": page(
+            comment("w", "t3_p1", 0, comment("w1", "t1_w", 1, replies_link=None)),
+            count=7),
+        # Must never be asked for: y and everything under it came with the main page.
+        f"{BASE}/comment/y/": page(comment("y", "t1_x", 0), count=7),
+    }
+
+
+@pytest.fixture(scope="module")
+def revisit_run():
+    return scrape(revisit_site())
+
+
+def test_real_cutoffs_are_loaded_before_partly_shown_threads(revisit_run):
+    md, log, requested = revisit_run
+    # w has none of its replies on the main page; x has some. w goes first.
+    assert requested == [f"{BASE}/title/", f"{BASE}/comment/w/", f"{BASE}/comment/x/"]
+    assert "main page: 1 cutoff page(s) and 1 partly shown thread(s) to load" in log
+
+
+def test_a_continuation_page_does_not_reopen_branches_already_delivered(revisit_run):
+    md, log, requested = revisit_run
+    # On x's page y is shown again without its reply. Its loader is left alone
+    # and its link is not followed: y1 came with the main page.
+    assert f"{BASE}/comment/y/" not in requested
+    assert md.count("body of y1") == 1
+    assert "loaded y1" not in md
+    assert f"[deeplink] page 2: {BASE}/comment/x/ added 1 comment(s), queued 0 further page(s)" in log
+
+
+def test_what_is_new_on_a_continuation_page_is_still_collected(revisit_run):
+    md, log, requested = revisit_run
+    assert "body of n" in md and "body of w1" in md
+    assert md.count("- **u/") == 7
+    assert "all expansion controls exhausted" in md
+
+
+def test_the_log_times_the_main_page_and_the_whole_run(clean_run):
+    md, log, requested = clean_run
+    assert "[main] thread page: 8 comments (" in log
+    assert "[done] 11 comments, 2 continuation page(s), " in log
 
 
 def test_an_inline_loader_that_does_not_load_falls_back_to_the_comments_page():
@@ -248,6 +363,8 @@ def test_failure_kinds(message, kind):
       "deeplink_failures": {"HTTP 429": 1}}, "do not re-run right away"),
     ({"reasons": [], "deeplink_failed": 1,
       "deeplink_failures": {"bot-detection block": 1}}, "do not re-run right away"),
+    ({"reasons": ["hit the 210s time budget"], "deeplink_unvisited": 4},
+     "hit the 210s time budget; 4 'continue this thread' page(s) left unvisited"),
 ])
 def test_an_incomplete_note_ends_with_advice_that_fits_the_cause(state, advice):
     notes = []
