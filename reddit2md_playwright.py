@@ -547,16 +547,15 @@ def _build_listing(post, comments, url):
 # Coverage reporting
 # --------------------------------------------------------------------------- #
 
-# Substrings that mark a captured comment as deleted/removed (Reddit's own
-# placeholder text, or our [deleted]/[removed] fallback when there was no body).
-_DELETED_MARKERS = (
-    "[deleted]",
-    "[removed]",
-    "comment removed",
-    "comment deleted",
-    "removed by moderator",
-    "deleted by user",
-    "removed by reddit",
+# A comment whose whole text is a notice that it is gone: Reddit's wording
+# ("Comment deleted by user", "Comment removed by moderator", "Comment has been
+# removed", "[ Removed by Reddit ]") or the bracketed [deleted] / [removed].
+# The whole text, because a live comment may well contain those words.
+_PLACEHOLDER_RE = re.compile(
+    r"^(?:\[\s*(?:deleted|removed)(?:\s+by\s+[\w' ]{1,60})?\s*\]"
+    r"|comment\s+(?:has\s+been\s+)?(?:deleted|removed)(?:\s+by\s+[\w' ]{1,60})?)"
+    r"\.?$",
+    re.I,
 )
 
 
@@ -661,25 +660,31 @@ def _anon_key(c):
     )
 
 
-def _is_deleted_comment(c):
-    # `author` is already a bare handle (no "u/" prefix). Do NOT str.lstrip("u/")
-    # here -- lstrip strips a CHARACTER SET, so it would mangle handles starting
-    # with 'u' (e.g. "username" -> "sername").
-    author = (c.get("author") or "").strip().lower()
-    if author == "[deleted]":
-        return True
-    body = (c.get("body") or "").strip().lower()
-    return any(m in body for m in _DELETED_MARKERS)
+def _is_placeholder(c):
+    """True for a comment that only stands in for one that is gone.
+
+    Reddit keeps a deleted or removed comment in the tree while replies hang
+    off it, and leaves it out of the comment count it reports. Told by the
+    text. NOT by the author: an account that was deleted leaves "[deleted]" as
+    the author of comments whose text is still there and still counted (47 of
+    the 88 such comments on one old thread).
+    """
+    body = (c.get("body") or "").strip()
+    return not body or bool(_PLACEHOLDER_RE.match(body))
 
 
 def _append_coverage_note(notes, post, comments, state, expand_deep):
     """Report coverage in concise, technical terms for an LLM consumer.
 
-    Completeness, not raw count, is the signal: Reddit's reported comment-count
-    includes deleted/removed/ghost comments that never render, so scraped-vs-
-    reported always shows a gap. If every expansion control was exhausted the
-    gap is Reddit-side; if a cap, a stalled stub, or a failed 'continue this
-    thread' deep-link stopped expansion short, renderable comments may be missing.
+    Completeness, not raw count, is the signal, because the count Reddit
+    reports and the count captured rarely agree, in either direction. Reddit
+    counts some comments that no page renders ("ghosts"), which leaves the
+    capture short. It also leaves out deleted and removed comments, which are
+    captured as placeholders while replies hang off them, and on an old thread
+    that puts the capture ABOVE the reported count (267 of 231 on one). If every
+    expansion control was exhausted the difference is Reddit-side; if a cap, a
+    stalled stub, or a failed 'continue this thread' deep-link stopped expansion
+    short, renderable comments may be missing.
 
     Always appends EXACTLY ONE completeness marker so it can be detected
     mechanically: "expansion incomplete (...)", "depth expansion not requested",
@@ -689,13 +694,22 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
     """
     reported = post.get("num_comments", 0) or 0
     scraped_n = len(comments)
-    deleted_n = sum(1 for c in comments if _is_deleted_comment(c))
+    placeholder_n = sum(1 for c in comments if _is_placeholder(c))
 
     followed = state.get("deeplinks_followed", 0)
     if followed:
         notes.append(
             f"Followed {followed} 'continue this thread' deep-link(s) to recover "
             "nested replies."
+        )
+
+    # More captured than reported is normal on an old thread, and left
+    # unexplained it invites a wrong explanation. Say what the surplus is.
+    surplus = ""
+    if reported and scraped_n > reported and placeholder_n:
+        surplus = (
+            f" ({placeholder_n} of the captured are placeholders for deleted "
+            "or removed comments, which Reddit's count leaves out)"
         )
 
     reasons = list(state.get("reasons", []))
@@ -737,9 +751,9 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
         else:
             advice = "Re-running may recover them."
         notes.append(
-            f"{scraped_n} comments captured of {reported} reported; expansion "
-            f"incomplete ({'; '.join(reasons)}). Renderable comments may be "
-            f"missing. {advice}"
+            f"{scraped_n} comments captured of {reported} reported{surplus}; "
+            f"expansion incomplete ({'; '.join(reasons)}). Renderable comments "
+            f"may be missing. {advice}"
         )
         return
 
@@ -749,7 +763,7 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
     # from the per-cycle log. Count phrasing adapts to whether Reddit's reported
     # count was available.
     tally = (
-        f"{scraped_n} comments captured of {reported} reported"
+        f"{scraped_n} comments captured of {reported} reported{surplus}"
         if reported
         else f"{scraped_n} comments captured"
     )
@@ -782,8 +796,8 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
     )
     if notable_gap:
         extra = (
-            f"; includes {deleted_n} deleted/removed placeholder comment(s)"
-            if deleted_n
+            f"; includes {placeholder_n} deleted/removed placeholder comment(s)"
+            if placeholder_n
             else ""
         )
         notes.append(
