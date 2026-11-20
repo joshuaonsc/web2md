@@ -56,6 +56,20 @@ def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
     "[deeplink] stopping",
     "[main]",
     "[done]",
+    "Marked but not read",
+    "[image](url)",
+    "[gif](url)",
+    "[video](url)",
+    "[link: site](url)",
+    "gallery of",
+    "[no text captured]",
+    "[no post text captured]",
+    "[deleted]",
+    "[post deleted by user]",
+    "[post removed by moderators]",
+    "[post removed by Reddit]",
+    "of the captured are placeholders for deleted",
+    "which Reddit's count leaves out",
 ])
 def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
     assert phrase in INSTRUCTIONS
@@ -72,3 +86,9 @@ def test_instructions_name_the_tool_and_parameters_the_server_offers():
 def test_the_time_budget_the_instructions_quote_is_the_servers_default():
     (quoted,) = set(re.findall(r"default (\d+)s", INSTRUCTIONS))
     assert f'"REDDIT2MD_MAX_RUNTIME", "{quoted}"' in CODE
+
+
+def test_the_instructions_do_not_teach_a_label_the_tool_no_longer_writes():
+    # "[removed]" used to be written for any comment with no text. It is not
+    # written at all now; Reddit's own notice says when a comment was removed.
+    assert "[removed]" not in INSTRUCTIONS
