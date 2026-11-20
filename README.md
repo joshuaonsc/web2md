@@ -12,7 +12,8 @@ A second converter, `article2md` (article pages), is scaffolded but not implemen
 
 - Renders post body, metadata, and the full nested comment tree as Markdown
 - Loads Reddit's lazy-rendered comment feed by scrolling, then expands **depth-truncated** ("continue this thread" / "N more replies") and **breadth-truncated** ("more comments" / "load more") branches via `--expand-deep` / `--expand-wide` / `--full`
-- Preserves deleted/removed comments (showing Reddit's placeholder, e.g. "Comment removed by moderator", or falling back to `[deleted]` / `[removed]` if no text remains) and counts them, so reply subthreads beneath a deleted parent are never lost
+- Preserves deleted/removed comments (showing Reddit's own notice, e.g. "Comment removed by moderator") and counts them, so reply subthreads beneath a deleted parent are never lost. A comment in which nothing could be read is labelled `[no text captured]`, not passed off as removed
+- Marks what it does not read. The tool reads text only: an image, GIF or video in a comment, and a post that is an image, a gallery, a video or a link, each leave a marker with its address where it stood (`[image](url)`, `[gif](url)`, `[video](url)`, `[gallery of 3 images](url)`, `[link: site](url)`), and a post that was deleted or removed says so under its title
 - Auto-names the output file from the post title
 - Reports coverage explicitly — a `## Coverage Notes` section (Playwright) that states whether the capture is complete, or inline `[INCOMPLETE: ...]` markers (legacy JSON) — so nothing is dropped silently
 - Legacy JSON backend additionally renders polls (options, vote counts, percentages, close timestamp) and honors Reddit's rate-limit headers, waiting out a `429` and retrying rather than failing immediately
@@ -130,7 +131,11 @@ The tool never drops comments silently, and it always tells you whether the scra
 
 The count can also come out *above* Reddit's. Reddit leaves deleted and removed comments out of the count it reports, while the tool keeps them as placeholders wherever replies hang off them, so an old thread can yield more comments than reported. The marker then says how many of the captured comments are placeholders (`267 comments captured of 231 reported (41 of the captured are placeholders for deleted or removed comments, which Reddit's count leaves out)`).
 
-An informational `Followed N 'continue this thread' deep-link(s)` line may appear *in addition to* the marker, never instead of it.
+Informational lines may appear *in addition to* the marker, never instead of it:
+
+- `Followed N 'continue this thread' deep-link(s)` — the continuation pages loaded.
+- `Marked but not read: …` — what the thread held that was left as a marker: the post's image, gallery, video or GIF, the page a link post points to, and the images, GIFs and videos in comments.
+- `N comment(s) had no text or media the scraper could read …` — how many comments are labelled `[no text captured]`.
 
 **JSON backend (legacy).** Anything it does not fetch is written inline as one of:
 
@@ -144,6 +149,7 @@ An informational `Followed N 'continue this thread' deep-link(s)` line may appea
 - **DOM scraping is markup-dependent.** Extraction targets Reddit's current `<shreddit-*>` web components. If Reddit ships a markup change, the selectors in `reddit2md_playwright.py` may need updating; a failed render surfaces as a structured error or an empty/partial result with notes, not silent garbage.
 - **Bot detection.** If Reddit serves a login wall, CAPTCHA, or "blocked by network security" interstitial, the Playwright backend detects it and returns a structured failure rather than garbage HTML. The browser is launched with light headless-fingerprint hardening, but a block here is **IP/session-level, upstream of the browser** — it is not fixable by `--delay`/`--buffer` or an immediate retry (which can escalate it). It tends to be intermittent; retry later, from a different network, or via an authenticated/proxied egress. A refusal on the thread page itself fails the scrape; a refusal on a "continue this thread" page ends the walk there, and the scrape returns what it has with an *expansion incomplete* note.
 - **Comment-count delta.** With `--expand-deep`/`--full`, the Playwright backend follows "continue this thread" deep-link pages (recursively, up to a 150-page cap), so a fully-expanded scrape should land close to Reddit's reported count. A residual shortfall is comments Reddit counts but renders on no page; a surplus is deleted/removed comments, which are preserved as placeholders but left out of Reddit's count. On extremely large threads the deep-link cap can still leave the deepest branches truncated; whenever the captured count falls notably short — or the cap is hit — the tool appends a coverage note saying so.
+- **Images are marked, not read.** The tool never looks at a picture, a GIF or a video, and never opens the page a link post points to; it leaves a marker with the address. Whether anything looks at them is up to whoever reads the Markdown.
 - **Polls.** The Playwright backend does not currently extract poll results (the legacy JSON backend did, via the undocumented `poll_data` field).
 - **No resume/caching.** Each run rebuilds the entire file from scratch; there is no incremental resume from a previous partial run.
 - **Legacy JSON backend rate limits.** When usable, `--backend json` is subject to Reddit's unauthenticated rate limit: it honors `Retry-After`/`x-ratelimit-reset` and retries (up to 6 times per request) with a buffer, leaving only branches that still fail as `fetch failed: HTTP 429` markers. As of 2026-05-31 this backend returns HTTP 403 for all requests.

@@ -2,11 +2,16 @@
 can determine completeness mechanically (never by inferring from the log).
 
 It also says what a reader would otherwise have to guess: why more comments were
-captured than Reddit reports."""
+captured than Reddit reports, what was marked instead of read, and how many
+comments came back unread."""
 
 import pytest
 
-from reddit2md_playwright import _append_coverage_note, _is_placeholder
+from reddit2md_playwright import (
+    NO_TEXT_LABEL,
+    _append_coverage_note,
+    _is_placeholder,
+)
 
 MARKERS = (
     "all expansion controls exhausted",
@@ -92,11 +97,17 @@ def test_reddits_wording_for_a_gone_comment_is_a_placeholder(body):
     assert _is_placeholder({"author": "someone", "body": body}) is True
 
 
+def test_reddits_flag_makes_a_placeholder_whatever_the_text():
+    assert _is_placeholder({"author": "x", "body": "anything", "deleted": True}) is True
+
+
 @pytest.mark.parametrize("body", [
     "real text",
     "My comment was deleted by user error, sorry",
     "They said the post was removed by moderator action.",
     "deleted",
+    NO_TEXT_LABEL,
+    "[image](https://preview.redd.it/x.jpeg)",
 ])
 def test_a_live_comment_is_not_a_placeholder(body):
     assert _is_placeholder({"author": "someone", "body": body}) is False
@@ -117,7 +128,7 @@ def _old_thread():
     placeholders, and 47 more are live comments by deleted accounts."""
     live = [{"author": f"u{i}", "body": "text"} for i in range(179)]
     orphaned = [{"author": "[deleted]", "body": "still here"} for _ in range(47)]
-    gone = ([{"author": "[deleted]", "body": "Comment deleted by user"}] * 34
+    gone = ([{"author": "[deleted]", "body": "Comment deleted by user", "deleted": True}] * 34
             + [{"author": "[deleted]", "body": "Comment has been removed"}] * 4
             + [{"author": "[deleted]", "body": "Comment removed by moderator"}] * 3)
     return live + orphaned + gone
@@ -155,3 +166,73 @@ def test_the_shortfall_note_counts_placeholders_not_deleted_accounts():
                 + [{"author": "[deleted]", "body": "Comment deleted by user"}] * 2)
     marker = _marker(_note(60, comments))
     assert "includes 2 deleted/removed placeholder comment(s)" in marker
+
+
+# --- what was marked instead of read ----------------------------------------- #
+
+def test_nothing_is_said_about_media_when_there_is_none():
+    notes = _note(10, _comments(10), post={"post_type": "text"})
+    assert not any("Marked but not read" in n for n in notes)
+    assert len(notes) == 1
+
+
+def test_media_in_comments_is_counted_by_kind():
+    comments = _comments(6) + [
+        {"author": "a", "body": "[image](u)", "media": {"image": 1}},
+        {"author": "b", "body": "[image](u)\n\n[image](v)", "media": {"image": 2}},
+        {"author": "c", "body": "[gif](u)", "media": {"gif": 1}},
+        {"author": "d", "body": "words", "media": {}},
+    ]
+    (line,) = [n for n in _note(10, comments) if "Marked but not read" in n]
+    assert line.startswith("Marked but not read: 3 images and 1 GIF in comments.")
+    assert "[image](url), [gif](url), [video](url)" in line
+
+
+@pytest.mark.parametrize("post, said", [
+    ({"post_type": "image", "content_href": "https://i.redd.it/a.jpeg"}, "the post's image"),
+    ({"post_type": "video", "content_href": "https://v.redd.it/a"}, "the post's video"),
+    ({"post_type": "gif", "content_href": "https://v.redd.it/a"}, "the post's GIF"),
+    ({"post_type": "gallery", "content_href": "https://www.reddit.com/gallery/a",
+      "gallery": ["u1", "u2", "u3"]}, "the post's gallery of 3 images"),
+    ({"post_type": "gallery", "gallery": []}, "the post's gallery"),
+    ({"post_type": "link", "content_href": "https://www.cnbc.com/x", "domain": "cnbc.com"},
+     "the page the post links to (cnbc.com)"),
+    ({"post_type": "text", "body_media": {"image": 2}}, "2 images in the post's text"),
+])
+def test_what_the_post_itself_holds_is_named(post, said):
+    (line,) = [n for n in _note(5, _comments(5), post=post) if "Marked but not read" in n]
+    assert line.startswith(f"Marked but not read: {said}.")
+
+
+def test_the_post_and_the_comments_are_listed_together():
+    comments = _comments(4) + [{"author": "a", "body": "[video](u)", "media": {"video": 1}}]
+    (line,) = [n for n in _note(5, comments, post={"post_type": "image", "content_href": "u"})
+               if "Marked but not read" in n]
+    assert line.startswith("Marked but not read: the post's image; 1 video in comments.")
+
+
+# --- comments that came back unread ------------------------------------------ #
+
+def test_unread_comments_are_counted_and_not_called_removed():
+    comments = _comments(8) + [{"author": "a", "body": NO_TEXT_LABEL}] * 2
+    notes = _note(10, comments)
+    (line,) = [n for n in notes if NO_TEXT_LABEL in n]
+    assert line == ("2 comments had no text or media the scraper could read and are "
+                    "labelled [no text captured]: unread, which is not the same as removed.")
+    assert "placeholder" not in _marker(notes)
+
+
+def test_one_unread_comment_reads_in_the_singular():
+    notes = _note(3, _comments(2) + [{"author": "a", "body": NO_TEXT_LABEL}])
+    assert any(n.startswith("1 comment had no text or media the scraper could read and is "
+                            "labelled") for n in notes)
+
+
+def test_extra_lines_never_replace_the_one_marker():
+    comments = (_comments(4)
+                + [{"author": "a", "body": "[image](u)", "media": {"image": 1}},
+                   {"author": "b", "body": NO_TEXT_LABEL}])
+    notes = _note(6, comments, _state(deeplinks_followed=2),
+                  post={"post_type": "link", "content_href": "https://x.test/a"})
+    assert len([n for n in notes if any(m in n for m in MARKERS)]) == 1
+    assert notes[-1] == _marker(notes)  # the marker closes the notes

@@ -113,8 +113,50 @@ BLOCK_SIGNALS = (
 
 _EXTRACT_JS = r"""
 () => {
+  // --- Images, GIFs and videos: marked, not read ---------------------------
+  // The page's pictures are not looked at. Each one leaves a marker where it
+  // stood, "[image](url)", "[gif](url)" or "[video](url)", so whoever reads the
+  // Markdown knows it was there and can follow the link. Without the marker an
+  // image-only comment came out as a link with no text, and looked empty.
+  // `seen` counts the markers written while one comment or post body is read.
+  let seen = null;
+  function mark(kind, url, label) {
+    if (seen) seen[kind] = (seen[kind] || 0) + 1;
+    const text = label ? `${kind}: ${label}` : kind;
+    return url ? `[${text}](${url})` : `[${text}]`;
+  }
+  // Absolutize relative Reddit links so they're valid outside the page.
+  function absolute(href) {
+    return href && href.startsWith("/") ? "https://www.reddit.com" + href : href;
+  }
+  // Alt text Reddit writes itself, which says nothing about the picture.
+  const GENERIC_ALT = /^(comment image|media poster|image|img)?$|^r\/\S+ - /i;
+  // An emoji or emote set in a line of text, as opposed to a picture someone
+  // attached. Attached media always sits in a <figure>; emotes are small.
+  function isEmote(img) {
+    if (img.closest("figure")) return false;
+    const small = ["width", "height"].some((name) => {
+      const size = parseFloat(img.getAttribute(name) || "");
+      return size > 0 && size <= 40;
+    });
+    const alt = (img.getAttribute("alt") || "").trim();
+    return small || /emote|emoji/i.test(img.getAttribute("class") || "") ||
+           /^:[^\s:]+:$/.test(alt);
+  }
+  // What a link holds besides text. Reddit renders a comment image as
+  // <figure class="rte-media"><a href=FULL-SIZE><img></a></figure>, and a GIF
+  // the same way with a <shreddit-player gif> where the <img> would be.
+  function mediaIn(node) {
+    const player = node.querySelector("shreddit-player, video");
+    if (player) return player.hasAttribute("gif") ? "gif" : "video";
+    const pictures = [...node.querySelectorAll("img")];
+    return pictures.some((img) => !isEmote(img)) ? "image" : null;
+  }
+
   // --- HTML -> lightweight markdown, preserving paragraphs and links ------
-  function serialize(node) {
+  // `textOnly` leaves media out: used to read the words beside a picture that
+  // a link wraps, once the link itself has become the picture's marker.
+  function serialize(node, textOnly) {
     if (!node) return "";
     let out = "";
     node.childNodes.forEach((child) => {
@@ -124,15 +166,39 @@ _EXTRACT_JS = r"""
       }
       if (child.nodeType !== Node.ELEMENT_NODE) return;
       const tag = child.tagName.toLowerCase();
-      const inner = serialize(child);
+      if (tag === "img") {
+        const alt = (child.getAttribute("alt") || "").trim();
+        const said = GENERIC_ALT.test(alt) ? "" : alt;
+        if (isEmote(child)) { out += said; return; }  // its alt text stands in
+        if (!textOnly) {
+          out += mark("image", absolute(child.getAttribute("src") || ""), said);
+        }
+        return;
+      }
+      if (tag === "shreddit-player" || tag === "video") {
+        if (textOnly) return;
+        const source = child.querySelector("source");
+        const src = child.getAttribute("src") ||
+                    (source ? source.getAttribute("src") : "") || "";
+        out += mark(child.hasAttribute("gif") ? "gif" : "video", absolute(src));
+        return;
+      }
+      if (tag === "a" && !textOnly) {
+        const kind = mediaIn(child);
+        if (kind) {
+          // A link around a picture: its address is the picture's full size.
+          const href = absolute(child.getAttribute("href") || "");
+          out += mark(kind, href, clean(serialize(child, true)));
+          return;
+        }
+      }
+      const inner = serialize(child, textOnly);
       switch (tag) {
         case "a": {
-          let href = child.getAttribute("href") || "";
+          const href = absolute(child.getAttribute("href") || "");
           // Reddit auto-links bare keywords to internal /search/?q=... — these
           // aren't links the commenter wrote, so unwrap to plain text.
           if (/\/search\/?\?q=/i.test(href)) { out += inner; break; }
-          // Absolutize relative Reddit links so they're valid outside the page.
-          if (href.startsWith("/")) href = "https://www.reddit.com" + href;
           out += href ? `[${inner}](${href})` : inner;
           break;
         }
@@ -175,6 +241,12 @@ _EXTRACT_JS = r"""
         case "div":
           out += "\n\n" + inner + "\n\n";
           break;
+        case "figure":
+        case "figcaption":
+          // A picture and its caption: each on a line of its own, flush left,
+          // so the marker is a link wherever the Markdown is rendered.
+          out += "\n\n" + inner.trim() + "\n\n";
+          break;
         default:
           out += inner;
       }
@@ -191,6 +263,16 @@ _EXTRACT_JS = r"""
       .trim();
   }
 
+  // One comment's or post's body as Markdown, with a count of what was marked
+  // in it: {text, media: {image: n, gif: n, video: n}}.
+  function read(node) {
+    seen = {};
+    const text = clean(serialize(node));
+    const media = seen;
+    seen = null;
+    return { text, media };
+  }
+
   function commentBody(el) {
     // Shreddit puts the rendered comment in a [slot="comment"] container with
     // the markdown in a `.md` div. Crucially, child replies are nested as
@@ -203,9 +285,9 @@ _EXTRACT_JS = r"""
       if (node.closest("shreddit-comment") !== el) continue;  // belongs to a child
       const md = node.querySelector(".md") || node;
       if (md.closest("shreddit-comment") !== el) continue;
-      return clean(serialize(md));
+      return read(md);
     }
-    return "";  // bodyless; the caller substitutes [deleted]/[removed]
+    return { text: "", media: {} };  // bodyless; the caller labels it
   }
 
   // --- Post metadata -------------------------------------------------------
@@ -220,6 +302,12 @@ _EXTRACT_JS = r"""
     const bodyEl =
       postEl.querySelector('[slot="text-body"]') ||
       postEl.querySelector(".md");
+    const body = bodyEl ? read(bodyEl) : { text: "", media: {} };
+    // A gallery lists its pictures as pages of a carousel. Each page holds
+    // several copies of one picture; the i.redd.it one is the original.
+    const pages = [
+      ...postEl.querySelectorAll('gallery-carousel li[slot^="page-"]'),
+    ].filter((li) => !li.closest("shreddit-comment"));
     post = {
       id: (postEl.getAttribute("id") || "").replace(/^t3_/, ""),
       title: (titleEl ? titleEl.textContent : "").trim(),
@@ -229,7 +317,21 @@ _EXTRACT_JS = r"""
       num_comments:
         parseInt(postEl.getAttribute("comment-count") || "0", 10) || 0,
       created: postEl.getAttribute("created-timestamp") || "",
-      selftext: bodyEl ? clean(serialize(bodyEl)) : "",
+      selftext: body.text,
+      body_media: body.media,
+      // What kind of post it is ("text", "image", "gallery", "video", "gif",
+      // "link", ...) and what it points at: the picture, the video, the
+      // article. Missing on a post its author deleted.
+      post_type: postEl.getAttribute("post-type") || "",
+      content_href: absolute(postEl.getAttribute("content-href") || ""),
+      domain: postEl.getAttribute("domain") || "",
+      gallery: pages.map((li) => {
+        const img =
+          li.querySelector('img[src*="i.redd.it"]') ||
+          li.querySelector("img.media-lightbox-img[src]") ||
+          li.querySelector("img[src]");
+        return img ? absolute(img.getAttribute("src") || "") : "";
+      }),
     };
   } else {
     const h1 = document.querySelector("h1");
@@ -246,19 +348,18 @@ _EXTRACT_JS = r"""
     const thingid = el.getAttribute("thingid") || "";
     const timeEl = el.querySelector("time");
     const author = el.getAttribute("author") || "[unknown]";
-    let body = commentBody(el);
+    // Reddit's own flag for a comment that is gone. A deleted or removed
+    // comment normally still carries Reddit's wording as its text ("Comment
+    // deleted by user", "Comment removed by moderator"), which is kept as is.
+    const deleted = el.hasAttribute("is-comment-deleted");
+    const got = commentBody(el);
+    let body = got.text;
     if (!body) {
-      // Bodyless comment = deleted or removed. Emit the same literal markers
-      // Reddit's JSON used so the markdown matches the legacy format and the
-      // node is clearly a deleted comment (whose replies still follow) rather
-      // than looking like an extraction miss. User-deleted comments lose their
-      // author ("[deleted]"); mod-removed ones keep it but blank the body.
-      const deleted =
-        author === "[deleted]" ||
-        el.hasAttribute("is-comment-deleted") ||
-        el.getAttribute("is-author-deleted") === "true" ||
-        el.getAttribute("deleted") === "true";
-      body = deleted ? "[deleted]" : "[removed]";
+      // Nothing was read: no text and no picture. It is called deleted only on
+      // Reddit's word for it. Anything else is a comment this scraper could not
+      // read, and saying "[removed]" there would blame a moderator for what may
+      // be this scraper's miss, so it gets a label of its own.
+      body = deleted ? "[deleted]" : "[no text captured]";
     }
     comments.push({
       name: thingid,
@@ -268,6 +369,8 @@ _EXTRACT_JS = r"""
       depth: parseInt(el.getAttribute("depth") || "0", 10) || 0,
       created: timeEl ? timeEl.getAttribute("datetime") || "" : "",
       body: body,
+      media: got.media,
+      deleted: deleted,
     });
   });
 
@@ -456,6 +559,90 @@ _DEEPLINKS_JS = r"""
 
 
 # --------------------------------------------------------------------------- #
+# The post's body: what kind of post it is, then its text
+# --------------------------------------------------------------------------- #
+
+# Written in place of a comment's text when nothing was read from it and Reddit
+# does not flag it as deleted (_EXTRACT_JS writes the same words). It means the
+# scraper came away empty, which is not the same as a moderator's removal.
+NO_TEXT_LABEL = "[no text captured]"
+# The same for a post: the page showed no body text and nothing else to mark.
+# Normal for a post that is only a title.
+NO_POST_TEXT_LABEL = "[no post text captured]"
+
+# Reddit replaces the title of a post that is gone with one of these. They are
+# its own words, so they count as evidence; an empty body alone does not.
+_POST_GONE = (
+    (re.compile(r"^\[\s*deleted by user\s*\]$", re.I), "[post deleted by user]"),
+    (re.compile(r"^\[\s*removed by moderators?\s*\]$", re.I),
+     "[post removed by moderators]"),
+    (re.compile(r"^\[\s*removed by reddit\b[^\]]*\]$", re.I),
+     "[post removed by Reddit]"),
+    (re.compile(r"^\[\s*removed\s*\]$", re.I), "[post removed]"),
+)
+
+# Reddit's `post-type` values for a post that is a picture, a clip or a link
+# rather than text. `content-href` is then the thing itself.
+_POST_MEDIA = ("image", "video", "gif")
+
+
+def _post_site(post):
+    """The site a link post points at, e.g. "cnbc.com"."""
+    site = (post.get("domain") or "").strip()
+    if not site:
+        site = urlparse(post.get("content_href") or "").netloc
+    return site[4:] if site.startswith("www.") else site
+
+
+def _post_markers(post):
+    """Lines saying what the post holds besides text, and whether it is gone.
+
+    The tool reads text only. A post that is an image, a gallery, a video or a
+    link used to come out with an empty body and nothing to show for the thing
+    the whole thread is about; each now leaves a marker with its address.
+    """
+    lines = []
+    title = (post.get("title") or "").strip()
+    for pattern, marker in _POST_GONE:
+        if pattern.match(title):
+            lines.append(marker)
+            break
+
+    kind = (post.get("post_type") or "").strip()
+    href = (post.get("content_href") or "").strip()
+    post_id = (post.get("id") or "").strip()
+    if kind == "gallery":
+        pages = list(post.get("gallery") or [])
+        label = f"gallery of {_plural(len(pages), 'image')}" if pages else "gallery"
+        lines.append(f"[{label}]({href})" if href else f"[{label}]")
+        listed = [
+            f"- [image {i}]({address})"
+            for i, address in enumerate(pages, 1) if address
+        ]
+        if listed:
+            lines.append("\n".join(listed))
+    elif kind in _POST_MEDIA:
+        lines.append(f"[{kind}]({href})" if href else f"[{kind}]")
+    elif kind == "link" and href:
+        site = _post_site(post)
+        lines.append(f"[link: {site}]({href})" if site else f"[link]({href})")
+    elif kind and href and not (post_id and f"/comments/{post_id}" in href):
+        # A kind not met yet that points somewhere other than this thread
+        # (a crosspost, say): show where, under Reddit's own name for it.
+        lines.append(f"[{kind}]({href})")
+    return lines
+
+
+def _post_body(post):
+    """The post's body for the Markdown: its markers, then its text."""
+    parts = _post_markers(post)
+    text = (post.get("selftext") or "").strip()
+    if text:
+        parts.append(text)
+    return "\n\n".join(parts) if parts else NO_POST_TEXT_LABEL
+
+
+# --------------------------------------------------------------------------- #
 # Tree assembly: flat depth-tagged list -> Reddit "listing" data structure
 # --------------------------------------------------------------------------- #
 
@@ -492,7 +679,7 @@ def _build_listing(post, comments, url):
         "subreddit": post.get("subreddit") or url_sub,
         "score": post.get("score", 0),
         "num_comments": post.get("num_comments", 0),
-        "selftext": post.get("selftext", ""),
+        "selftext": _post_body(post),
         "permalink": parsed.path or f"/r/{url_sub}/comments/{url_id}/",
     }
 
@@ -664,13 +851,79 @@ def _is_placeholder(c):
     """True for a comment that only stands in for one that is gone.
 
     Reddit keeps a deleted or removed comment in the tree while replies hang
-    off it, and leaves it out of the comment count it reports. Told by the
-    text. NOT by the author: an account that was deleted leaves "[deleted]" as
-    the author of comments whose text is still there and still counted (47 of
-    the 88 such comments on one old thread).
+    off it, and leaves it out of the comment count it reports. Told by Reddit's
+    flag or by the text. NOT by the author: an account that was deleted leaves
+    "[deleted]" as the author of comments whose text is still there and still
+    counted (47 of the 88 such comments on one old thread).
     """
+    if c.get("deleted"):
+        return True
     body = (c.get("body") or "").strip()
     return not body or bool(_PLACEHOLDER_RE.match(body))
+
+
+def _plural(n, word):
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _listed(parts):
+    """'a', 'a and b', 'a, b and c'."""
+    parts = list(parts)
+    if len(parts) < 2:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _media_tally(counts):
+    """'14 images and 3 GIFs' from {"image": 14, "gif": 3}; '' for nothing."""
+    counts = counts or {}
+    return _listed(
+        _plural(counts[kind], word)
+        for kind, word in (("image", "image"), ("gif", "GIF"), ("video", "video"))
+        if counts.get(kind)
+    )
+
+
+def _media_note(post, comments):
+    """One line naming what was marked instead of read, or None.
+
+    The tool reads text. Pictures, clips and the page a link post points at are
+    left as markers in the Markdown; this says how many, so a reader knows the
+    thread held them without counting markers.
+    """
+    items = []
+    kind = (post.get("post_type") or "").strip()
+    if kind == "gallery":
+        pages = len(post.get("gallery") or [])
+        items.append(
+            f"the post's gallery of {_plural(pages, 'image')}" if pages
+            else "the post's gallery"
+        )
+    elif kind in _POST_MEDIA:
+        items.append(f"the post's {'GIF' if kind == 'gif' else kind}")
+    elif kind == "link" and post.get("content_href"):
+        site = _post_site(post)
+        items.append(
+            f"the page the post links to ({site})" if site
+            else "the page the post links to"
+        )
+    in_text = _media_tally(post.get("body_media"))
+    if in_text:
+        items.append(f"{in_text} in the post's text")
+    total = Counter()
+    for c in comments:
+        for media_kind, n in (c.get("media") or {}).items():
+            total[media_kind] += n
+    in_comments = _media_tally(total)
+    if in_comments:
+        items.append(f"{in_comments} in comments")
+    if not items:
+        return None
+    return (
+        f"Marked but not read: {'; '.join(items)}. Each is marked where it "
+        "appears, as [image](url), [gif](url), [video](url) or "
+        "[link: site](url)."
+    )
 
 
 def _append_coverage_note(notes, post, comments, state, expand_deep):
@@ -689,8 +942,9 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
     Always appends EXACTLY ONE completeness marker so it can be detected
     mechanically: "expansion incomplete (...)", "depth expansion not requested",
     or "all expansion controls exhausted" (the clean fully-expanded case). The
-    informational "Followed N ..." line, when present, is in addition to the
-    marker, never instead of it.
+    informational lines ("Followed N ...", "Marked but not read: ...", the
+    count of comments labelled [no text captured]), when present, are in
+    addition to the marker, never instead of it.
     """
     reported = post.get("num_comments", 0) or 0
     scraped_n = len(comments)
@@ -701,6 +955,17 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
         notes.append(
             f"Followed {followed} 'continue this thread' deep-link(s) to recover "
             "nested replies."
+        )
+
+    media = _media_note(post, comments)
+    if media:
+        notes.append(media)
+    unread = sum(1 for c in comments if (c.get("body") or "") == NO_TEXT_LABEL)
+    if unread:
+        notes.append(
+            f"{_plural(unread, 'comment')} had no text or media the scraper "
+            f"could read and {'is' if unread == 1 else 'are'} labelled "
+            f"{NO_TEXT_LABEL}: unread, which is not the same as removed."
         )
 
     # More captured than reported is normal on an old thread, and left
