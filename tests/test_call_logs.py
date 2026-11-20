@@ -1,7 +1,9 @@
-"""Each tool call's log holds its own lines, even when calls overlap."""
+"""Each tool call's log holds its own lines, even when calls overlap, and the
+server's own window gets a line when a call starts and when it ends."""
 
 import asyncio
 import io
+import re
 import sys
 
 import pytest
@@ -99,7 +101,7 @@ def test_the_json_backend_logs_to_its_own_call_from_its_worker_thread(monkeypatc
         monkeypatch, _scraper(),
         [("browser", {}), ("legacy", {"backend": "json"})])
     assert _log_lines(json_call.content[0].text) == ["[legacy] fetched over http"]
-    assert _log_lines(playwright_call.content[0].text) == [
+    assert _log_lines(playwright_call.content[0].text.split("## Processing Log")[1]) == [
         f"[browser] cycle {i}" for i in range(3)]
 
 
@@ -129,3 +131,105 @@ def test_everything_else_asked_of_stderr_is_answered_by_the_real_stream():
     proxy = server._PerCallStderr(Real())
     assert proxy.isatty() is True
     assert proxy.encoding is None  # StringIO's own answer, passed through
+
+
+# --- the server's own record of each call ------------------------------------ #
+
+def _window(capsys):
+    """The lines the server wrote in its own window, clock times removed."""
+    lines = [line for line in capsys.readouterr().err.splitlines()
+             if line.startswith("[web2md] ")]
+    assert all(re.match(r"\[web2md\] \d\d:\d\d:\d\d ", line) for line in lines)
+    return [line[len("[web2md] 00:00:00 "):] for line in lines]
+
+
+def _complete(n, reported):
+    return [f"{n} comments captured of {reported} reported; all expansion controls "
+            "exhausted (no deep-links remaining). Capture complete."]
+
+
+def test_a_call_is_announced_when_it_starts_and_when_it_ends(monkeypatch, capsys):
+    async def fake_fetch(url, **kwargs):
+        print("[load] cycle 1", file=sys.stderr)
+        return reddit2md_playwright._build_listing({"title": "T"}, [], url), _complete(267, 231)
+
+    (result,) = _overlapping(monkeypatch, fake_fetch, [("title", {})])
+    started, ended = _window(capsys)
+    assert started == "reddit_to_markdown started: r/python/comments/abc123"
+    assert re.fullmatch(
+        r"reddit_to_markdown finished in \d+\.\ds: r/python/comments/abc123, "
+        r"267 comments captured of 231 reported, complete", ended)
+    # The record is the server's: none of it travels back in the result.
+    assert "[web2md]" not in result.content[0].text
+    assert "[load] cycle 1" in result.content[0].text
+
+
+@pytest.mark.parametrize("note, said", [
+    ("51 comments captured of 80 reported; expansion incomplete (hit the 210s time "
+     "budget). Renderable comments may be missing.", "51 comments captured of 80 reported, incomplete"),
+    ("9 comments captured of 9 reported; depth expansion not requested (run with full).",
+     "9 comments captured of 9 reported, depth not expanded"),
+    ("7 comments captured; all expansion controls exhausted (...). Capture complete.",
+     "7 comments captured, complete"),
+])
+def test_the_closing_line_says_how_the_scrape_came_out(note, said):
+    assert server._outcome(["Followed 3 'continue this thread' deep-link(s).", note]) == said
+
+
+def test_the_closing_line_copes_with_no_coverage_notes():
+    assert server._outcome(None) == "" and server._outcome([]) == ""
+
+
+def test_a_failed_call_is_announced_with_its_reason(monkeypatch, capsys):
+    _overlapping(monkeypatch, _scraper(fail={"bad"}), [("bad", {})])
+    started, ended = _window(capsys)
+    assert re.fullmatch(
+        r"reddit_to_markdown failed after \d+\.\ds: r/python/comments/abc123, "
+        r"bad could not be read", ended)
+
+
+def test_a_call_cut_short_is_announced_as_cancelled(monkeypatch, capsys):
+    async def slow_fetch(url, **kwargs):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(server, "fetch_playwright_async", slow_fetch)
+
+    async def run():
+        call = asyncio.ensure_future(server.reddit_to_markdown(URL.format("title")))
+        await asyncio.sleep(0.05)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    asyncio.run(run())
+    started, ended = _window(capsys)
+    assert started == "reddit_to_markdown started: r/python/comments/abc123"
+    assert re.fullmatch(
+        r"reddit_to_markdown cancelled after \d+\.\ds: r/python/comments/abc123", ended)
+
+
+def test_overlapping_calls_can_be_told_apart_in_the_window(monkeypatch, capsys):
+    monkeypatch.setattr(server, "fetch_playwright_async", _scraper())
+
+    async def run():
+        async with connect(server.mcp._mcp_server) as client:
+            await asyncio.gather(
+                client.call_tool("reddit_to_markdown", {"url": URL.replace("abc123", "one").format("t")}),
+                client.call_tool("reddit_to_markdown", {"url": URL.replace("abc123", "two").format("t")}),
+            )
+
+    asyncio.run(run())
+    lines = _window(capsys)
+    assert len(lines) == 4
+    for thread in ("r/python/comments/one", "r/python/comments/two"):
+        assert sum(thread in line for line in lines) == 2
+
+
+@pytest.mark.parametrize("url, label", [
+    ("https://www.reddit.com/r/python/comments/abc123/a_title/?utm=1", "r/python/comments/abc123"),
+    ("https://www.reddit.com/r/python/comments/abc123/comment/def456/", "r/python/comments/abc123"),
+    ("https://www.reddit.com/r/python/s/AbCdEf1234", "r/python/s/AbCdEf1234"),
+    ("not a url", "not a url"),
+])
+def test_a_thread_is_named_by_what_identifies_it(url, label):
+    assert server._thread_label(url) == label

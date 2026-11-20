@@ -3,8 +3,11 @@ import contextvars
 import io
 import os
 import contextlib
+import re
 import sys
+import time
 from typing import Optional
+from urllib.parse import urlparse
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -86,6 +89,45 @@ def _capture_log(buffer):
         _call_log.reset(token)
 
 
+def _announce(line):
+    """Write one line, with the clock time, in the server's own window.
+
+    A call's log travels back inside its result. When a result never reaches
+    the model (the client went away, or something between here and the model
+    restarted) that log is lost with it, and nothing shows whether the scrape
+    ran, how it ended or how long it took. These lines are the server's own
+    record: one when a call starts, one when it ends.
+    """
+    stream = sys.stderr
+    if isinstance(stream, _PerCallStderr):
+        stream = stream._real  # the window, not the call's own log
+    print(f"[web2md] {time.strftime('%H:%M:%S')} {line}", file=stream, flush=True)
+
+
+def _thread_label(url):
+    """A thread URL cut down to what identifies it: r/<sub>/comments/<id>."""
+    parts = [part for part in urlparse(url).path.split("/") if part]
+    if "comments" in parts:
+        parts = parts[: parts.index("comments") + 2]
+    return "/".join(parts)[:80] or url[:80]
+
+
+def _outcome(notes):
+    """'267 comments captured of 231 reported, complete' from the coverage notes."""
+    for note in notes or []:
+        tally = re.match(r"\d+ comments captured(?: of \d+ reported)?", note)
+        if not tally:
+            continue
+        if "all expansion controls exhausted" in note:
+            return f"{tally.group(0)}, complete"
+        if "expansion incomplete" in note:
+            return f"{tally.group(0)}, incomplete"
+        if "depth expansion not requested" in note:
+            return f"{tally.group(0)}, depth not expanded"
+        return tally.group(0)
+    return ""
+
+
 _TITLE = "Reddit thread to Markdown"
 
 
@@ -143,6 +185,11 @@ async def reddit_to_markdown(
         step += 1
         await ctx.report_progress(step, message=message)
 
+    began = time.monotonic()
+    thread = _thread_label(url)
+    _announce(f"reddit_to_markdown started: {thread}")
+    ended, detail, notes = "stopped after", "", None
+
     stderr_capture = io.StringIO()
     try:
         with _capture_log(stderr_capture):
@@ -181,11 +228,25 @@ async def reddit_to_markdown(
                 raise Reddit2MdError(
                     f"unknown backend {backend!r} (expected 'playwright' or 'json')"
                 )
+        ended, detail = "finished in", _outcome(notes)
     except Reddit2MdError as e:
+        ended, detail = "failed after", str(e).strip().splitlines()[0][:160]
         log_output = stderr_capture.getvalue()
         # Raised rather than returned so the result is flagged as an error in
         # the protocol (isError); the text still carries the reason and the log.
         raise ToolError(f"FAILED: {e}\n\nDiagnostic log:\n{log_output}") from e
+    except asyncio.CancelledError:
+        # The client withdrew the call, or the connection it came over is gone.
+        ended = "cancelled after"
+        raise
+    except Exception as e:
+        ended, detail = "crashed after", f"{type(e).__name__}: {e}"[:160]
+        raise
+    finally:
+        _announce(
+            f"reddit_to_markdown {ended} {time.monotonic() - began:.1f}s: {thread}"
+            + (f", {detail}" if detail else "")
+        )
 
     log_output = stderr_capture.getvalue()
     if log_output.strip():
