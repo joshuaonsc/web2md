@@ -709,16 +709,18 @@ def _post_body(post):
 
 
 # to_md() writes a comment as "- **u/name** (score): " and carries on with its
-# body on the same line. A body that opens with a list or a table has to open
-# on a line of its own instead. Sharing the author's line, its first item or
-# its heading row is plain text to a Markdown reader, and what follows is then
-# no list or table either.
-_OPENS_WITH_LIST_OR_TABLE = re.compile(r"(?:- |\d+\. |\| )")
+# body on the same line. A body that opens with a list, a table, a quote or a
+# code block has to open on a line of its own instead. Sharing the author's
+# line, its first item, heading row, ">" or code fence is plain text to a
+# Markdown reader, and what follows is then no list, table, quote or code
+# either. The empty line in between is what lets a table, or a list that
+# starts past 1, begin at all.
+_OPENS_WITH_A_BLOCK = re.compile(r"(?:- |\d+\. |\| |> |```)")
 
 
 def _set_off(body):
-    """`body`, moved below the author's line if it opens with a list or table."""
-    return "\n\n" + body if _OPENS_WITH_LIST_OR_TABLE.match(body) else body
+    """`body`, moved below the author's line if it opens with a block."""
+    return "\n\n" + body if _OPENS_WITH_A_BLOCK.match(body) else body
 
 
 # --------------------------------------------------------------------------- #

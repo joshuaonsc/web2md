@@ -44,6 +44,8 @@ COMMENTS = {
     "quote": comment("quote", body(
         "\n      <blockquote>\n      " + p("What was said before.") + "\n    </blockquote>"
         + p("The reply to it.") + "\n    ")),
+    "codefirst": comment("codefirst", body(
+        "\n      " + f"<pre>{CODE}</pre>" + p("That is all it takes.") + "\n    ")),
     "nested": comment("nested", body(
         "\n      " + p("Above.") + "<blockquote>\n      <blockquote>\n      "
         + p("Quoted twice.") + "\n    </blockquote>\n    </blockquote>" + p("Below.")
@@ -149,7 +151,7 @@ def test_in_the_markdown_a_later_paragraph_sits_under_the_first_word(read):
         "https://www.reddit.com/r/test/comments/p1/title/")
     _, md = reddit2md.to_md(data)
     assert "- **u/user_three** (3): First paragraph.\n\n  Second paragraph.\n\n  Third, with" in md
-    assert "- **u/user_quote** (3): > What was said before.\n\n  The reply to it." in md
+    assert "- **u/user_code** (3): Look:\n\n  ```\n  def drawn(a, b):\n" in md
     # The code block travels with its comment, and its own indentation with it.
     assert "  ```\n  def drawn(a, b):\n      return random.randint(a, b)\n" in md
     comments_part = md.split("## Comments")[1]
@@ -175,3 +177,57 @@ def test_spaces_that_are_part_of_a_sentence_are_left_alone():
         "and <strong>bold</strong> text.\n    </p>\n    ")))})["/s/"]
     assert scraped["comments"][0]["body"] == (
         "Two  spaces, then [a link](https://example.com/) and **bold** text.")
+
+
+# --- a comment that opens with a quote or a code block ----------------------- #
+
+@pytest.fixture(scope="module")
+def markdown(read):
+    scraped = read["scraped"]
+    data = backend._build_listing(
+        scraped["post"], scraped["comments"],
+        "https://www.reddit.com/r/test/comments/p1/title/")
+    return reddit2md.to_md(data)[1]
+
+
+def test_a_comment_that_opens_with_a_quote_starts_it_on_a_line_of_its_own(markdown):
+    # On the author's line the ">" is a character, not a quote.
+    assert ("- **u/user_quote** (3):\n"
+            "\n"
+            "  > What was said before.\n"
+            "\n"
+            "  The reply to it.\n") in markdown
+
+
+def test_a_comment_that_opens_with_code_starts_it_on_a_line_of_its_own(markdown):
+    assert ("- **u/user_codefirst** (3):\n"
+            "\n"
+            "  ```\n"
+            "  def drawn(a, b):\n"
+            "      return random.randint(a, b)\n") in markdown
+    assert "  ```\n\n  That is all it takes.\n" in markdown
+
+
+def test_a_quote_or_code_further_down_changes_nothing_about_the_first_line(markdown):
+    assert "- **u/user_nested** (3): Above.\n\n  > > Quoted twice.\n\n  Below.\n" in markdown
+    assert "- **u/user_code** (3): Look:\n" in markdown
+
+
+@pytest.mark.parametrize("text", [
+    "> a quote", "> a quote\n\nand a reply", "> > quoted twice", "```\ncode\n```",
+])
+def test_a_body_that_opens_with_a_quote_or_code_is_set_off(text):
+    assert backend._set_off(text) == "\n\n" + text
+
+
+@pytest.mark.parametrize("text", [
+    "Plain words.", "Words, then:\n\n> a quote", ">no space is not our quote",
+    "`inline code` first", "2 > 1", "",
+])
+def test_a_body_that_opens_with_words_is_left_on_the_authors_line(text):
+    assert backend._set_off(text) == text
+
+
+def test_no_line_of_the_markdown_ends_in_a_space(markdown):
+    # A comment set below its author's line used to leave "(3): " behind it.
+    assert [line for line in markdown.split("\n") if line != line.rstrip()] == []

@@ -170,7 +170,7 @@ def test_a_body_that_opens_with_a_table_is_set_off():
 
 
 @pytest.mark.parametrize("text", [
-    "Plain words.", "Words first.\n\n| A |\n| --- |", "> a quote", "```\ncode\n```",
+    "Plain words.", "Words first.\n\n| A |\n| --- |",
     "[image](https://i.redd.it/a.jpeg)", "|no space", "[no text captured]", "",
 ])
 def test_other_bodies_are_left_on_the_authors_line(text):
