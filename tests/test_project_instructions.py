@@ -70,6 +70,11 @@ def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
     "[post removed by Reddit]",
     "of the captured are placeholders for deleted",
     "which Reddit's count leaves out",
+    "Pages not loaded",
+    "failed to load: ",
+    "from one branch of the thread",
+    "[one branch of the thread: ",
+    "the page changed to another thread while it was being read",
 ])
 def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
     assert phrase in INSTRUCTIONS
