@@ -409,6 +409,89 @@ def test_a_request_that_never_finishes_costs_one_wait_not_one_per_pass(monkeypat
     assert "all expansion controls exhausted" in md
 
 
+# --- what is, and is not, a control to click --------------------------------- #
+
+ELSEWHERE = "/r/other/comments/zzz/when_reddit_says_theres_more_comments_than_there/"
+
+# Reddit's rail of related posts, as it sits on every thread page. This post's
+# title holds the words "more comments", which is what the scraper looks for in
+# a control. The link is written twice, as on the live page (2026-12-08).
+RAIL = (
+    '<div slot="tab-panel"><ul><li><reddit-pdp-right-rail-post><div>'
+    f'<a href="https://www.reddit.com{ELSEWHERE}">when reddit says theres more '
+    "comments than there is on a post</a></div><div><div><div><div>"
+    f'<a href="{ELSEWHERE}">when reddit says theres more comments than there is '
+    "on a post</a></div></div></div></div></reddit-pdp-right-rail-post></li></ul></div>"
+)
+
+
+def with_extra(pages, extra):
+    """`pages` with `extra` markup at the end of every page's body."""
+    return {path: html.replace("</body>", extra + "</body>") for path, html in pages.items()}
+
+
+def test_a_link_is_never_clicked_however_its_words_read():
+    pages = with_extra(site(), RAIL)
+    pages[ELSEWHERE] = page(comment("stranger", "t3_p1", 0, replies_link=None), count=1)
+    md, log, requested = scrape(pages)
+    # Only the thread's own pages were loaded: nothing took the browser elsewhere.
+    assert requested == [f"{BASE}/title/", f"{BASE}/comment/c/", f"{BASE}/comment/c2/"]
+    assert f"<https://www.reddit.com{BASE}/title/>" in md
+    assert md.count("- **u/") == 11 and "body of stranger" not in md
+    assert "all expansion controls exhausted" in md
+    # And it does not count as something clicked: no third pass on those pages.
+    assert passes_per_page(log)[1:] == [2, 2]
+
+
+def test_the_header_gives_the_address_the_thread_loaded_at():
+    # Reddit moves between its pages without loading a new one. If the address
+    # changes while the thread is being read, here on the first click of a
+    # loader, the thread is still the one that was opened.
+    moved = ('<script>document.addEventListener("click", () => history.pushState('
+             '{}, "", "/r/elsewhere/comments/zzz/another_thread/"), {once: true});</script>')
+    pages = site()
+    pages[f"{BASE}/title/"] = pages[f"{BASE}/title/"].replace("</body>", moved + "</body>")
+    md, log, requested = scrape(pages)
+    assert f"<https://www.reddit.com{BASE}/title/>" in md
+    assert "/r/elsewhere/" not in md
+    assert md.count("- **u/") == 11
+
+
+def test_a_button_is_still_clicked_wherever_it_sits():
+    # Not one of Reddit's inline loaders, and not a link: a plain control.
+    plain = (
+        '<button id="plain">load more comments</button><script>'
+        'document.getElementById("plain").addEventListener("click", () => {'
+        'const c = document.createElement("shreddit-comment");'
+        'c.setAttribute("thingid", "t1_late"); c.setAttribute("parentid", "t3_p1");'
+        'c.setAttribute("depth", "0"); c.setAttribute("author", "late"); c.setAttribute("score", "1");'
+        "c.innerHTML = '<div slot=\"comment\"><div class=\"md\"><p>came with the button</p></div></div>';"
+        "document.body.appendChild(c); });</script>"
+    )
+    pages = site()
+    pages[f"{BASE}/title/"] = pages[f"{BASE}/title/"].replace("</body>", plain + "</body>")
+    md, log, requested = scrape(pages)
+    assert "came with the button" in md and md.count("- **u/") == 12
+
+
+def test_a_link_that_goes_nowhere_is_a_control_too():
+    nowhere = (
+        '<a href="#" id="hash">view more comments</a><script>'
+        'document.getElementById("hash").addEventListener("click", (ev) => {'
+        "ev.preventDefault(); document.body.dataset.hashClicked = '1';"
+        'const c = document.createElement("shreddit-comment");'
+        'c.setAttribute("thingid", "t1_hash"); c.setAttribute("parentid", "t3_p1");'
+        'c.setAttribute("depth", "0"); c.setAttribute("author", "late"); c.setAttribute("score", "1");'
+        "c.innerHTML = '<div slot=\"comment\"><div class=\"md\"><p>came with the link</p></div></div>';"
+        "document.body.appendChild(c); });</script>"
+    )
+    pages = site()
+    pages[f"{BASE}/title/"] = pages[f"{BASE}/title/"].replace("</body>", nowhere + "</body>")
+    md, log, requested = scrape(pages)
+    assert "came with the link" in md
+    assert requested == [f"{BASE}/title/", f"{BASE}/comment/c/", f"{BASE}/comment/c2/"]
+
+
 def test_an_inline_loader_that_does_not_load_falls_back_to_the_comments_page():
     md, log, requested = scrape(site(dead_loader=True))
     # The loader stayed put, so the page of the comment it hangs under is loaded.

@@ -507,6 +507,17 @@ _EXPAND_JS = r"""
       clicked += 1;
       return;
     }
+    // From here on only controls are clicked: buttons, and links that go
+    // nowhere. A link that leads somewhere is not a control, whatever it says.
+    // Reddit puts a rail of related posts on every thread page, and one of
+    // them was titled "when reddit says theres more comments than there is on
+    // a post": the words looked for above. Clicking it changed the page's
+    // address in the middle of a scrape, and on every continuation page too
+    // (2026-12-08).
+    const link = el.closest("a[href]");
+    if (link && !/^(#|javascript:)/i.test((link.getAttribute("href") || "").trim())) {
+      return;
+    }
     // Anything else that is collapsed/hidden is left alone.
     const rect = el.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return;
@@ -1339,8 +1350,10 @@ class PlaywrightFetcher:
 
         # A share link (/r/<sub>/s/<code>) redirects to the canonical thread;
         # use the RESOLVED url for tree-building and deep-link dedup. This also
-        # keeps the permalink/subreddit accurate for any redirected URL.
-        resolved_url = page.url or url
+        # keeps the permalink/subreddit accurate for any redirected URL. It is
+        # the address the page had when it had loaded, noted before anything on
+        # it was clicked: what the address is by now is not to be relied on.
+        resolved_url = state.get("landed_on") or page.url or url
         if "/comments/" not in urlparse(resolved_url).path:
             raise Reddit2MdError(
                 f"URL did not resolve to a thread (landed on {resolved_url})"
@@ -1423,6 +1436,12 @@ class PlaywrightFetcher:
         except PWTimeout:
             # A thread legitimately can have zero comments; proceed empty.
             notes.append("no comments rendered (thread may have none)")
+
+        # Where the page landed, before anything on it is touched. Reddit moves
+        # between its pages without loading a new one, so a click on the wrong
+        # thing can change the address while the thread stays on screen.
+        if not light:
+            state["landed_on"] = page.url
 
         # --- Load + expand the comment tree (req. §1, §2) -------------------
         # Always run: scrolling is what pulls Reddit's lazy-loaded comment feed
