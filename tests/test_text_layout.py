@@ -122,11 +122,11 @@ def test_line_breaks_inside_a_paragraph_are_kept(read):
     assert read["breaks"] == "One line\nthe next line\nand the last"
 
 
-def test_table_cells_come_out_flush_left_one_to_a_paragraph(read):
-    # A table is not drawn as a table; that is as it was. Its cells used to sit
-    # under fourteen to sixteen spaces each.
+def test_a_table_starts_at_the_margin_too(read):
+    # Its cells used to sit under fourteen to sixteen spaces each. (How a table
+    # is drawn is test_lists_and_tables.py's subject.)
     assert read["table"] == (
-        "Parts:\n\nType\n\nPrice\n\n**CPU**\n\n$583.54\n\nTotal above.")
+        "Parts:\n\n| Type | Price |\n| --- | --- |\n| **CPU** | $583.54 |\n\nTotal above.")
 
 
 def test_the_post_body_is_treated_the_same(read):

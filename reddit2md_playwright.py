@@ -198,6 +198,10 @@ _EXTRACT_JS = r"""
           return;
         }
       }
+      if (tag === "table") {
+        out += "\n\n" + table(child, textOnly) + "\n\n";
+        return;
+      }
       const inner = serialize(child, textOnly);
       switch (tag) {
         case "a": {
@@ -267,6 +271,40 @@ _EXTRACT_JS = r"""
       .replace(/[ \t]+\n/g, "\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
+  }
+
+  // A table as a Markdown table: a row to a line, cells between bars, and the
+  // rule under the first row that makes it a table to a Markdown reader. The
+  // rule carries each column's alignment where Reddit sets one (a class on the
+  // cell). Left to the general rules a table came out one cell to a paragraph,
+  // with nothing to say which cells made a row.
+  function table(el, textOnly) {
+    const rows = [...el.querySelectorAll("tr")]
+      .filter((tr) => tr.closest("table") === el)  // not the rows of a table inside
+      .map((tr) => [...tr.children].filter((c) => /^t[dh]$/i.test(c.tagName)))
+      .filter((cells) => cells.length);  // Reddit leaves an empty row in the head
+    if (!rows.length) return "";
+    const width = Math.max(...rows.map((cells) => cells.length));
+    const words = (cell) => !cell ? "" :
+      clean(serialize(cell, textOnly)).replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
+    const rule = (cell) => {
+      const how = !cell ? "" :
+        (cell.getAttribute("class") || "") + " align-" + (cell.getAttribute("align") || "");
+      if (/\balign-center\b/.test(how)) return ":-:";
+      return /\balign-right\b/.test(how) ? "--:" : "---";
+    };
+    const across = (make, cells) =>
+      "| " + Array.from({ length: width }, (_, i) => make(cells[i])).join(" | ") + " |";
+    // Markdown wants a heading row. A table without one gets an empty one,
+    // so that no row of its contents is passed off as a heading.
+    const headed = rows[0].some((c) => c.tagName.toLowerCase() === "th");
+    const head = headed ? rows[0] : [];
+    const rest = headed ? rows.slice(1) : rows;
+    return [
+      across(words, head),
+      across(rule, rows[0]),
+      ...rest.map((cells) => across(words, cells)),
+    ].join("\n");
   }
 
   // One comment's or post's body as Markdown, with a count of what was marked
@@ -648,6 +686,18 @@ def _post_body(post):
     return "\n\n".join(parts) if parts else NO_POST_TEXT_LABEL
 
 
+# to_md() writes a comment as "- **u/name** (score): " and carries on with its
+# body on the same line. A body that opens with a table has to open on a line
+# of its own instead. Sharing the author's line, its heading row is plain text
+# to a Markdown reader, and what follows is then no table either.
+_OPENS_WITH_TABLE = re.compile(r"\| ")
+
+
+def _set_off(body):
+    """`body`, moved below the author's line if it opens with a table."""
+    return "\n\n" + body if _OPENS_WITH_TABLE.match(body) else body
+
+
 # --------------------------------------------------------------------------- #
 # Tree assembly: flat depth-tagged list -> Reddit "listing" data structure
 # --------------------------------------------------------------------------- #
@@ -708,7 +758,7 @@ def _build_listing(post, comments, url):
                 "name": c.get("name", ""),
                 "author": c.get("author", "[unknown]"),
                 "score": c.get("score", 0),
-                "body": c.get("body", ""),
+                "body": _set_off(c.get("body", "")),
                 "created": c.get("created", ""),
                 "replies": "",
             },
