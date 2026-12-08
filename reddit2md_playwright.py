@@ -161,7 +161,13 @@ _EXTRACT_JS = r"""
     let out = "";
     node.childNodes.forEach((child) => {
       if (child.nodeType === Node.TEXT_NODE) {
-        out += child.textContent;
+        // Reddit's page source breaks its markup over lines and indents it:
+        // "<p>\n      words\n    </p>". That layout is nobody's writing, and
+        // copied as it stood it left every paragraph after the first indented
+        // by six spaces, which a Markdown reader takes for a code block. The
+        // line breaks are kept; the spaces and tabs around them are dropped.
+        // Code is not touched: a <pre> is copied whole in its own case below.
+        out += child.textContent.replace(/[ \t]*\n[ \t]*/g, "\n");
         return;
       }
       if (child.nodeType !== Node.ELEMENT_NODE) return;

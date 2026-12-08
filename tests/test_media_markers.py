@@ -223,8 +223,10 @@ def extract(pages):
 
 COMMENTS = {
     "only": comment("only", body(image("one"))),
-    "after": comment("after", body("<p> Here's my 18 year old Dali. </p> " + image("two"))),
-    "before": comment("before", body(image("three") + " <p> Jasper would be honored! </p>")),
+    "after": comment("after", body(
+        "\n      <p>\n      Here's my 18 year old Dali.\n    </p>\n      " + image("two"))),
+    "before": comment("before", body(
+        image("three") + "\n      <p>\n      Jasper would be honored!\n    </p>\n    ")),
     "two": comment("two", body(image("four") + image("five"))),
     "gif": comment("gif", body(gif("phw_SJDR") + "<br>Made me think of this. <p></p>")),
     "clip": comment("clip", body(video("abc123"))),
@@ -271,11 +273,7 @@ def test_an_image_only_comment_becomes_a_marker_with_the_full_size_link(read):
 def test_an_image_keeps_its_place_beside_the_text(read):
     after, before = read["comments"]["after"], read["comments"]["before"]
     assert after["body"] == f"Here's my 18 year old Dali.\n\n[image]({image_url('two')})"
-    # Compared paragraph by paragraph: the spaces Reddit's markup puts inside a
-    # <p> are not this test's subject.
-    assert [part.strip() for part in before["body"].split("\n\n")] == [
-        f"[image]({image_url('three')})", "Jasper would be honored!"]
-    assert before["body"].startswith("[image](")
+    assert before["body"] == f"[image]({image_url('three')})\n\nJasper would be honored!"
 
 
 def test_every_image_in_a_comment_is_marked_and_counted(read):
