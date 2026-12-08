@@ -1,0 +1,174 @@
+"""Numbered lists keep their numbers.
+
+Every list used to come out as bullets, so "see point 3" pointed at nothing.
+A numbered list is now numbered as it is on the page: it starts where the page
+says it starts and counts up. Whatever else an item holds (a second paragraph,
+a code block, a list of its own) is set in under the item, which is what keeps
+an inner list's numbers from being read as the outer list's.
+
+The flat list below keeps the line breaks and spaces of live markup
+(2026-12-08): each item wrapped in a <p>. Lists inside lists and lists that
+start past 1 were not met on the live pages; those fakes are the same markup
+arranged the way HTML arranges such things.
+
+Run in headless Chromium like test_media_markers.py; skipped without it.
+"""
+
+import pytest
+
+import reddit2md
+import reddit2md_playwright as backend
+from test_media_markers import TITLE_ONLY_POST, body, comment, extract, page
+
+THREAD = "https://www.reddit.com/r/test/comments/p1/title/"
+
+
+def p(words):
+    """A paragraph, laid out the way Reddit's source lays one out."""
+    return f"<p>\n      {words}\n    </p>"
+
+
+def li(*inside):
+    return "<li>\n      " + "".join(inside) + "\n    </li>"
+
+
+def ol(*items, attrs=""):
+    return f"<ol{attrs}>\n        " + "".join(items) + "\n      </ol>"
+
+
+def ul(*items):
+    return "<ul>\n        " + "".join(items) + "\n      </ul>"
+
+
+def wrap(inside):
+    return body("\n      " + inside + "\n    ")
+
+
+CODE = "for x in xs:\n    print(x)"
+
+COMMENTS = {
+    "numbered": wrap(ol(li(p("PEP8")), li(p("Validate your <code>inputs</code>. Always.")),
+                        li(p("Name things for what they do.")))),
+    "bullets": wrap(ul(li(p("one")), li(p("two")))),
+    "from3": wrap(ol(li(p("third point")), li(p("fourth point")), attrs=' start="3"')),
+    "resumed": wrap(ol(li(p("first")), li(p("second"))) + p("An aside between the two.")
+                    + ol(li(p("third")), attrs=' start="3"')),
+    "long": wrap(ol(*[li(p(f"item {n}")) for n in range(1, 10)],
+                    li(p("the tenth"), p("with a second paragraph")), li(p("item 11")))),
+    "paragraphs": wrap(ol(li(p("First point."), p("More about the first point.")),
+                          li(p("Second point.")))),
+    "code": wrap(ol(li(p("Loop like this:"), f"<pre>{CODE}</pre>"), li(p("Then stop.")))),
+    "inner": wrap(ol(li(p("Outer one"), ol(li(p("Inner one")), li(p("Inner two")))),
+                     li(p("Outer two"), ul(li(p("a bullet")))),
+                     li(p("Outer three")))),
+    "inbullets": wrap(ul(li(p("A bullet"), ol(li(p("numbered under it")),
+                                              li(p("and again")))), li(p("Another bullet")))),
+    "between": wrap(p("Before the list.") + ol(li(p("only item"))) + p("After the list.")),
+    "stray": wrap("<li>\n      " + p("an item with no list around it") + "\n    </li>"),
+}
+
+
+@pytest.fixture(scope="module")
+def scraped():
+    comments = [comment(cid, inside) for cid, inside in COMMENTS.items()]
+    return extract({"/shapes/": page(TITLE_ONLY_POST, *comments)})["/shapes/"]
+
+
+@pytest.fixture(scope="module")
+def read(scraped):
+    return {c["name"][3:]: c["body"] for c in scraped["comments"]}
+
+
+@pytest.fixture(scope="module")
+def markdown(scraped):
+    data = backend._build_listing(scraped["post"], scraped["comments"], THREAD)
+    return reddit2md.to_md(data)[1].split("## Comments")[1]
+
+
+def test_a_numbered_list_keeps_its_numbers(read):
+    assert read["numbered"] == (
+        "1. PEP8\n2. Validate your `inputs`. Always.\n3. Name things for what they do.")
+
+
+def test_a_bullet_list_is_still_bullets(read):
+    assert read["bullets"] == "- one\n- two"
+
+
+def test_a_list_starts_where_the_page_says_it_starts(read):
+    assert read["from3"] == "3. third point\n4. fourth point"
+
+
+def test_a_list_picked_up_again_after_a_paragraph_carries_on_counting(read):
+    assert read["resumed"] == (
+        "1. first\n2. second\n\nAn aside between the two.\n\n3. third")
+
+
+def test_a_second_paragraph_stays_under_its_item(read):
+    assert read["paragraphs"] == (
+        "1. First point.\n\n   More about the first point.\n2. Second point.")
+
+
+def test_the_indent_under_an_item_is_as_wide_as_its_number(read):
+    lines = read["long"].split("\n")
+    assert lines[0] == "1. item 1" and lines[8] == "9. item 9"
+    assert lines[9:] == ["10. the tenth", "", "    with a second paragraph", "11. item 11"]
+
+
+def test_a_code_block_in_an_item_moves_in_with_it_and_keeps_its_own_indentation(read):
+    assert read["code"] == (
+        "1. Loop like this:\n\n   ```\n   for x in xs:\n       print(x)\n   ```\n2. Then stop.")
+
+
+def test_a_list_inside_a_list_sits_under_its_item_with_its_own_numbers(read):
+    assert read["inner"] == (
+        "1. Outer one\n\n   1. Inner one\n   2. Inner two\n"
+        "2. Outer two\n\n   - a bullet\n"
+        "3. Outer three")
+
+
+def test_a_numbered_list_inside_bullets(read):
+    assert read["inbullets"] == (
+        "- A bullet\n\n  1. numbered under it\n  2. and again\n- Another bullet")
+
+
+def test_a_list_is_set_apart_from_the_paragraphs_around_it(read):
+    assert read["between"] == "Before the list.\n\n1. only item\n\nAfter the list."
+
+
+def test_an_item_with_no_list_around_it_is_a_bullet(read):
+    assert read["stray"] == "- an item with no list around it"
+
+
+# --- in the finished Markdown ------------------------------------------------ #
+
+def test_a_comment_that_opens_with_a_list_starts_it_on_a_line_of_its_own(markdown):
+    # On the author's line the first item would be plain text, and with it gone
+    # the rest would not be read as a list either.
+    assert ("- **u/user_numbered** (3): \n"
+            "\n"
+            "  1. PEP8\n"
+            "  2. Validate your `inputs`. Always.\n"
+            "  3. Name things for what they do.\n") in markdown
+    assert "- **u/user_bullets** (3): \n\n  - one\n  - two\n" in markdown
+
+
+def test_a_comment_that_opens_with_words_stays_on_the_authors_line(markdown):
+    assert "- **u/user_between** (3): Before the list.\n\n  1. only item\n\n  After the list.\n" in markdown
+
+
+def test_nested_lists_keep_their_shape_inside_a_comment(markdown):
+    assert ("  1. Outer one\n\n     1. Inner one\n     2. Inner two\n"
+            "  2. Outer two\n\n     - a bullet\n  3. Outer three\n") in markdown
+
+
+@pytest.mark.parametrize("text", ["- one\n- two", "1. first\n2. second", "12. twelfth"])
+def test_a_body_that_opens_with_a_list_is_set_off(text):
+    assert backend._set_off(text) == "\n\n" + text
+
+
+@pytest.mark.parametrize("text", [
+    "Plain words.", "Words first.\n\n1. then a list", "-not a list", "1.5 is a number",
+    "2026 was the year", "",
+])
+def test_other_bodies_are_left_on_the_authors_line(text):
+    assert backend._set_off(text) == text

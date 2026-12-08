@@ -198,6 +198,10 @@ _EXTRACT_JS = r"""
           return;
         }
       }
+      if (tag === "ul" || tag === "ol") {
+        out += "\n\n" + list(child, textOnly) + "\n\n";
+        return;
+      }
       if (tag === "table") {
         out += "\n\n" + table(child, textOnly) + "\n\n";
         return;
@@ -230,11 +234,8 @@ _EXTRACT_JS = r"""
           out += "\n\n> " + inner.trim().replace(/\n/g, "\n> ") + "\n\n";
           break;
         case "li":
+          // An item with no list around it; those in a list are read by list().
           out += "\n- " + inner.trim();
-          break;
-        case "ul":
-        case "ol":
-          out += "\n" + inner + "\n";
           break;
         case "br":
           out += "\n";
@@ -271,6 +272,27 @@ _EXTRACT_JS = r"""
       .replace(/[ \t]+\n/g, "\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
+  }
+
+  // A list, one item to a line. A numbered list is numbered as it is on the
+  // page: it starts where the page says it starts (<ol start>, 1 otherwise)
+  // and counts up, so a list that begins at 3, or picks up again after a
+  // paragraph, keeps its numbers. Every further line of an item (a second
+  // paragraph, a code block, a list inside the list) is set in under the
+  // item's first word. That is what keeps those lines part of the item, and
+  // what keeps the numbers of an inner list from being read as the outer one's.
+  function list(el, textOnly) {
+    const numbered = el.tagName.toLowerCase() === "ol";
+    let number = numbered ? el.start : 0;
+    const lines = [];
+    for (const item of el.children) {
+      if (item.tagName.toLowerCase() !== "li") continue;
+      const marker = numbered ? `${number++}. ` : "- ";
+      const under = "\n" + " ".repeat(marker.length);
+      const text = clean(serialize(item, textOnly));
+      lines.push(marker + text.replace(/\n(?!\n)/g, under));
+    }
+    return lines.join("\n");
   }
 
   // A table as a Markdown table: a row to a line, cells between bars, and the
@@ -687,15 +709,16 @@ def _post_body(post):
 
 
 # to_md() writes a comment as "- **u/name** (score): " and carries on with its
-# body on the same line. A body that opens with a table has to open on a line
-# of its own instead. Sharing the author's line, its heading row is plain text
-# to a Markdown reader, and what follows is then no table either.
-_OPENS_WITH_TABLE = re.compile(r"\| ")
+# body on the same line. A body that opens with a list or a table has to open
+# on a line of its own instead. Sharing the author's line, its first item or
+# its heading row is plain text to a Markdown reader, and what follows is then
+# no list or table either.
+_OPENS_WITH_LIST_OR_TABLE = re.compile(r"(?:- |\d+\. |\| )")
 
 
 def _set_off(body):
-    """`body`, moved below the author's line if it opens with a table."""
-    return "\n\n" + body if _OPENS_WITH_TABLE.match(body) else body
+    """`body`, moved below the author's line if it opens with a list or table."""
+    return "\n\n" + body if _OPENS_WITH_LIST_OR_TABLE.match(body) else body
 
 
 # --------------------------------------------------------------------------- #

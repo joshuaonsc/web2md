@@ -115,7 +115,7 @@ def test_a_quote_inside_a_quote_keeps_its_marks_and_loses_the_indentation(read):
 
 def test_list_items_and_the_paragraph_after_them(read):
     assert read["list"] == (
-        "- PEP8\n- Validate your `inputs`. Always.\n\nAfter the list.")
+        "1. PEP8\n2. Validate your `inputs`. Always.\n\nAfter the list.")
 
 
 def test_line_breaks_inside_a_paragraph_are_kept(read):
