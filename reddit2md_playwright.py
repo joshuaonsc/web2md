@@ -1533,7 +1533,9 @@ class PlaywrightFetcher:
         stubs, (3) wait for renders (a best-effort network-idle wait plus a
         settle pause), (4) count the comments now in the DOM. The loop stops
         once two consecutive cycles add no new comments (the tree has settled),
-        the safety cap is hit, or the soft time budget is exhausted.
+        the safety cap is hit, or the soft time budget is exhausted. The
+        network-idle wait is given up for the rest of a page the first time it
+        times out there (see `wait_for_quiet` below).
 
         `light=True` is for focused "continue this thread" permalink pages: they
         are small and load fast, so it uses a short network-idle timeout and a
@@ -1566,6 +1568,15 @@ class PlaywrightFetcher:
         # the lighter figure and goes back to the full one for good the moment
         # a control is clicked or a count is missed.
         quiet_needed = LIGHT_QUIET_CYCLES_TO_STOP if light else QUIET_CYCLES_TO_STOP
+        # Whether to wait for the page's network to go quiet. That is signalled
+        # once per page load, so normally the first cycle waits a moment and
+        # every later wait returns at once. If some request never finishes it
+        # is never signalled, and each cycle would sit out the whole timeout
+        # for nothing: on 2026-12-08 that made an 18-second thread page take
+        # 58. So the first time-out is the last: the wait is dropped for the
+        # rest of the page, which leaves the settle pause, the same as any
+        # later cycle of an ordinary run.
+        wait_for_quiet = True
         for cycle in range(MAX_EXPANSION_CYCLES):
             if deadline and time.monotonic() > deadline:
                 _add_reason(state, _budget_reason(state))
@@ -1588,12 +1599,18 @@ class PlaywrightFetcher:
                 if clicked:
                     quiet_needed = QUIET_CYCLES_TO_STOP
 
-            # Let newly-requested comments arrive; busy threads may never fully
-            # idle, so the timeout is expected and harmless.
-            try:
-                await page.wait_for_load_state("networkidle", timeout=idle_timeout)
-            except PWTimeout:
-                pass
+            # Let newly-requested comments arrive.
+            if wait_for_quiet:
+                try:
+                    await page.wait_for_load_state(
+                        "networkidle", timeout=idle_timeout
+                    )
+                except PWTimeout:
+                    wait_for_quiet = False
+                    _log(
+                        f"[load] network still busy after {idle_timeout / 1000:g}s; "
+                        "not waiting on it again for this page"
+                    )
             if wait_ms:
                 await page.wait_for_timeout(wait_ms)
 

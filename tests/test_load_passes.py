@@ -4,11 +4,17 @@ settled (no browser: the page is faked).
 The main page stops after two passes in a row that add no comments. A
 "continue this thread" page stops after one, unless something on it needed a
 second look: a control was clicked, or a count could not be read.
+
+And how long a pass may wait for the page's network to go quiet: once that wait
+has timed out on a page it is not made again there.
 """
 
 import asyncio
+import contextlib
+import io
 
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 import reddit2md_playwright as backend
 from reddit2md_playwright import PlaywrightFetcher
@@ -24,10 +30,12 @@ class ScriptedPage:
     Scripts are longer than the loop should need, so `passes` says where it
     stopped."""
 
-    def __init__(self, counts, clicks=()):
+    def __init__(self, counts, clicks=(), never_quiet=False):
         self._counts = list(counts)
         self._clicks = list(clicks)
+        self._never_quiet = never_quiet
         self.passes = 0
+        self.quiet_waits = []  # the timeout each wait for a quiet network was given
 
     async def evaluate(self, script, *args):
         if script == backend._EXPAND_JS:
@@ -40,8 +48,11 @@ class ScriptedPage:
             return count
         return None
 
-    async def wait_for_load_state(self, *args, **kwargs):
-        return None
+    async def wait_for_load_state(self, state, timeout=None):
+        assert state == "networkidle"
+        self.quiet_waits.append(timeout)
+        if self._never_quiet:
+            raise PlaywrightTimeout(f"Timeout {timeout}ms exceeded.")
 
     async def wait_for_timeout(self, ms):
         return None
@@ -116,3 +127,59 @@ def test_a_count_that_cannot_be_read_is_not_taken_for_a_quiet_pass():
 
 def test_the_lighter_figure_is_below_the_full_one():
     assert 1 <= backend.LIGHT_QUIET_CYCLES_TO_STOP < backend.QUIET_CYCLES_TO_STOP
+
+
+# --- waiting for the page's network to go quiet ------------------------------ #
+
+BUSY = "network still busy after"
+
+
+def load_logged(page, light):
+    """Run the loop over `page`; returns what it wrote to the log."""
+    log = io.StringIO()
+    with contextlib.redirect_stderr(log):
+        load(page, light)
+    return log.getvalue()
+
+
+def test_a_page_whose_network_goes_quiet_is_waited_on_every_pass():
+    # Playwright answers at once after the first time, so this costs nothing.
+    page = ScriptedPage([5, 9, 9, 9, 9])
+    log = load_logged(page, light=False)
+    assert page.passes == 4
+    assert page.quiet_waits == [backend.EXPANSION_CLICK_TIMEOUT_MS] * 4
+    assert BUSY not in log
+
+
+def test_a_page_that_never_goes_quiet_is_waited_on_once():
+    # Ten passes of ten seconds each was a hundred seconds of nothing.
+    page = ScriptedPage([5, 9, 12, 14, 15, 16, 17, 18, 18, 18, 18], never_quiet=True)
+    log = load_logged(page, light=False)
+    assert page.passes == 10
+    assert page.quiet_waits == [backend.EXPANSION_CLICK_TIMEOUT_MS]
+    assert log.count(BUSY) == 1
+    assert "[load] network still busy after 10s; not waiting on it again for this page" in log
+
+
+def test_the_same_holds_on_a_continuation_page_with_its_shorter_wait():
+    page = ScriptedPage([3, 3, 3, 3], clicks=[1], never_quiet=True)
+    log = load_logged(page, light=True)
+    assert page.passes == 3
+    assert page.quiet_waits == [backend.LIGHT_IDLE_TIMEOUT_MS]
+    assert "[load] network still busy after 2.5s; not waiting on it again for this page" in log
+
+
+def test_giving_up_the_wait_changes_nothing_about_when_the_page_is_settled():
+    quiet = ScriptedPage([5, 9, 9, 9, 9])
+    busy = ScriptedPage([5, 9, 9, 9, 9], never_quiet=True)
+    assert load(quiet, light=False) == load(busy, light=False) == []
+    assert quiet.passes == busy.passes == 4
+
+
+def test_each_page_gets_its_own_first_wait():
+    # The decision belongs to one page load: the next page starts afresh.
+    first = ScriptedPage([2, 2, 2], never_quiet=True)
+    second = ScriptedPage([2, 2, 2], never_quiet=True)
+    load(first, light=True)
+    load(second, light=True)
+    assert first.quiet_waits == second.quiet_waits == [backend.LIGHT_IDLE_TIMEOUT_MS]

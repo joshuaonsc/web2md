@@ -127,8 +127,11 @@ def site(dead_loader=False):
     }
 
 
-def scrape(pages, status=None):
-    """Run the real fetch against `pages`; returns (markdown, log, requested paths)."""
+def scrape(pages, status=None, never_answered=()):
+    """Run the real fetch against `pages`; returns (markdown, log, requested paths).
+
+    A request for a path in `never_answered` is left hanging, the way a stalled
+    connection leaves one."""
     status = status or {}
     requested = []
 
@@ -136,6 +139,8 @@ def scrape(pages, status=None):
         path = urlparse(route.request.url).path
         if route.request.resource_type == "document":
             requested.append(path)
+        if path in never_answered:
+            return
         if path in status:
             await route.fulfill(status=status[path], content_type="text/html",
                                 body="<html><body>no</body></html>")
@@ -385,6 +390,22 @@ def test_a_continuation_page_that_clicked_a_loader_keeps_its_third_pass():
     assert requested == [f"{BASE}/title/", f"{BASE}/comment/g/"]  # loaded in place
     assert "loaded g2" in md and "loaded g3" in md
     assert md.count("- **u/") == 4
+    assert "all expansion controls exhausted" in md
+
+
+def test_a_request_that_never_finishes_costs_one_wait_not_one_per_pass(monkeypatch):
+    # The thread page asks for a picture that is never answered, so its network
+    # never goes quiet. Each pass used to wait the whole timeout for that; three
+    # passes here. The wait is shortened so the test does not take ten seconds.
+    monkeypatch.setattr(backend, "EXPANSION_CLICK_TIMEOUT_MS", 1500)
+    pages = site()
+    pages[f"{BASE}/title/"] = pages[f"{BASE}/title/"].replace(
+        "</body>", '<img src="/stalled.png" width="1" height="1"></body>')
+    md, log, requested = scrape(pages, never_answered={"/stalled.png"})
+    assert log.count("network still busy after 1.5s; not waiting on it again for this page") == 1
+    assert passes_per_page(log)[0] == 3
+    # Nothing else about the scrape changes.
+    assert md.count("- **u/") == 11
     assert "all expansion controls exhausted" in md
 
 
