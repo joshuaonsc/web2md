@@ -236,3 +236,51 @@ def test_extra_lines_never_replace_the_one_marker():
                   post={"post_type": "link", "content_href": "https://x.test/a"})
     assert len([n for n in notes if any(m in n for m in MARKERS)]) == 1
     assert notes[-1] == _marker(notes)  # the marker closes the notes
+
+
+# --- one comment's own page: a branch, not a thread --------------------------- #
+
+BRANCH = _state(branch="d51oh8f", deeplinks_followed=1)
+
+
+def test_a_branch_is_reported_as_a_branch_and_not_set_against_the_thread():
+    marker = _marker(_note(994, _comments(7), dict(BRANCH)))
+    assert marker == (
+        "7 comments captured from one branch of the thread (the comment at this "
+        "address and the replies under it; the whole thread reports 994); all "
+        "expansion controls exhausted (no 'more replies', 'load more', or "
+        "'continue this thread' deep-links remaining). Capture complete (this "
+        "branch only).")
+
+
+def test_a_branch_far_smaller_than_its_thread_is_not_called_a_gap():
+    # 7 of 994 would be a "notable gap" for a thread. For a branch it is the point.
+    marker = _marker(_note(994, _comments(7, deleted=2), dict(BRANCH)))
+    assert "gap" not in marker and "placeholder" not in marker
+
+
+def test_an_incomplete_branch_says_so_in_the_usual_words():
+    state = dict(BRANCH, reasons=["hit the 210s time budget"], deeplink_unvisited=3)
+    marker = _marker(_note(994, _comments(40), state))
+    assert marker.startswith("40 comments captured from one branch of the thread (")
+    assert ("; expansion incomplete (hit the 210s time budget; 3 'continue this "
+            "thread' page(s) left unvisited). Renderable comments may be missing.") in marker
+
+
+def test_a_branch_scraped_without_depth_says_depth_was_not_requested():
+    marker = _marker(_note(994, _comments(5), dict(BRANCH), deep=False))
+    assert marker.startswith("5 comments captured from one branch of the thread (")
+    assert "depth expansion not requested" in marker and "gap" not in marker
+
+
+def test_a_branch_whose_thread_count_is_unknown_leaves_it_out():
+    marker = _marker(_note(0, _comments(3), dict(BRANCH)))
+    assert marker.startswith(
+        "3 comments captured from one branch of the thread (the comment at this "
+        "address and the replies under it); all expansion controls exhausted")
+
+
+@pytest.mark.parametrize("deep", [True, False])
+def test_a_branch_still_has_exactly_one_marker(deep):
+    notes = _note(994, _comments(7), dict(BRANCH), deep=deep)
+    assert len([n for n in notes if any(m in n for m in MARKERS)]) == 1

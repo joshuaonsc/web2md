@@ -127,11 +127,11 @@ def site(dead_loader=False):
     }
 
 
-def scrape(pages, status=None, never_answered=()):
+def scrape(pages, status=None, never_answered=(), start=MAIN):
     """Run the real fetch against `pages`; returns (markdown, log, requested paths).
 
     A request for a path in `never_answered` is left hanging, the way a stalled
-    connection leaves one."""
+    connection leaves one. `start` is the address handed to the scraper."""
     status = status or {}
     requested = []
 
@@ -159,7 +159,7 @@ def scrape(pages, status=None, never_answered=()):
                     pytest.skip("Playwright's Chromium is not installed")
                 raise
             await fetcher._context.route("**/*", answer)
-            return await fetcher.fetch(MAIN, True, True, 0, 0, nav_delay=0)
+            return await fetcher.fetch(start, True, True, 0, 0, nav_delay=0)
         finally:
             await fetcher.close()
 
@@ -490,6 +490,67 @@ def test_a_link_that_goes_nowhere_is_a_control_too():
     md, log, requested = scrape(pages)
     assert "came with the link" in md
     assert requested == [f"{BASE}/title/", f"{BASE}/comment/c/", f"{BASE}/comment/c2/"]
+
+
+# --- one comment's own page: a branch, not a thread --------------------------- #
+
+@pytest.mark.parametrize("url, comment_id", [
+    ("https://www.reddit.com/r/AskReddit/comments/4rizo0/comment/d51oh8f/", "d51oh8f"),
+    ("https://www.reddit.com/r/AskReddit/comments/4rizo0/comment/d51oh8f", "d51oh8f"),
+    ("https://www.reddit.com/r/AskReddit/comments/4rizo0/when_a_post/d51oh8f/?context=3", "d51oh8f"),
+    ("https://www.reddit.com/r/AskReddit/comments/4rizo0/when_a_post/", ""),
+    ("https://www.reddit.com/r/AskReddit/comments/4rizo0/", ""),
+    ("https://www.reddit.com/r/AskReddit/comments/4rizo0", ""),
+])
+def test_which_addresses_are_a_comments_own_page(url, comment_id):
+    assert backend._comment_in(url) == comment_id
+
+
+@pytest.fixture(scope="module")
+def branch_run():
+    return scrape(site(), start=f"https://www.reddit.com{BASE}/comment/c/")
+
+
+def test_a_comments_address_gives_that_comment_and_what_is_under_it(branch_run):
+    md, log, requested = branch_run
+    assert requested == [f"{BASE}/comment/c/", f"{BASE}/comment/c2/"]
+    assert md.count("- **u/") == 4
+    for body in ("body of c", "body of c1", "body of c2", "body of c3"):
+        assert body in md
+    assert "body of a" not in md
+
+
+def test_a_branch_says_it_is_a_branch_under_the_title(branch_run):
+    md, log, requested = branch_run
+    head = md.split("## Comments")[0]
+    assert f"<https://www.reddit.com{BASE}/comment/c/>" in head
+    assert ("\n[one branch of the thread: the comment at this address and the "
+            "replies under it]\n") in head
+    assert "First paragraph." in head  # the post is still shown above it
+
+
+def test_a_branch_is_not_counted_against_the_whole_thread(branch_run):
+    md, log, requested = branch_run
+    notes = md.split("## Coverage Notes")[1]
+    assert ("4 comments captured from one branch of the thread (the comment at this "
+            "address and the replies under it; the whole thread reports 12); all "
+            "expansion controls exhausted") in notes
+    assert "Capture complete (this branch only)." in notes
+    assert "gap" not in notes and "of 12 reported" not in notes
+
+
+def test_the_pages_a_refusal_left_out_are_listed_with_their_addresses():
+    md, log, requested = scrape(wide_site(), status={f"{BASE}/comment/q/": 429})
+    notes = md.split("## Coverage Notes")[1]
+    assert "- Pages not loaded (2). Each is one comment's own page" in notes
+    assert (f"  - https://www.reddit.com{BASE}/comment/q/ (failed to load: HTTP 429) "
+            '— under u/user_q: "body of q"') in notes
+    assert f'  - https://www.reddit.com{BASE}/comment/r/ — under u/user_r: "body of r"' in notes
+
+
+def test_a_complete_scrape_lists_no_pages(clean_run):
+    md, log, requested = clean_run
+    assert "Pages not loaded" not in md
 
 
 def test_an_inline_loader_that_does_not_load_falls_back_to_the_comments_page():

@@ -647,6 +647,12 @@ NO_TEXT_LABEL = "[no text captured]"
 # Normal for a post that is only a title.
 NO_POST_TEXT_LABEL = "[no post text captured]"
 
+# Written under the title when the address scraped was one comment's own page.
+BRANCH_MARKER = (
+    "[one branch of the thread: the comment at this address and the replies "
+    "under it]"
+)
+
 # Reddit replaces the title of a post that is gone with one of these. They are
 # its own words, so they count as evidence; an empty body alone does not.
 _POST_GONE = (
@@ -679,6 +685,8 @@ def _post_markers(post):
     the whole thread is about; each now leaves a marker with its address.
     """
     lines = []
+    if post.get("branch"):
+        lines.append(BRANCH_MARKER)
     title = (post.get("title") or "").strip()
     for pattern, marker in _POST_GONE:
         if pattern.match(title):
@@ -717,6 +725,19 @@ def _post_body(post):
     if text:
         parts.append(text)
     return "\n\n".join(parts) if parts else NO_POST_TEXT_LABEL
+
+
+def _comment_in(url):
+    """The comment an address is the page of, or "" for a thread's own address.
+
+    A comment's page is /r/<sub>/comments/<thread>/comment/<comment>/ (older
+    links carry the thread's title where "comment" stands). It shows that
+    comment and the replies under it, not the thread.
+    """
+    found = re.search(
+        r"/comments/[^/]+/[^/]+/([a-z0-9]+)/?$", urlparse(url or "").path, re.I
+    )
+    return found.group(1).lower() if found else ""
 
 
 # to_md() writes a comment as "- **u/name** (score): " and carries on with its
@@ -1018,7 +1039,60 @@ def _media_note(post, comments):
     )
 
 
+# How many pages the list of those not loaded names before it says "and N more".
+MAX_LEFT_OUT_LISTED = 50
+
+
+def _excerpt(text, limit=60):
+    """The opening words of a comment, on one line."""
+    line = " ".join((text or "").split())
+    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
+def _left_out_note(comments, state):
+    """The continuation pages that were queued and never read, with addresses.
+
+    A scrape that runs out of time, is refused a page or loses one to an error
+    says how many pages it left. A count is no use to someone who wants what is
+    on them: this lists each page's address and whose comment it hangs under,
+    so it can be opened, or handed back to the tool to scrape as a branch.
+    """
+    failed = list(state.get("deeplink_failed_urls") or [])
+    unvisited = list(state.get("deeplink_unvisited_urls") or [])
+    if not failed and not unvisited:
+        return None
+    by_name = {c.get("name"): c for c in comments if c.get("name")}
+
+    def entry(url, why=""):
+        parent = by_name.get("t1_" + _comment_in(url))
+        under = (
+            f" — under u/{parent.get('author')}: \"{_excerpt(parent.get('body'))}\""
+            if parent else ""
+        )
+        return f"  - {url}{why}{under}"
+
+    entries = [entry(url, f" (failed to load: {kind})") for url, kind in failed]
+    entries += [entry(url) for url in unvisited]
+    listed = entries[:MAX_LEFT_OUT_LISTED]
+    if len(entries) > len(listed):
+        listed.append(f"  - … and {len(entries) - len(listed)} more")
+    return (
+        f"Pages not loaded ({len(entries)}). Each is one comment's own page, "
+        "holding the replies under it that are missing from this capture. Open "
+        "one to read them, or give its address to this tool to scrape that "
+        "branch:\n" + "\n".join(listed)
+    )
+
+
 def _append_coverage_note(notes, post, comments, state, expand_deep):
+    """Report coverage: the completeness marker, then the pages left out."""
+    _append_completeness(notes, post, comments, state, expand_deep)
+    left_out = _left_out_note(comments, state)
+    if left_out:
+        notes.append(left_out)
+
+
+def _append_completeness(notes, post, comments, state, expand_deep):
     """Report coverage in concise, technical terms for an LLM consumer.
 
     Completeness, not raw count, is the signal, because the count Reddit
@@ -1069,6 +1143,18 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
             "or removed comments, which Reddit's count leaves out)"
         )
 
+    # One comment's own page was scraped, not the thread: there is nothing to
+    # set the count against, and the thread's total would only mislead (7
+    # captured "of 994" reads as a thread that came back almost empty).
+    branch = bool(state.get("branch"))
+    counted = f"{scraped_n} comments captured of {reported} reported{surplus}"
+    if branch:
+        counted = (
+            f"{scraped_n} comments captured from one branch of the thread (the "
+            "comment at this address and the replies under it"
+            + (f"; the whole thread reports {reported})" if reported else ")")
+        )
+
     reasons = list(state.get("reasons", []))
     if state.get("deeplink_capped"):
         reasons.append(
@@ -1108,9 +1194,8 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
         else:
             advice = "Re-running may recover them."
         notes.append(
-            f"{scraped_n} comments captured of {reported} reported{surplus}; "
-            f"expansion incomplete ({'; '.join(reasons)}). Renderable comments "
-            f"may be missing. {advice}"
+            f"{counted}; expansion incomplete ({'; '.join(reasons)}). Renderable "
+            f"comments may be missing. {advice}"
         )
         return
 
@@ -1119,13 +1204,9 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
     # validation can read completeness mechanically and never has to infer it
     # from the per-cycle log. Count phrasing adapts to whether Reddit's reported
     # count was available.
-    tally = (
-        f"{scraped_n} comments captured of {reported} reported{surplus}"
-        if reported
-        else f"{scraped_n} comments captured"
-    )
+    tally = counted if branch or reported else f"{scraped_n} comments captured"
     gap = reported - scraped_n
-    notable_gap = reported >= 10 and scraped_n < reported * 0.85
+    notable_gap = not branch and reported >= 10 and scraped_n < reported * 0.85
 
     # Depth not requested: 'continue this thread' deep-links were left unfollowed,
     # so full-depth coverage can't be claimed even if the top-level feed settled.
@@ -1161,6 +1242,8 @@ def _append_coverage_note(notes, post, comments, state, expand_deep):
             f"{head} {gap}-comment gap possibly attributable to deleted/removed/"
             f"ghost comments not rendered by Reddit{extra}."
         )
+    elif branch:
+        notes.append(f"{head} Capture complete (this branch only).")
     else:
         notes.append(f"{head} Capture complete.")
 
@@ -1358,6 +1441,13 @@ class PlaywrightFetcher:
             raise Reddit2MdError(
                 f"URL did not resolve to a thread (landed on {resolved_url})"
             )
+        # An address that is one comment's own page gives that comment and the
+        # replies under it: one branch, to be reported as one, not as a thread
+        # that came back nearly empty.
+        branch = _comment_in(resolved_url)
+        if branch:
+            state["branch"] = branch
+            post["branch"] = branch
 
         # 2. Follow "continue this thread" deep-links (depth expansion). Once a
         # reply chain passes Reddit's depth cutoff, the rest of the subtree lives
@@ -1495,8 +1585,22 @@ class PlaywrightFetcher:
                if skipped else "")
         )
 
+        home = urlparse(main_url)
+
+        def address(path):
+            """A continuation page's address without the tracking Reddit adds."""
+            return f"{home.scheme}://{home.netloc}{path}"
+
         def unvisited():
-            return len({urlparse(q).path for q in first + later} - visited)
+            """How many queued pages were never asked for; their addresses are
+            kept, in the order they would have been loaded."""
+            left = []
+            for queued_link in first + later:
+                queued_path = urlparse(queued_link).path
+                if queued_path not in visited and address(queued_path) not in left:
+                    left.append(address(queued_path))
+            state["deeplink_unvisited_urls"] = left
+            return len(left)
 
         deadline = state.get("deadline")
         sink = []  # absorbs per-page soft notes so they don't spam the output
@@ -1540,6 +1644,9 @@ class PlaywrightFetcher:
                 kind = _failure_kind(str(e))
                 state["deeplink_failed"] += 1
                 state.setdefault("deeplink_failures", Counter())[kind] += 1
+                state.setdefault("deeplink_failed_urls", []).append(
+                    (address(path), kind)
+                )
                 _log(
                     f"[deeplink] page {number}: {path} FAILED after "
                     f"{time.monotonic() - began:.1f}s: {_first_line(e)}"
@@ -1593,6 +1700,7 @@ class PlaywrightFetcher:
 
         if (first or later) and state["deeplinks_followed"] >= MAX_DEEPLINK_FETCHES:
             state["deeplink_capped"] = True
+            unvisited()
 
     async def _assert_not_blocked(self, page, status, url):
         from playwright.async_api import Error as PWError
