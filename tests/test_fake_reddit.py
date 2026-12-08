@@ -492,6 +492,57 @@ def test_a_link_that_goes_nowhere_is_a_control_too():
     assert requested == [f"{BASE}/title/", f"{BASE}/comment/c/", f"{BASE}/comment/c2/"]
 
 
+# --- the page has to stay the thread that was opened ------------------------- #
+
+OTHER = "/r/other/comments/zzz/another_thread/"
+
+
+def other_thread():
+    return page(comment("stranger", "t3_zzz", 0, replies_link=None),
+                count=1).replace("t3_p1", "t3_zzz")
+
+
+def test_a_thread_page_replaced_by_another_thread_fails_the_scrape():
+    # The first click on the page takes the browser to another thread, this
+    # time for real: a new page, with another post and other comments.
+    leaves = ('<script>document.addEventListener("click", () => { location.href = '
+              f'"{OTHER}"; }}, {{once: true}});</script>')
+    pages = site()
+    pages[f"{BASE}/title/"] = pages[f"{BASE}/title/"].replace("</body>", leaves + "</body>")
+    pages[OTHER] = other_thread()
+    with pytest.raises(reddit2md.Reddit2MdError) as failure:
+        scrape(pages)
+    message = str(failure.value)
+    assert "the page changed to another thread while it was being read" in message
+    assert "opened p1, ended on zzz" in message
+
+
+def test_a_continuation_page_replaced_by_another_thread_is_dropped_not_merged():
+    pages = site()
+    pages[f"{BASE}/comment/c/"] = (
+        f'<!doctype html><html><body><script>location.replace("{OTHER}")</script></body></html>')
+    pages[OTHER] = other_thread()
+    md, log, requested = scrape(pages)
+    assert "body of stranger" not in md
+    assert md.count("- **u/") == 8  # the thread page's own comments, and no others
+    assert f"[deeplink] page 1: {BASE}/comment/c/ FAILED" in log
+    assert ("1 'continue this thread' deep-link page(s) failed to load: "
+            "page left the thread ×1") in md
+    assert (f"  - https://www.reddit.com{BASE}/comment/c/ (failed to load: page left "
+            'the thread) — under u/user_c: "body of c"') in md
+
+
+@pytest.mark.parametrize("url, thread", [
+    ("https://www.reddit.com/r/AskReddit/comments/4rizo0/when_a_post/", "4rizo0"),
+    ("https://www.reddit.com/r/AskReddit/comments/4RIZO0/", "4rizo0"),
+    ("https://www.reddit.com/r/AskReddit/comments/4rizo0/comment/d51oh8f/?x=1", "4rizo0"),
+    ("https://www.reddit.com/r/python/s/AbCdEf1234", ""),
+    ("", ""),
+])
+def test_the_thread_an_address_belongs_to(url, thread):
+    assert backend._thread_id(url) == thread
+
+
 # --- one comment's own page: a branch, not a thread --------------------------- #
 
 @pytest.mark.parametrize("url, comment_id", [

@@ -727,6 +727,12 @@ def _post_body(post):
     return "\n\n".join(parts) if parts else NO_POST_TEXT_LABEL
 
 
+def _thread_id(url):
+    """The thread a Reddit address belongs to: the id after /comments/, or ""."""
+    found = re.search(r"/comments/([a-z0-9]+)", urlparse(url or "").path, re.I)
+    return found.group(1).lower() if found else ""
+
+
 def _comment_in(url):
     """The comment an address is the page of, or "" for a thread's own address.
 
@@ -901,6 +907,7 @@ def _failure_kind(message):
         ("page navigation failed", "page navigation failed"),
         ("post content never rendered", "post content never rendered"),
         ("DOM extraction failed", "DOM extraction failed"),
+        ("changed to another thread", "page left the thread"),
     ):
         if needle in message:
             return label
@@ -1532,6 +1539,7 @@ class PlaywrightFetcher:
         # thing can change the address while the thread stays on screen.
         if not light:
             state["landed_on"] = page.url
+            state["thread_id"] = _thread_id(page.url)
 
         # --- Load + expand the comment tree (req. §1, §2) -------------------
         # Always run: scrolling is what pulls Reddit's lazy-loaded comment feed
@@ -1542,9 +1550,22 @@ class PlaywrightFetcher:
 
         # --- Scrape ---------------------------------------------------------
         try:
-            return await page.evaluate(_EXTRACT_JS)
+            scraped = await page.evaluate(_EXTRACT_JS)
         except PWError as e:
             raise Reddit2MdError(f"DOM extraction failed: {e} ({url})") from e
+
+        # What was read has to be the thread that was opened. If the page was
+        # replaced by another thread's while it was being read, its post and
+        # comments are that thread's, and returning them under this one's name
+        # would be wrong in a way nothing downstream could notice.
+        opened = state.get("thread_id")
+        read = ((scraped.get("post") or {}).get("id") or "").lower()
+        if opened and read and read != opened:
+            raise Reddit2MdError(
+                f"the page changed to another thread while it was being read "
+                f"(opened {opened}, ended on {read}); nothing from it is kept: {url}"
+            )
+        return scraped
 
     async def _follow_deeplinks(
         self, page, main_url, comments, deep, wide, delay, buffer, state,

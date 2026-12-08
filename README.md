@@ -156,6 +156,7 @@ Informational lines may appear *in addition to* the marker, never instead of it:
 - **Polls.** The Playwright backend does not currently extract poll results (the legacy JSON backend did, via the undocumented `poll_data` field).
 - **Threads too big for one call.** A scrape gets one call and one time budget. A thread of about 1,000 comments needs roughly 300 seconds at the default pace against the server's 210, so it comes back incomplete, with the pages it did not reach listed (see Coverage notes). Those branches can be scraped one at a time by their addresses; carrying a scrape on across calls is not implemented.
 - **No resume/caching.** Each run rebuilds the entire file from scratch; there is no incremental resume from a previous partial run.
+- **The page has to stay the thread that was opened.** If the browser ends up on another thread while a page is being read, that page is not used: the scrape fails if it was the thread page, and a continuation page is counted as failed. Another thread's comments are never returned under the requested one's name.
 - **Legacy JSON backend rate limits.** When usable, `--backend json` is subject to Reddit's unauthenticated rate limit: it honors `Retry-After`/`x-ratelimit-reset` and retries (up to 6 times per request) with a buffer, leaving only branches that still fail as `fetch failed: HTTP 429` markers. As of 2026-05-31 this backend returns HTTP 403 for all requests.
 
 ## Tests
