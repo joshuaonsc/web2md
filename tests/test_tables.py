@@ -153,7 +153,7 @@ def test_a_table_inside_a_comment_lines_up_under_the_comment(markdown):
 
 
 def test_a_comment_that_opens_with_a_table_starts_it_on_a_line_of_its_own(markdown):
-    assert ("- **u/user_tablefirst** (3): \n"
+    assert ("- **u/user_tablefirst** (3):\n"
             "\n"
             "  | Type | Item | Price |\n"
             "  | --- | --- | --- |\n") in markdown

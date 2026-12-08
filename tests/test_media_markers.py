@@ -455,3 +455,8 @@ def test_the_coverage_notes_count_what_was_marked_and_what_was_unread(run):
     assert ("- 1 comment had no text or media the scraper could read and is "
             "labelled [no text captured]") in notes
     assert "7 comments captured of 9 reported; all expansion controls exhausted" in notes
+
+
+def test_no_line_of_a_whole_result_ends_in_a_space(run):
+    # Header, post, comments and coverage notes together, as a caller gets them.
+    assert [line for line in run.split("\n") if line != line.rstrip()] == []

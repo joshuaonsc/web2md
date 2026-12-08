@@ -144,12 +144,12 @@ def test_an_item_with_no_list_around_it_is_a_bullet(read):
 def test_a_comment_that_opens_with_a_list_starts_it_on_a_line_of_its_own(markdown):
     # On the author's line the first item would be plain text, and with it gone
     # the rest would not be read as a list either.
-    assert ("- **u/user_numbered** (3): \n"
+    assert ("- **u/user_numbered** (3):\n"
             "\n"
             "  1. PEP8\n"
             "  2. Validate your `inputs`. Always.\n"
             "  3. Name things for what they do.\n") in markdown
-    assert "- **u/user_bullets** (3): \n\n  - one\n  - two\n" in markdown
+    assert "- **u/user_bullets** (3):\n\n  - one\n  - two\n" in markdown
 
 
 def test_a_comment_that_opens_with_words_stays_on_the_authors_line(markdown):

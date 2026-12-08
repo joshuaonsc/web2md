@@ -466,7 +466,11 @@ def render(node, depth, out, ctx):
     body = pieces[0]
     for line in pieces[1:]:
         body += "\n" + (cont + line if line.strip() else "")
-    out.append(f"{indent}- **u/{author}** ({score}): {body}")
+    # The space after the colon keeps it off the body's first word. A body that
+    # opens on a line of its own (a list, a table, a quote, a code block) puts
+    # nothing after the colon, and the space would only trail the line.
+    gap = " " if pieces[0] else ""
+    out.append(f"{indent}- **u/{author}** ({score}):{gap}{body}")
     replies = d.get("replies")
     if isinstance(replies, dict):
         for child in replies["data"]["children"]:

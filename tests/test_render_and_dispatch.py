@@ -40,6 +40,17 @@ def test_single_line_body_unchanged():
     assert "- **u/a** (1): just one line" in seg
 
 
+def test_a_body_that_opens_on_its_own_line_leaves_no_space_after_the_colon():
+    # The playwright backend sets a body below the author's line when it opens
+    # with a list, a table, a quote or a code block.
+    data = _listing([_node("a", "\n\n> quoted\n\nreply",
+                           replies={"data": {"children": [_node("b", "\n\n1. one\n2. two")]}})])
+    seg = reddit2md.to_md(data)[1].split("## Comments")[1]
+    assert "- **u/a** (1):\n\n  > quoted\n\n  reply\n" in seg
+    assert "  - **u/b** (1):\n\n    1. one\n    2. two\n" in seg
+    assert not [line for line in seg.split("\n") if line != line.rstrip()]
+
+
 def test_unknown_backend_raises():
     with pytest.raises(reddit2md.Reddit2MdError):
         reddit2md.build_markdown(URL, backend="bogus")
