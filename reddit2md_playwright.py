@@ -157,11 +157,26 @@ _EXTRACT_JS = r"""
   // --- HTML -> lightweight markdown, preserving paragraphs and links ------
   // `textOnly` leaves media out: used to read the words beside a picture that
   // a link wraps, once the link itself has become the picture's marker.
+  // What an inline element holds, between the marks its author would have
+  // typed for it. Space at either end stays outside the marks, and an element
+  // holding nothing but space is passed through as it stands.
+  function marked(inner, open, close) {
+    const core = inner.trim();
+    if (!core) return inner;
+    const lead = inner.slice(0, inner.length - inner.trimStart().length);
+    const trail = inner.slice(inner.trimEnd().length);
+    return lead + open + core + close + trail;
+  }
+
   function serialize(node, textOnly) {
     if (!node) return "";
     let out = "";
+    // Where in `out` the last superscript's closing ")" stands, while nothing
+    // but space has followed it; -1 otherwise. See the "sup" case below.
+    let raised = -1;
     node.childNodes.forEach((child) => {
       if (child.nodeType === Node.TEXT_NODE) {
+        if (/\S/.test(child.textContent)) raised = -1;
         // Reddit's page source breaks its markup over lines and indents it:
         // "<p>\n      words\n    </p>". That layout is nobody's writing, and
         // copied as it stood it left every paragraph after the first indented
@@ -173,6 +188,7 @@ _EXTRACT_JS = r"""
       }
       if (child.nodeType !== Node.ELEMENT_NODE) return;
       const tag = child.tagName.toLowerCase();
+      if (tag !== "sup") raised = -1;
       if (tag === "img") {
         const alt = (child.getAttribute("alt") || "").trim();
         const said = GENERIC_ALT.test(alt) ? "" : alt;
@@ -228,6 +244,37 @@ _EXTRACT_JS = r"""
         case "code":
           out += "`" + inner + "`";
           break;
+        // Three marks Reddit shows and plain words do not. Each is written as
+        // it is typed on Reddit. Without them the words came through bare:
+        // what a commenter had crossed out read as what they stood by, x
+        // squared read as "x2", and text hidden until clicked read like any
+        // other.
+        case "s":
+        case "del":
+        case "strike":
+          out += marked(inner, "~~", "~~");
+          break;
+        case "shreddit-spoiler":
+          out += marked(inner, ">!", "!<");
+          break;
+        case "sup": {
+          const core = inner.trim();
+          // Raised text inside raised text is only smaller: the outer marks
+          // already say it is raised.
+          if (!core || child.parentElement.closest("sup")) { out += inner; break; }
+          const lead = inner.slice(0, inner.length - inner.trimStart().length);
+          if (raised >= 0) {
+            // Carried straight on from the last superscript. Reddit raises
+            // "^^I ^^am ^^a ^^bot" a word at a time; one run gets one pair of
+            // marks, not a pair to a word.
+            out = out.slice(0, raised) + out.slice(raised + 1) + lead + core + ")";
+          } else {
+            out += lead + "^(" + core + ")";
+          }
+          raised = out.length - 1;
+          out += inner.slice(inner.trimEnd().length);
+          break;
+        }
         case "pre":
           out += "\n\n```\n" + child.textContent.replace(/\n+$/, "") + "\n```\n\n";
           break;
