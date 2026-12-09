@@ -236,7 +236,7 @@ _EXTRACT_JS = r"""
           break;
         case "li":
           // An item with no list around it; those in a list are read by list().
-          out += "\n- " + inner.trim();
+          out += "\n* " + inner.trim();
           break;
         case "br":
           out += "\n";
@@ -275,7 +275,13 @@ _EXTRACT_JS = r"""
       .trim();
   }
 
-  // A list, one item to a line. A numbered list is numbered as it is on the
+  // A list, one item to a line. A bulleted list is bulleted with "*", never
+  // "-". The reply tree is a list too, bulleted with "-", and a comment's
+  // replies start at the indent its own text stands at. With one bullet for
+  // both, a list that closed a comment ran on into the replies under it as a
+  // single list; a different bullet starts a new list to a Markdown reader,
+  // and tells any reader which lines are comments and which are someone's
+  // list. A numbered list is numbered as it is on the
   // page: it starts where the page says it starts (<ol start>, 1 otherwise)
   // and counts up, so a list that begins at 3, or picks up again after a
   // paragraph, keeps its numbers. Every further line of an item (a second
@@ -288,7 +294,7 @@ _EXTRACT_JS = r"""
     const lines = [];
     for (const item of el.children) {
       if (item.tagName.toLowerCase() !== "li") continue;
-      const marker = numbered ? `${number++}. ` : "- ";
+      const marker = numbered ? `${number++}. ` : "* ";
       const under = "\n" + " ".repeat(marker.length);
       const text = clean(serialize(item, textOnly));
       lines.push(marker + text.replace(/\n(?!\n)/g, under));
@@ -840,7 +846,7 @@ def _comment_in(url):
 # Markdown reader, and what follows is then no list, table, quote or code
 # either. The empty line in between is what lets a table, or a list that
 # starts past 1, begin at all.
-_OPENS_WITH_A_BLOCK = re.compile(r"(?:- |\d+\. |\| |> |```)")
+_OPENS_WITH_A_BLOCK = re.compile(r"(?:[*-] |\d+\. |\| |> |```)")
 
 
 def _set_off(body):
