@@ -87,6 +87,13 @@ POSTS = {
     "bare": post(POLL_ATTRS, CUISINES),
     "single": post(POLL_ATTRS, closed_poll(12, "12", closed_option("The only choice", 12, "12", 3))),
     "none": post(f'post-type="text" content-href="{THREAD}"', text_body("<p>Just words.</p>")),
+    # A poll the page holds but nothing can be read from, as after a change in
+    # Reddit's markup; and a poll post with no poll on the page at all. Neither
+    # was met live.
+    "unreadable": post(POLL_ATTRS, text_body("<p>\n      Which one?\n    </p>")
+                       + f'<shreddit-post-poll class="block" post-id="t3_p1" reload-url="{RELOAD}">'
+                         "<div></div></shreddit-post-poll>"),
+    "missing": post(POLL_ATTRS),
 }
 
 
@@ -199,6 +206,48 @@ def test_how_a_poll_is_written(poll, expected):
     assert backend._poll_block(poll) == expected
 
 
+# --- a poll that could not be read -------------------------------------------- #
+
+def test_a_poll_that_cannot_be_read_is_labelled_where_it_would_stand(read):
+    # It used to come out as the post's text alone, with nothing to say the
+    # thread was a poll.
+    assert backend._post_body(read["unreadable"]) == "Which one?\n\n[poll not captured]"
+
+
+def test_a_poll_post_with_no_poll_on_the_page_is_labelled_too(read):
+    # Reddit's own name for the post's kind is enough to know a poll is missing.
+    written = backend._post_body(read["missing"])
+    assert written == "[poll not captured]"
+    assert backend.NO_POST_TEXT_LABEL not in written
+
+
+@pytest.mark.parametrize("name", ["closed", "open", "bare", "single", "none"])
+def test_a_poll_that_was_read_and_a_post_without_one_get_no_label(read, name):
+    assert backend._poll_missed(read[name]) is False
+    assert backend.NO_POLL_LABEL not in backend._post_body(read[name])
+
+
+def test_the_coverage_notes_say_when_the_poll_was_missed(read):
+    def notes_for(name):
+        notes = []
+        backend._append_completeness(notes, read[name], [], {}, True)
+        return [note for note in notes if backend.NO_POLL_LABEL in note]
+
+    assert notes_for("unreadable") == [
+        "The post is a poll that the scraper could not read; it is labelled "
+        "[poll not captured]. Its options and votes are not in this capture."]
+    assert notes_for("missing") == notes_for("unreadable")
+    assert notes_for("closed") == [] and notes_for("none") == []
+
+
+def test_a_missed_poll_shows_in_the_whole_result():
+    replies = [comment("first", body("<p>Hard to pick.</p>"))]
+    md, log, requested = scrape({f"{BASE}/title/": page(POSTS["unreadable"], *replies)})
+    head, rest = md.split("## Comments")
+    assert "Which one?\n\n[poll not captured]\n\n---\n" in head
+    assert "labelled [poll not captured]" in rest.split("## Coverage Notes")[1]
+
+
 # --- the whole way through --------------------------------------------------- #
 
 def test_the_poll_stands_between_the_post_and_its_comments():
@@ -210,6 +259,7 @@ def test_the_poll_stands_between_the_post_and_its_comments():
     assert "*Voting closed*\n\n---\n" in head
     assert "- **u/user_first** (3): Indian, easily." in comments
     assert "Marked but not read" not in md  # a poll is read, not merely marked
+    assert "[poll not captured]" not in md
     assert [line for line in md.split("\n") if line != line.rstrip()] == []
 
 

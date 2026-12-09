@@ -740,6 +740,10 @@ NO_TEXT_LABEL = "[no text captured]"
 # The same for a post: the page showed no body text and nothing else to mark.
 # Normal for a post that is only a title.
 NO_POST_TEXT_LABEL = "[no post text captured]"
+# A post Reddit calls a poll whose poll could not be read. Without this label
+# such a post came out as its text alone, or as "[no post text captured]", and
+# nothing said the thread was a poll at all.
+NO_POLL_LABEL = "[poll not captured]"
 
 # Written under the title when the address scraped was one comment's own page.
 BRANCH_MARKER = (
@@ -855,6 +859,17 @@ def _poll_block(poll):
     return "\n".join(lines)
 
 
+def _poll_missed(post):
+    """True if the post is a poll and nothing of the poll could be read.
+
+    Reddit names the post's kind ("poll"), and the page holds an element for
+    the poll. Either one says a poll is there; no option read from it says it
+    was missed, which is what a change in Reddit's markup would look like.
+    """
+    is_poll = (post.get("post_type") or "").strip() == "poll" or post.get("poll") is not None
+    return is_poll and not _poll_block(post.get("poll"))
+
+
 def _post_body(post):
     """The post's body for the Markdown: its markers, its text, then its poll."""
     parts = _post_markers(post)
@@ -864,6 +879,8 @@ def _post_body(post):
     poll = _poll_block(post.get("poll"))
     if poll:
         parts.append(poll)
+    elif _poll_missed(post):
+        parts.append(NO_POLL_LABEL)
     return "\n\n".join(parts) if parts else NO_POST_TEXT_LABEL
 
 
@@ -1256,8 +1273,8 @@ def _append_completeness(notes, post, comments, state, expand_deep):
     mechanically: "expansion incomplete (...)", "depth expansion not requested",
     or "all expansion controls exhausted" (the clean fully-expanded case). The
     informational lines ("Followed N ...", "Marked but not read: ...", the
-    count of comments labelled [no text captured]), when present, are in
-    addition to the marker, never instead of it.
+    count of comments labelled [no text captured], a poll that could not be
+    read), when present, are in addition to the marker, never instead of it.
     """
     reported = post.get("num_comments", 0) or 0
     scraped_n = len(comments)
@@ -1279,6 +1296,11 @@ def _append_completeness(notes, post, comments, state, expand_deep):
             f"{_plural(unread, 'comment')} had no text or media the scraper "
             f"could read and {'is' if unread == 1 else 'are'} labelled "
             f"{NO_TEXT_LABEL}: unread, which is not the same as removed."
+        )
+    if _poll_missed(post):
+        notes.append(
+            f"The post is a poll that the scraper could not read; it is labelled "
+            f"{NO_POLL_LABEL}. Its options and votes are not in this capture."
         )
 
     # More captured than reported is normal on an old thread, and left
