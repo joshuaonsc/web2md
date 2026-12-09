@@ -1,4 +1,4 @@
-Last edited: 2026-12-09 01:31
+Last edited: 2026-12-09 11:13
 
 Summarize Reddit discussions scraped with reddit2md, the Reddit converter of the web2md MCP server (connector name: web2md; tool name: reddit_to_markdown). Identify and document tool failures to support ongoing improvement of the reddit2md integration.
 
@@ -43,6 +43,7 @@ Labels for content that is missing:
 - [no post text captured] (under the title) — the page showed no body text and nothing else to mark. Normal for a post that is only a title.
 A poll in the post is written under the post's text, headed "**Poll**", with one line per option. Once a poll has closed ("Voting closed") each option carries its votes and its share, and the heading gives the total. While it is open ("Voting closes: <time>") the heading gives the votes so far and the options carry no numbers, because Reddit does not show a visitor the votes per option while a poll is open. Report an open poll as open: give the options and the total so far, and do not present the options as having no votes or guess how they split. Give a poll's question and its result in the synopsis.
 A link that a commenter typed (to imgur, gfycat, a news site, anything) is an ordinary link and stays one. Markers are only for media that Reddit itself embeds in a comment or post. Do not report typed links to images as missing markers.
+Three marks are kept from what people wrote, as they are typed on Reddit: ~~words~~ were struck out by their author, ^(words) were written as superscript, and >!words!< were hidden behind a spoiler tag until clicked. Do not present struck-out words as the commenter's view. When you repeat what was behind a spoiler tag, say that it was. A line that opens with ">!" is a spoiler, not a quote: a quote's ">" is followed by a space.
 
 PAGES LEFT OUT
 
