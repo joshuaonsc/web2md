@@ -277,7 +277,12 @@ with no votes per option. The Markdown then lists the options without numbers
 and says why. Writing 0 beside each option would have stated something the
 page does not say.
 
-Commits: [`d5a0402`][d5a0402].
+A poll the scraper cannot read is the one case that could pass unnoticed, since
+the post's text would still be there. Such a post is labelled
+`[poll not captured]` and the Coverage Notes say its options and votes are
+missing. This has not been met live.
+
+Commits: [`d5a0402`][d5a0402], [`a267976`][a267976].
 
 ### 5.14 A result's size is measured
 
@@ -419,6 +424,7 @@ Live pages are loaded sparingly and one at a time.
 [f2271ee]: https://github.com/joshuaonsc/web2md/commit/f2271ee1df3cadc1a3c08fdbbc44fe8f0b606ea6
 [26b9c70]: https://github.com/joshuaonsc/web2md/commit/26b9c702a4f0f5374d9a175ab1294e9aa862417e
 [f0d3fa3]: https://github.com/joshuaonsc/web2md/commit/f0d3fa32282cd4a84fe865ebf86c25bdb73d7b3b
+[a267976]: https://github.com/joshuaonsc/web2md/commit/a267976f7ab4ad66d41910e31c9e4112d4dfc40b
 [d5a0402]: https://github.com/joshuaonsc/web2md/commit/d5a0402a0a8c98a907c34e2ce6d376ac25db7123
 [ea7de19]: https://github.com/joshuaonsc/web2md/commit/ea7de190764fae1c12b8f03f81e1502a841c74ff
 [d359006]: https://github.com/joshuaonsc/web2md/commit/d359006e45fad2d8dde4dea9b66ac1c107d26a53
