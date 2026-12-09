@@ -255,6 +255,9 @@ def test_a_thread_is_named_by_what_identifies_it(url, label):
 # --- how large the result was ------------------------------------------------ #
 
 def test_a_finished_result_closes_its_log_with_its_own_length(monkeypatch):
+    # The project instructions lean on this line being the last thing in a
+    # result: the reading model is told that a result without it did not
+    # arrive whole.
     (result,) = _overlapping(monkeypatch, _scraper(), [("title", {})])
     text = result.content[0].text
     assert text.endswith(
