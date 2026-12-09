@@ -57,6 +57,8 @@ def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
     "[main]",
     "[done]",
     "[size]",
+    "network still busy after",
+    "- **u/",
     "Marked but not read",
     "[image](url)",
     "[gif](url)",
