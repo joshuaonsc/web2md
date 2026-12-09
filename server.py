@@ -128,6 +128,32 @@ def _outcome(notes):
     return ""
 
 
+def _with_log(md, log):
+    """The finished result and its length: the Markdown, then the call's log.
+
+    The log's last line gives the length of the whole result in characters,
+    that line included. A client limits how large a tool result may be (Claude's
+    connector: about 150,000 characters), and nothing here trims a result to
+    fit, so each one says how large it was. The server's window gets the same
+    number.
+    """
+    if log and not log.endswith("\n"):
+        log += "\n"
+
+    def build(size):
+        return (
+            f"{md}\n\n---\n## Processing Log\n```\n{log}"
+            f"[size] this result: {size} characters, log included\n```"
+        )
+
+    # The number is part of what it counts, so settle on the length that the
+    # result has once that length is written into it.
+    size = len(build(0))
+    while len(build(size)) != size:
+        size = len(build(size))
+    return build(size), size
+
+
 _TITLE = "Reddit thread to Markdown"
 
 
@@ -232,7 +258,11 @@ async def reddit_to_markdown(
                 raise Reddit2MdError(
                     f"unknown backend {backend!r} (expected 'playwright' or 'json')"
                 )
-        ended, detail = "finished in", _outcome(notes)
+        result, size = _with_log(md, stderr_capture.getvalue())
+        ended = "finished in"
+        detail = ", ".join(
+            part for part in (_outcome(notes), f"{size} characters") if part
+        )
     except Reddit2MdError as e:
         ended, detail = "failed after", str(e).strip().splitlines()[0][:160]
         log_output = stderr_capture.getvalue()
@@ -252,10 +282,7 @@ async def reddit_to_markdown(
             + (f", {detail}" if detail else "")
         )
 
-    log_output = stderr_capture.getvalue()
-    if log_output.strip():
-        return f"{md}\n\n---\n## Processing Log\n```\n{log_output}```"
-    return md
+    return result
 
 
 _ARTICLE_TITLE = "Article to Markdown"

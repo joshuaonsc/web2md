@@ -1,5 +1,7 @@
 """Each tool call's log holds its own lines, even when calls overlap, and the
-server's own window gets a line when a call starts and when it ends."""
+server's own window gets a line when a call starts and when it ends. A
+finished result's log closes with the length of that result, and the window's
+closing line gives the same number."""
 
 import asyncio
 import io
@@ -27,6 +29,16 @@ def _tag(url):
 
 def _log_lines(text):
     return [line for line in text.splitlines() if line.startswith("[")]
+
+
+SIZE_LINE = r"\[size\] this result: (\d+) characters, log included"
+
+
+def _scrape_lines(text):
+    """A finished result's log lines, less the closing one that gives its size."""
+    lines = _log_lines(text)
+    assert re.fullmatch(SIZE_LINE, lines[-1])
+    return lines[:-1]
 
 
 def _overlapping(monkeypatch, fake_fetch, calls):
@@ -74,7 +86,7 @@ def test_overlapping_calls_each_get_their_own_log(monkeypatch):
         assert result.isError is False
         text = result.content[0].text
         assert text.startswith(f"# {tag}")
-        assert _log_lines(text.split("## Processing Log")[1]) == [
+        assert _scrape_lines(text.split("## Processing Log")[1]) == [
             f"[{tag}] cycle {i}" for i in range(3)]
 
 
@@ -87,7 +99,7 @@ def test_a_failed_call_reports_its_own_log_and_leaves_the_other_alone(monkeypatc
     assert _log_lines(bad_text.split("Diagnostic log:")[1]) == [
         f"[bad] cycle {i}" for i in range(3)]
     assert good.isError is False
-    assert _log_lines(good.content[0].text.split("## Processing Log")[1]) == [
+    assert _scrape_lines(good.content[0].text.split("## Processing Log")[1]) == [
         f"[good] cycle {i}" for i in range(3)]
 
 
@@ -100,8 +112,8 @@ def test_the_json_backend_logs_to_its_own_call_from_its_worker_thread(monkeypatc
     playwright_call, json_call = _overlapping(
         monkeypatch, _scraper(),
         [("browser", {}), ("legacy", {"backend": "json"})])
-    assert _log_lines(json_call.content[0].text) == ["[legacy] fetched over http"]
-    assert _log_lines(playwright_call.content[0].text.split("## Processing Log")[1]) == [
+    assert _scrape_lines(json_call.content[0].text) == ["[legacy] fetched over http"]
+    assert _scrape_lines(playwright_call.content[0].text.split("## Processing Log")[1]) == [
         f"[browser] cycle {i}" for i in range(3)]
 
 
@@ -156,12 +168,15 @@ def test_a_call_is_announced_when_it_starts_and_when_it_ends(monkeypatch, capsys
     (result,) = _overlapping(monkeypatch, fake_fetch, [("title", {})])
     started, ended = _window(capsys)
     assert started == "reddit_to_markdown started: r/python/comments/abc123"
-    assert re.fullmatch(
+    closing = re.fullmatch(
         r"reddit_to_markdown finished in \d+\.\ds: r/python/comments/abc123, "
-        r"267 comments captured of 231 reported, complete", ended)
+        r"267 comments captured of 231 reported, complete, (\d+) characters", ended)
+    assert closing
     # The record is the server's: none of it travels back in the result.
     assert "[web2md]" not in result.content[0].text
     assert "[load] cycle 1" in result.content[0].text
+    # The length it gives is the length of what the client received.
+    assert int(closing.group(1)) == len(result.content[0].text)
 
 
 @pytest.mark.parametrize("note, said", [
@@ -181,11 +196,13 @@ def test_the_closing_line_copes_with_no_coverage_notes():
 
 
 def test_a_failed_call_is_announced_with_its_reason(monkeypatch, capsys):
-    _overlapping(monkeypatch, _scraper(fail={"bad"}), [("bad", {})])
+    (bad,) = _overlapping(monkeypatch, _scraper(fail={"bad"}), [("bad", {})])
     started, ended = _window(capsys)
     assert re.fullmatch(
         r"reddit_to_markdown failed after \d+\.\ds: r/python/comments/abc123, "
         r"bad could not be read", ended)
+    # A failure is not a result to be measured: no size, there or in its text.
+    assert "[size]" not in bad.content[0].text
 
 
 def test_a_call_cut_short_is_announced_as_cancelled(monkeypatch, capsys):
@@ -233,3 +250,43 @@ def test_overlapping_calls_can_be_told_apart_in_the_window(monkeypatch, capsys):
 ])
 def test_a_thread_is_named_by_what_identifies_it(url, label):
     assert server._thread_label(url) == label
+
+
+# --- how large the result was ------------------------------------------------ #
+
+def test_a_finished_result_closes_its_log_with_its_own_length(monkeypatch):
+    (result,) = _overlapping(monkeypatch, _scraper(), [("title", {})])
+    text = result.content[0].text
+    assert text.endswith(
+        f"[title] cycle 2\n[size] this result: {len(text)} characters, log included\n```")
+
+
+def test_a_result_with_nothing_logged_still_gives_its_length(monkeypatch):
+    monkeypatch.setattr(server, "build_markdown", lambda url, **kwargs: ("T", "# quiet"))
+    (result,) = _overlapping(monkeypatch, _scraper(), [("quiet", {"backend": "json"})])
+    text = result.content[0].text
+    assert text == (
+        "# quiet\n\n---\n## Processing Log\n```\n"
+        f"[size] this result: {len(text)} characters, log included\n```")
+
+
+@pytest.mark.parametrize("target", [100, 1_000, 10_000, 100_000])
+def test_the_length_given_counts_its_own_digits(target):
+    # Writing the number changes the length it reports. Results on either side
+    # of each power of ten are where a count taken too early would be one out.
+    for body in range(target - 90, target + 3):
+        result, size = server._with_log("x" * body, "[done] 1 comments\n")
+        assert len(result) == size
+        assert f"[size] this result: {size} characters, log included" in result
+
+
+def test_the_size_line_stands_on_a_line_of_its_own():
+    # A log that does not end its last line must not run into it.
+    result, size = server._with_log("# T", "[load] cut short")
+    assert _log_lines(result) == [
+        "[load] cut short", f"[size] this result: {size} characters, log included"]
+
+
+def test_characters_are_counted_as_python_counts_them():
+    result, size = server._with_log("caf\u00e9 \U0001F600", "")
+    assert size == len(result) and "caf\u00e9 \U0001F600" in result
