@@ -62,6 +62,10 @@ def test_tool_is_labelled_and_its_parameters_are_unchanged():
     assert tool.outputSchema is None
     assert "raise to avoid bot detection" not in tool.description
     assert "neither" in tool.description and "HTTP 429" in tool.description
+    # For clients that never see the project instructions: the description
+    # itself says the server runs one scrape at a time, and what overlap costs.
+    assert "one scrape at a time" in tool.description
+    assert "server busy" in " ".join(tool.description.split())
     props = tool.inputSchema["properties"]
     assert list(props) == ["url", "expand_deep", "expand_wide", "full",
                            "delay", "buffer", "backend"]

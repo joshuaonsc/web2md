@@ -181,6 +181,11 @@ async def reddit_to_markdown(
 ) -> str:
     """Convert a Reddit thread URL to markdown.
 
+    The server runs one scrape at a time. A call made while another is still
+    running waits for it, and the wait comes out of the waiting call's own time
+    budget, so overlapping calls come back incomplete or fail with "server
+    busy". Calls made one after another are not affected.
+
     Args:
         url: Reddit thread URL (e.g. https://www.reddit.com/r/python/comments/abc/...).
             The address of one comment (.../comments/abc/comment/def/) returns
