@@ -71,6 +71,7 @@ def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
     "gallery of",
     "[no text captured]",
     "[no post text captured]",
+    "[poll not captured]",
     "[deleted]",
     "[post deleted by user]",
     "[post removed by moderators]",
