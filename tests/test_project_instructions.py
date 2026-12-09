@@ -56,6 +56,7 @@ def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
     "[deeplink] stopping",
     "[main]",
     "[done]",
+    "[size]",
     "Marked but not read",
     "[image](url)",
     "[gif](url)",
