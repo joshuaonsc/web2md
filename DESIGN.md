@@ -1,0 +1,427 @@
+# web2md: design notes
+
+These notes describe version 1.0.
+
+web2md turns web pages into Markdown for a language model to read. It has one
+working converter, `reddit2md`, which turns a Reddit thread into a single
+Markdown document, and it serves that converter to Claude as an MCP tool. This
+document records why it is built the way it is. The README says how to use it.
+
+## 1. What it is for
+
+Two goals, in this order:
+
+1. **A tool I use.** I paste a thread's address into a Claude project, Claude
+   calls the tool, checks the result against a written protocol, and
+   summarises the discussion.
+2. **A worked example of building a product with an AI coding agent.** Section
+   7 describes the loop most of its changes came out of.
+
+Not goals: packaging it for other people to install, writing to Reddit, signing
+in to Reddit, supporting other browsers, or describing images.
+
+## 2. The constraints that shaped it
+
+| Constraint | Where it comes from | What it forced |
+| --- | --- | --- |
+| Reddit's unauthenticated `.json` endpoints return HTTP 403 since 2026-05-31 | Observed | Render the page in headless Chromium and read the result. The old JSON fetcher is kept, unused. |
+| No account, cookies or API key | Original brief | The tool sees what a logged-out visitor sees. |
+| Claude's connector allows a tool call 240 seconds | Its documentation | A soft budget of 210 seconds. At the budget the scrape stops and returns what it has, marked incomplete. |
+| A call that runs over returns nothing | Observed in June 2026. Those calls failed at about 300 seconds, and the gap between that and the documented 240 was never explained | The budget is set against the documented figure, which is the lower of the two. |
+| A tool result is limited to about 150,000 characters | The same documentation, which does not say whether a larger result is cut or refused | The result is sent once, as text. The server's toolkit would otherwise send it a second time as structured data. Nothing trims a result to fit, and each result's length is recorded (5.14). |
+| Reddit blocks automated browsers by address, intermittently | Observed | Pace page loads, recognise a block, and stop at the first refusal. |
+| The first reader is a model, the second a person | Goal 1 | Completeness is stated in fixed phrases a model can match. Whatever is left out is noted. |
+
+Reddit's API was not an alternative. The brief ruled out accounts and keys, and
+when the `.json` endpoints closed, registering a new application for the API
+was behind manual approval.
+
+## 3. Shape of the system
+
+```
+Claude project, with the instructions file pasted in
+        |   MCP tool call: reddit_to_markdown(url, full=True)
+        v
+Cloudflare tunnel --> server.py   FastMCP over streamable HTTP, port 3000
+                          |       one warm Chromium, one scrape at a time,
+                          |       210-second budget, a log per call
+                          v
+                  reddit2md_playwright.py --> reddit.com
+                          |       the thread page, then one page per
+                          |       "continue this thread" cut-off
+                          v
+                  reddit2md.py: to_md()
+                          |
+                          v
+        Markdown + "## Coverage Notes" + "## Processing Log"
+```
+
+| File | Role |
+| --- | --- |
+| `reddit2md_playwright.py` | The browser backend: load, expand, extract, follow continuation pages, report coverage. |
+| `reddit2md.py` | Command line, the shared Markdown converter, and the legacy JSON backend. |
+| `server.py` | The MCP server and its one tool. |
+| `web2md_project_instructions.txt` | What the reading model is told: how to call the tool and how to read its output. |
+| `article2md.py` | Scaffold for a second converter. Its fetch is a placeholder and its tool is not offered. |
+| `start-web2md.sh` | Starts the server and the tunnel on macOS. |
+| `tests/` | The test suite (section 6). |
+
+### Terms
+
+Each of these has one meaning in the rest of the document.
+
+- **Thread page.** The page at a thread's address: the post and the comments
+  Reddit shows with it.
+- **Loader.** A control on a page, such as "3 more replies" or "View more
+  comments", that brings more comments into the same page when clicked.
+- **Cut-off.** A point where Reddit stops showing a chain of replies on a page
+  and links to the rest. The tool's notes call these "continue this thread"
+  links.
+- **Continuation page.** The page such a link opens. It is one comment's own
+  page and holds that comment with the replies under it.
+- **Branch.** A comment with all the replies under it. A continuation page
+  holds one branch.
+- **Placeholder.** A deleted or removed comment that Reddit still shows because
+  replies hang under it.
+- **Coverage Notes.** The section after the comments in every result that says
+  how complete the capture is.
+
+## 4. How a scrape runs
+
+1. Check the address is a Reddit thread, a share link, or one comment's own
+   page.
+2. Open the page and note its address before touching anything on it.
+3. Make passes over the page: scroll to pull in lazy-loaded comments, click
+   the loaders, wait, count comments. Stop after two passes in a row that add
+   nothing.
+4. Read the post, its poll if it has one, and every comment out of the page as
+   a flat list. Each comment carries its own id and its parent's.
+5. Collect the links worth following (5.2), cut-offs first, and visit their
+   continuation pages one at a time, with a pause before each, merging what
+   each adds by id.
+6. Build the tree from parent ids, write the Markdown, and append the Coverage
+   Notes and the log.
+
+A scrape of a 180-comment thread takes about 75 seconds, and one of a
+400-comment thread about three minutes. A 1,000-comment thread does not fit in
+one call (5.6).
+
+### How it behaves toward Reddit
+
+- It reads public thread pages as a logged-out visitor. It has no account,
+  cookie or API key, and it does not post, vote or sign in.
+- It loads one page at a time and pauses before each continuation page, two
+  seconds by default. The 400-comment scrape above was 33 page loads over three
+  minutes.
+- The browser reports itself as desktop Chrome. Since a block in June 2026 the
+  properties that mark a browser as automated are also hidden
+  ([`68cbb29`][68cbb29]). That does nothing against a block by address.
+- When Reddit refuses a page (HTTP 429 or 403, a block page, a CAPTCHA or a
+  login wall) the scrape stops there and reports the refusal, and its note
+  tells the reader not to run it again right away. The scraper does not solve
+  CAPTCHAs, sign in, change its address or retry a refused page.
+- During development, live pages are loaded one at a time and sparingly. The
+  tests use no network.
+
+## 5. Decisions, and what each rests on
+
+Each decision ends with the commits that carry it.
+
+### 5.1 Completeness is stated in fixed phrases
+
+Every result carries exactly one of three phrases: `all expansion controls
+exhausted`, `expansion incomplete (...)`, or `depth expansion not requested`.
+The reading model is told to trust the phrase over the count, because the
+count Reddit reports and the count captured disagree in both directions. One
+thread came back 69 of 72, complete: Reddit counts comments no page renders.
+Another came back 267 of 231, complete: Reddit leaves deleted comments out of
+its count, and 41 of them were still in the tree as placeholders. The note now
+says so in those words, because a model given "267 of 231" and no reason
+invented one.
+
+Commits: [`3c44279`][3c44279], [`06cafda`][06cafda].
+
+### 5.2 A page load is spent only on a real cut-off
+
+Reddit gives every comment that has replies a hidden link to its own page. The
+first trial followed all of them: 35 page loads for a 72-comment thread, and it
+ran out of time. A link is now followed only if Reddit shows it, or if the
+comment it points to has none of its replies on the page. Same thread
+afterwards: 4 page loads, 41 seconds.
+
+Commits: [`b8c66bb`][b8c66bb].
+
+### 5.3 A continuation page expands only what is new
+
+A continuation page shows again, collapsed, branches the thread page already
+delivered. The second trial spent 62 seconds on one such page and added
+nothing. On a continuation page the scraper now expands and queues only what
+hangs off the comment the page is for, or off comments it has not seen. That
+thread went from hitting the budget to finishing in 166 seconds.
+
+Commits: [`ca180e2`][ca180e2].
+
+### 5.4 Cut-offs are visited first, and the walk stops at a refusal
+
+Real cut-offs are visited before links Reddit merely shows beside replies that
+are there, so a run that runs out of time has spent it where comments were
+likeliest. If Reddit refuses a page (HTTP 429 or 403, a block page, a login
+wall) the walk ends there. Asking for the remaining pages one after another
+could turn a short block into a long one. The note then tells the reader not to
+run the thread again right away.
+
+Commits: [`ca180e2`][ca180e2].
+
+### 5.5 One wait per page for a quiet network
+
+Each pass waits for the page's network to go quiet. The browser signals that
+once per page load. When a request never finishes, the signal never comes, and
+every pass waited ten seconds for nothing: one scrape took 79 seconds instead
+of 39. After the first time-out on a page, the scraper stops waiting for the
+network there.
+
+Commits: [`3302d88`][3302d88].
+
+### 5.6 One call per turn, and a partial result that lists what it lacks
+
+In version 1 a scrape gets one call and one budget. A 994-comment thread needs
+about 44 continuation pages and 260 seconds or more; it gets 210. It comes
+back with 922 comments, the phrase `expansion incomplete (hit the 210s time
+budget; 10 'continue this thread' page(s) left unvisited)`, and a list headed
+`Pages not loaded` that gives each page's address and whose comment it hangs
+under.
+
+The address of a continuation page can be given to the tool by itself. The
+tool then returns that branch and reports it as a branch. So the missing parts
+can be opened by hand, or fetched one at a time in a later turn if the user
+asks. The model is told not to do that unasked.
+
+Carrying a scrape on across a second call, with the server keeping its
+progress, is the fuller answer and is left for later (section 10).
+
+Commits: [`42ff2dc`][42ff2dc], [`dc0a152`][dc0a152].
+
+### 5.7 One scrape at a time
+
+The server holds one warm browser and runs one scrape in it. A call that
+arrives while another is running waits, and the wait counts against its own
+budget, because Claude has been counting since the call was made. With less
+than 30 seconds left it fails at once with `server busy`.
+
+Commits: [`6254e39`][6254e39].
+
+### 5.8 Mark what is not read
+
+The tool reads text. An image, GIF or video in a comment, and a post that is an
+image, a gallery, a video or a link, used to vanish. Each now leaves a marker
+with its address where it stood, and the Coverage Notes count them. The reader
+decides whether to open them.
+
+Labels follow the same rule of evidence. `[deleted]` is written only where
+Reddit flags the comment as deleted. A comment with nothing in it is labelled
+`[no text captured]`. It used to be labelled `[removed]`, which claimed more
+than the scraper knew.
+
+Commits: [`b326942`][b326942].
+
+### 5.9 Only controls are clicked, and the page has to stay the thread
+
+Controls are found by their words. On the fourth trial Reddit's rail of related
+posts held one titled "when reddit says theres more comments than there is on a
+post", and the scraper clicked it. Reddit changed the page's address without
+loading a new page, and the result came back headed with another thread's
+address. Three changes followed: a link that leads somewhere is never clicked,
+the thread's address is taken before anything is clicked, and a page whose
+post is not the thread that was opened is not used at all.
+
+Commits: [`934c415`][934c415], [`079677e`][079677e].
+
+### 5.10 Text as it was written
+
+Reddit's page source indents its markup, and that indentation reached the
+Markdown: 157 of 330 lines of text on five live pages began with six spaces.
+It is dropped. A numbered list keeps its numbers, taken from where the page
+says the list starts. A table is a Markdown table. Whatever else a list item
+holds is set in under it, which is what stops an inner list's numbers being
+read as the outer list's.
+
+Commits: [`3f7c60c`][3f7c60c], [`2b75779`][2b75779], [`a6f6bcd`][a6f6bcd].
+
+### 5.11 The reading model's instructions live with the code
+
+How Claude should call the tool and read its output is a file in the repo. Its
+first line is the date and time it was last edited. A test checks that every
+phrase the instructions tell the model to look for is one the code still
+produces, so the two cannot drift apart unnoticed.
+
+Commits: [`f2271ee`][f2271ee].
+
+### 5.12 A log per call, and a line per call in the server's window
+
+Each result carries the log of its own scrape, kept apart from any call running
+beside it. The server also writes one line when a call starts and one when it
+ends, with the time taken and the outcome. That record exists because a result
+was once lost between the server and the model, and nothing could say whether
+the scrape had run.
+
+Commits: [`26b9c70`][26b9c70], [`f0d3fa3`][f0d3fa3].
+
+### 5.13 A poll is written as the page shows it
+
+A post's poll is read from the page as a visitor who has not voted sees it.
+Once the poll has closed, each option is written with its votes and its share
+of the total. The page prints rounded figures such as "6.5K"; the exact counts
+are in its markup and those are the ones used. While a poll is open, Reddit
+shows such a visitor the options, the votes cast so far and the closing time,
+with no votes per option. The Markdown then lists the options without numbers
+and says why. Writing 0 beside each option would have stated something the
+page does not say.
+
+Commits: [`d5a0402`][d5a0402].
+
+### 5.14 A result's size is measured
+
+Claude's connector takes a result of about 150,000 characters, and its
+documentation does not say what happens to a larger one. Nothing in the tool
+trims a result. Each result's log ends with the length of the whole result in
+characters, and the server's closing line for the call gives the same number.
+The reading model is told to give the figure in every report. That line is
+the last thing in a result, so the model is also told that a result without it
+did not arrive whole. No result has yet been large enough to show whether that
+happens.
+
+Measured so far: an 840-comment thread of short answers came to 84,000
+characters, a 395-comment discussion to 71,000, and one page of 35 long
+comments to 19,000. At that last density roughly 300 comments reach the limit,
+and a scrape can collect that many inside its time budget. What to do with
+such a result is not decided (section 11).
+
+Commits: [`d359006`][d359006], [`ea7de19`][ea7de19].
+
+### 5.15 The tool's structure and people's text do not share a marker
+
+A result has two layers. The structure is the tool's: the title, the comment
+tree as nested `-` bullets that each open with an author and a score, and the
+sections of notes after the last comment. The text inside is what people wrote,
+converted from Reddit's rendered page into a small part of Markdown:
+paragraphs, links, emphasis, quotes, code, lists and tables. Struck-out text,
+superscripts and spoilers keep the marks they are typed with on Reddit
+(`~~ ~~`, `^( )` and `>! !<`); they used to come through as plain words, so
+that what a commenter had crossed out read as what they stood by. A heading in
+a comment comes through as plain words and a rule is dropped, so neither can
+pass for one of the tool's headings or separators, and a comment's text is
+always set in under its author.
+
+The two layers shared one marker, the `-` bullet. A list that closed a comment
+stood at the indent of the replies under it and ran on into them as one list.
+On the fifth trial a commenter's source line, which Reddit had made a list of
+one item, read as a reply. A list someone wrote is now bulleted with `*`, which
+starts a new list to a Markdown reader, and every `-` in the tree opens a
+comment. Converting people's text to plain text instead would have lost the
+quotes, links and tables, and a plain line that begins with a dash would still
+be a list item wherever the Markdown is rendered.
+
+Commits: [`9e7f4c4`][9e7f4c4], [`557920d`][557920d].
+
+## 6. Testing
+
+There are about 500 tests and none of them reaches the network.
+
+- **Plain unit tests** for the Coverage Notes, the tree, the command line, the
+  server's contract and the launcher.
+- **The real scraper in a real browser against a fake Reddit.** The test
+  answers every request the browser makes. The fake pages copy the markup of
+  live pages, down to the line breaks, and say so where a case was not met
+  live.
+- **Saved copies of live pages**, used while developing: the old and new
+  extraction are run against the same saved page and compared. The indentation
+  change was checked this way on 160 comment and post bodies.
+
+Most faults were reproduced before the fix was made, on the live thread or on a
+saved copy of its page. For some fixes the new tests were first run against the
+old code to see them fail. That was not done for every test, and several tests
+cover cases never met live, such as a page replaced by another thread
+mid-scrape. GitHub runs the whole suite, browser tests included, on every push.
+Live pages are loaded sparingly and one at a time.
+
+## 7. How it was built: the trial loop
+
+1. I give a Claude project a thread. It calls the tool, audits the result
+   against the instructions, and writes a summary with a scrape quality note.
+2. I paste that report to a coding agent working in the repository.
+3. The agent reproduces what the report describes, finds the cause, fixes it,
+   adds tests, and updates the README and the instructions if the output
+   changed.
+4. I decide what is in scope, restart the server, and run the thread again.
+
+| Trial | Thread | What came back | What it exposed | After the fix |
+| --- | --- | --- | --- | --- |
+| 1, 2026-11-14 | 72 comments | Out of time after 35 page loads | Hidden per-comment links followed as cut-offs | 4 page loads, 41 seconds, complete |
+| 2, 2026-11-16 | 231 comments | Out of time; one page took 62 seconds | Branches expanded a second time | 166 seconds, then 145, complete |
+| 3, 2026-11-16 | 179 comments | 178 captured, complete, 75 seconds | Nothing | |
+| 4, 2026-12-08 | 994 comments | 913 captured, wrong address in the header | A related-post link clicked as a control | 922 captured from 34 continuation pages, right address, the 10 pages left out listed |
+| 5, 2026-12-08 | 396 comments and a closed poll | 395 captured, complete, 187 seconds; the poll read with each option's votes | A list a commenter wrote is set with the same bullet as the replies under the comment | Such lists are bulleted with `*`; every `-` in the tree opens a comment (5.15) |
+
+## 8. Limits
+
+- **Blocks.** Reddit can refuse the server's address at any time. The tool
+  recognises a block and stops. It has no way to prevent one.
+- **Very large threads** come back incomplete (5.6).
+- **Result size** is measured and not limited (5.14).
+- **Images, GIFs and videos** are marked and not read (5.8).
+- **Open polls** show no votes per option (5.13).
+- **Markup.** Extraction follows Reddit's current page components and will need
+  attention when they change. The fake-Reddit tests document what it relies on.
+- **No sign-in on the server.** Anyone with its address can call it.
+- **article2md** is a scaffold only.
+
+## 9. What I would change
+
+- **How controls are found.** The scraper picks what to click by a control's
+  words, and 5.9 shows what that cost. Every control that has mattered so far
+  is a button inside one kind of element in Reddit's markup. Selecting by that
+  element would be narrower than matching text.
+- **The time budget belongs to one client.** The 210 seconds comes from
+  Claude's 240. Another client needs another number, and a scrape cannot
+  outlast the call that started it. Keeping a scrape's progress on the server
+  (section 10) would remove that tie.
+- **One large module.** The browser backend is about 2,000 lines in one file:
+  the script that reads the page, the expansion passes, the walk over
+  continuation pages and the coverage report. Split into modules, each could
+  be read and tested alone.
+
+## 10. Later
+
+- Continue a scrape on a second call (5.6).
+- A small tool that lets the model view one marked image when asked.
+- Moving to version 2 of the MCP Python package (pinned below 2 for now).
+- A sign-in in front of the server, and a firewall rule limiting it to Claude's
+  addresses.
+
+## 11. Not yet decided
+
+- What to do with a result larger than the client's limit (5.14).
+
+[3c44279]: https://github.com/joshuaonsc/web2md/commit/3c44279e1ac44b27d53e7d15f5b3ae9fd9f12b71
+[06cafda]: https://github.com/joshuaonsc/web2md/commit/06cafdad01765d1de37cb99e101ee4315cf6d5c8
+[b8c66bb]: https://github.com/joshuaonsc/web2md/commit/b8c66bb37e820233d142973f753875ae4729bf1e
+[ca180e2]: https://github.com/joshuaonsc/web2md/commit/ca180e2ebce17ed5fd865599af2bc8f32f082da4
+[3302d88]: https://github.com/joshuaonsc/web2md/commit/3302d88865c98f7a95439b25bb58be21c359d9b0
+[42ff2dc]: https://github.com/joshuaonsc/web2md/commit/42ff2dc451583538632085e659576301313e5059
+[dc0a152]: https://github.com/joshuaonsc/web2md/commit/dc0a1522986b2e91d2327a4d15d3673843f9cb99
+[6254e39]: https://github.com/joshuaonsc/web2md/commit/6254e39982b4fac96435c56fdb309aead18de869
+[b326942]: https://github.com/joshuaonsc/web2md/commit/b326942baeb83bb8d8fb939abc50fe5cd8b05c85
+[934c415]: https://github.com/joshuaonsc/web2md/commit/934c415fe56541c7f7f61ae838da41ea26d72e0b
+[079677e]: https://github.com/joshuaonsc/web2md/commit/079677e65faa491a4cdf31941131de4d8cbf3774
+[3f7c60c]: https://github.com/joshuaonsc/web2md/commit/3f7c60c5b140960532d7c61d36b54adf075b903f
+[2b75779]: https://github.com/joshuaonsc/web2md/commit/2b757794329bd5fc50bda33d20b79f050905aca8
+[a6f6bcd]: https://github.com/joshuaonsc/web2md/commit/a6f6bcd997345c66b4dac11db114d092b18955e4
+[f2271ee]: https://github.com/joshuaonsc/web2md/commit/f2271ee1df3cadc1a3c08fdbbc44fe8f0b606ea6
+[26b9c70]: https://github.com/joshuaonsc/web2md/commit/26b9c702a4f0f5374d9a175ab1294e9aa862417e
+[f0d3fa3]: https://github.com/joshuaonsc/web2md/commit/f0d3fa32282cd4a84fe865ebf86c25bdb73d7b3b
+[d5a0402]: https://github.com/joshuaonsc/web2md/commit/d5a0402a0a8c98a907c34e2ce6d376ac25db7123
+[ea7de19]: https://github.com/joshuaonsc/web2md/commit/ea7de190764fae1c12b8f03f81e1502a841c74ff
+[d359006]: https://github.com/joshuaonsc/web2md/commit/d359006e45fad2d8dde4dea9b66ac1c107d26a53
+[68cbb29]: https://github.com/joshuaonsc/web2md/commit/68cbb29bf59e12987e4828075dadf20f4c6d0121
+[557920d]: https://github.com/joshuaonsc/web2md/commit/557920dafe4dd1c433f8532d03fbd9a2036022c8
+[9e7f4c4]: https://github.com/joshuaonsc/web2md/commit/9e7f4c4648644a570efa76655c7dbc941e2fe3d1
