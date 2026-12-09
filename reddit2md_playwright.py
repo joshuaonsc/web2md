@@ -23,6 +23,7 @@ import re
 import sys
 import time
 from collections import Counter
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from reddit2md import Reddit2MdError, validate_url
@@ -329,6 +330,44 @@ _EXTRACT_JS = r"""
     ].join("\n");
   }
 
+  // A poll, as Reddit shows it to a visitor who has not voted. Once it has
+  // closed, every option stands beside its votes. While it is open the page
+  // gives the options, the votes cast so far in all, and when voting closes,
+  // but no votes per option.
+  function readPoll(el) {
+    const count = (n) => {
+      const value = parseInt((n && n.getAttribute("number")) || "", 10);
+      return Number.isFinite(value) ? value : null;
+    };
+    const head = el.firstElementChild;
+    const total = head ? head.querySelector("faceplate-number") : null;
+    const closes = el.querySelector("faceplate-timeago");
+    // Open: each option is a radio button.
+    const options = [...el.querySelectorAll("faceplate-radio-input")].map(
+      (radio) => ({ text: clean(radio.textContent || ""), votes: null })
+    );
+    if (!options.length) {
+      // Closed: each option is the block around one vote count, the block
+      // being as much of the page as holds that count and no other.
+      for (const number of el.querySelectorAll("faceplate-number")) {
+        if (number === total) continue;
+        let block = number;
+        while (block.parentElement && block.parentElement !== el &&
+               block.parentElement.querySelectorAll("faceplate-number").length === 1) {
+          block = block.parentElement;
+        }
+        const label = block.querySelector("span");
+        options.push({ text: clean(label ? label.textContent || "" : ""), votes: count(number) });
+      }
+    }
+    return {
+      closed: /\bpoll closed\b/i.test(head ? head.textContent || "" : ""),
+      total: count(total),
+      closes: closes ? closes.getAttribute("ts") || "" : "",
+      options: options.filter((option) => option.text),
+    };
+  }
+
   // One comment's or post's body as Markdown, with a count of what was marked
   // in it: {text, media: {image: n, gif: n, video: n}}.
   function read(node) {
@@ -374,6 +413,7 @@ _EXTRACT_JS = r"""
     const pages = [
       ...postEl.querySelectorAll('gallery-carousel li[slot^="page-"]'),
     ].filter((li) => !li.closest("shreddit-comment"));
+    const pollEl = postEl.querySelector("shreddit-post-poll");
     post = {
       id: (postEl.getAttribute("id") || "").replace(/^t3_/, ""),
       title: (titleEl ? titleEl.textContent : "").trim(),
@@ -385,6 +425,7 @@ _EXTRACT_JS = r"""
       created: postEl.getAttribute("created-timestamp") || "",
       selftext: body.text,
       body_media: body.media,
+      poll: pollEl ? readPoll(pollEl) : null,
       // What kind of post it is ("text", "image", "gallery", "video", "gif",
       // "link", ...) and what it points at: the picture, the video, the
       // article. Missing on a post its author deleted.
@@ -718,12 +759,58 @@ def _post_markers(post):
     return lines
 
 
+def _poll_block(poll):
+    """A post's poll as Markdown, or "" if the post has none.
+
+    Laid out as the JSON backend laid polls out ("**Poll** — N votes total",
+    then an option to a line with its votes and share). A poll that is still
+    open gives a visitor no votes per option, so there the options stand alone
+    and a closing line says why.
+    """
+    options = [o for o in (poll or {}).get("options") or [] if o.get("text")]
+    if not options:
+        return ""
+    counted = all(isinstance(o.get("votes"), int) for o in options)
+    total = poll.get("total")
+    if not isinstance(total, int):
+        total = sum(o["votes"] for o in options) if counted else None
+    closed = bool(poll.get("closed")) or counted
+    head = "**Poll**"
+    if total is not None:
+        head += f" — {total} votes {'total' if closed else 'so far'}"
+    lines = [head, ""]
+    for option in options:
+        if counted:
+            share = (option["votes"] / total * 100) if total else 0
+            lines.append(f"- {option['text']} — {option['votes']} ({share:.1f}%)")
+        else:
+            lines.append(f"- {option['text']}")
+    lines.append("")
+    if closed:
+        lines.append("*Voting closed*")
+    else:
+        when = ""
+        try:
+            closes = datetime.strptime(poll.get("closes") or "", "%Y-%m-%dT%H:%M:%S.%f%z")
+            when = closes.astimezone(timezone.utc).strftime(": %Y-%m-%d %H:%M UTC")
+        except ValueError:
+            pass
+        lines.append(
+            f"*Voting closes{when}. Reddit does not show a visitor the votes per "
+            "option while a poll is open.*"
+        )
+    return "\n".join(lines)
+
+
 def _post_body(post):
-    """The post's body for the Markdown: its markers, then its text."""
+    """The post's body for the Markdown: its markers, its text, then its poll."""
     parts = _post_markers(post)
     text = (post.get("selftext") or "").strip()
     if text:
         parts.append(text)
+    poll = _poll_block(post.get("poll"))
+    if poll:
+        parts.append(poll)
     return "\n\n".join(parts) if parts else NO_POST_TEXT_LABEL
 
 
