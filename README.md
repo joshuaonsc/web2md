@@ -6,6 +6,8 @@ web2md currently has one working converter, **reddit2md**, which turns a Reddit 
 
 A second converter, `article2md` (article pages), is scaffolded but not implemented: its fetch is a placeholder, and the server does not offer its tool until that is written. The note at the top of `article2md.py` says what is in place.
 
+[DESIGN.md](DESIGN.md) records why it is built the way it is: the constraints, each design decision with the commits that carry it, a sample result, and the trials that led to them.
+
 > **2026-05-31 migration note.** Reddit disabled unauthenticated access to its `.json` endpoints at the CDN level (every request now returns HTTP 403 "blocked by network security"), and new OAuth app registration is gated behind a manual approval process. reddit2md now defaults to a **Playwright backend** that renders the standard thread page in headless Chromium and scrapes the DOM. The legacy HTTP/JSON backend is preserved behind `--backend json` (CLI) / `backend="json"` (MCP) in case Reddit rolls the lockdown back — it is faster and lighter when it works. Both backends feed the same markdown converter, so output is identical regardless of source.
 
 ## Features
@@ -100,6 +102,8 @@ playwright install chromium
 python server.py                          # serves streamable-http on 0.0.0.0:3000
 ```
 
+The server has **no sign-in**: it answers any caller that can reach it. Read the first item under [Limitations](#limitations) before you give it a public address.
+
 The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. Each scrape is bounded by a soft time budget (default 210s, override with the `REDDIT2MD_MAX_RUNTIME` env var; `0` disables) so a deep-link-heavy thread returns partial data with an *expansion incomplete* note instead of being killed by the client's request timeout. Claude's connector allows a tool call 240 seconds and discards a late result whole; the budget only stops between steps, so the default sits below that limit by the longest single step plus delivery time. Keep any override under your client's limit by the same margin. The pause before each "continue this thread" page follows the call's `delay` unless the `REDDIT2MD_NAV_DELAY` env var sets it separately (seconds; `0` removes the pause).
 
 The server runs **one scrape at a time**. A call that arrives while another is running waits for it, and the wait comes out of the waiting call's own time budget, because its client has been counting since the call was made. Such a call comes back with whatever it had time to collect and an *expansion incomplete* note that names the wait, or, when less than 30 seconds of its budget remain once the browser is free, fails at once with a `server busy` message. For complete results, send one thread at a time.
@@ -149,6 +153,7 @@ Informational lines may appear *in addition to* the marker, never instead of it:
 
 ## Limitations
 
+- **The MCP server has no sign-in.** It listens on every network interface (`0.0.0.0:3000`) and answers any caller, so anyone who can reach it can make it load Reddit threads from your connection. It accepts only Reddit thread addresses, and it returns only what those pages show. If you put it behind a tunnel or any other public address, treat that address as a secret and do not publish it. A bearer token that the server checks on every call is planned (see [DESIGN.md](DESIGN.md)).
 - **Playwright is slower per page.** A headless render is ~3–10 s per thread versus ~200 ms for the old JSON fetch, and `--expand-deep` loads a full extra page for each "continue this thread" continuation. Focused continuation pages use a lighter, faster settle than the main feed, so even 30+ deep-link threads stay manageable; `--max-runtime` (and the MCP server's 210s default) caps the worst case by returning partial data with an *expansion incomplete* note rather than running unbounded. The MCP server keeps one warm Chromium across calls to avoid cold-starts.
 - **DOM scraping is markup-dependent.** Extraction targets Reddit's current `<shreddit-*>` web components. If Reddit ships a markup change, the selectors in `reddit2md_playwright.py` may need updating; a failed render surfaces as a structured error or an empty/partial result with notes, not silent garbage.
 - **Bot detection.** If Reddit serves a login wall, CAPTCHA, or "blocked by network security" interstitial, the Playwright backend detects it and returns a structured failure rather than garbage HTML. The browser is launched with light headless-fingerprint hardening, but a block here is **IP/session-level, upstream of the browser** — it is not fixable by `--delay`/`--buffer` or an immediate retry (which can escalate it). It tends to be intermittent; retry later, from a different network, or via an authenticated/proxied egress. A refusal on the thread page itself fails the scrape; a refusal on a "continue this thread" page ends the walk there, and the scrape returns what it has with an *expansion incomplete* note.
