@@ -86,6 +86,65 @@ Each of these has one meaning in the rest of the document.
 - **Coverage Notes.** The section after the comments in every result that says
   how complete the capture is.
 
+### What a result looks like
+
+This is a whole result, the tool's own output for a small made-up thread
+served to the scraper from memory. It shows the two layers of 5.15, the
+completeness phrase of 5.1 in the Coverage Notes, and the result's length on
+its last line (5.14). A test regenerates it and fails if this copy no longer
+matches what the tool writes.
+
+````text
+# The ridge or the lake first?
+
+<https://www.reddit.com/r/test/comments/p1/title/>
+
+*u/weekend_planner in r/test — 5 pts, 5 comments*
+
+*Recorded: 2026-12-09T20:59:37-06:00*
+
+Two days and one car. Which would you do first?
+
+---
+## Comments
+
+- **u/ridge_first** (41): The ridge. Start before seven and you have it to yourself.
+  - **u/lake_person** (12):
+
+    > Start before seven
+
+    Two things to know:
+
+    * the gate opens at six
+    * the car park is full by eight
+    - **u/ridge_first** (5): Fair. ~~Seven~~ six, then.
+
+- **u/mapnerd** (8): The view from the top:
+
+  [image](https://preview.redd.it/a-fake-thread-v0-ridge.jpeg?width=4032&format=pjpg&auto=webp&s=c15eb926e8dd)
+
+- **u/[deleted]** (2): Comment deleted by user
+
+
+---
+## Coverage Notes
+
+- Marked but not read: 1 image in comments. Each is marked where it appears, as [image](url), [gif](url), [video](url) or [link: site](url).
+- 5 comments captured of 5 reported; all expansion controls exhausted (no 'more replies', 'load more', or 'continue this thread' deep-links remaining). Capture complete.
+
+---
+## Processing Log
+```
+[load] cycle 1: 5 comments in DOM, clicked 0 stub(s)
+[load] cycle 2: 5 comments in DOM, clicked 0 stub(s)
+[load] cycle 3: 5 comments in DOM, clicked 0 stub(s)
+[main] thread page: 5 comments (1.4s)
+[deeplink] main page: 0 cutoff page(s) and 0 partly shown thread(s) to load
+[done] 5 comments, 0 continuation page(s), 1.4s
+[size] this result: 1467 characters, log included
+```
+````
+
 ## 4. How a scrape runs
 
 1. Check the address is a Reddit thread, a share link, or one comment's own
