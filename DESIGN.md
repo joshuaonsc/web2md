@@ -366,6 +366,7 @@ Live pages are loaded sparingly and one at a time.
 | 3, 2026-11-16 | 179 comments | 178 captured, complete, 75 seconds | Nothing | |
 | 4, 2026-12-08 | 994 comments | 913 captured, wrong address in the header | A related-post link clicked as a control | 922 captured from 34 continuation pages, right address, the 10 pages left out listed |
 | 5, 2026-12-08 | 396 comments and a closed poll | 395 captured, complete, 187 seconds; the poll read with each option's votes | A list a commenter wrote is set with the same bullet as the replies under the comment | Such lists are bulleted with `*`; every `-` in the tree opens a comment (5.15) |
+| 6, 2026-12-09 | 177 comments and an open poll | 173 captured, complete, 88 seconds; the poll read as open, with its options, the votes so far and its closing time | Nothing | |
 
 ## 8. Limits
 
@@ -373,11 +374,15 @@ Live pages are loaded sparingly and one at a time.
   recognises a block and stops. It has no way to prevent one.
 - **Very large threads** come back incomplete (5.6).
 - **Result size** is measured and not limited (5.14).
-- **Images, GIFs and videos** are marked and not read (5.8).
+- **Images, GIFs and videos** are marked and not read (5.8). Describing them
+  inside a scrape would take a model call for each, in a call with a fixed
+  time budget and for a number of images nobody knows in advance. The marker's
+  address is what the tool offers.
 - **Open polls** show no votes per option (5.13).
 - **Markup.** Extraction follows Reddit's current page components and will need
   attention when they change. The fake-Reddit tests document what it relies on.
-- **No sign-in on the server.** Anyone with its address can call it.
+- **No sign-in on the server.** Anyone with its address can call it. A bearer
+  token is planned (section 10).
 - **article2md** is a scaffold only.
 
 ## 9. What I would change
@@ -397,11 +402,13 @@ Live pages are loaded sparingly and one at a time.
 
 ## 10. Later
 
+- **A bearer token, planned for version 2.** The server will refuse any call
+  that does not carry a token it knows. Hosted Claude reaches the server from
+  Anthropic's machines, so a credential tied to one device would not work, and
+  a rule limiting callers to Anthropic's addresses would shut out every other
+  client. A token the caller sends in a header works with any of them.
 - Continue a scrape on a second call (5.6).
-- A small tool that lets the model view one marked image when asked.
 - Moving to version 2 of the MCP Python package (pinned below 2 for now).
-- A sign-in in front of the server, and a firewall rule limiting it to Claude's
-  addresses.
 
 ## 11. Not yet decided
 
