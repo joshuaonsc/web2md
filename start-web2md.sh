@@ -64,6 +64,8 @@ server)
 tunnel)
     [[ -n "$tunnel" ]] ||
         die "WEB2MD_TUNNEL is empty in .env, so there is no tunnel to run."
+    # The server's token is the server's business; the tunnel does not get it.
+    unset WEB2MD_TOKEN
     exec cloudflared tunnel run "$tunnel"
     ;;
 "")

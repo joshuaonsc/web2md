@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import hmac
 import io
 import os
 import contextlib
@@ -11,12 +12,129 @@ from urllib.parse import urlparse
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 import article2md
 from reddit2md import build_markdown, to_md, validate_url, Reddit2MdError, _append_notes
 from reddit2md_playwright import PlaywrightFetcher, fetch_playwright_async
 
-mcp = FastMCP("web2md", host="0.0.0.0", port=3000)
+# --------------------------------------------------------------------------- #
+# Who may call the server
+# --------------------------------------------------------------------------- #
+# The server used to listen on every network interface and answer any caller.
+# Reached through a tunnel, that meant anyone who learned its address could
+# make this machine run scrapes. Three settings, read from the environment
+# (the launcher passes on what .env sets), decide who is answered now:
+#
+#   WEB2MD_HOST   the interface to listen on. Default 127.0.0.1: this machine
+#                 only. A tunnel running on this machine still reaches it.
+#   WEB2MD_PORT   the port. Default 3000.
+#   WEB2MD_TOKEN  a secret. When set, every request has to carry it, and a
+#                 request without it gets HTTP 401.
+#
+# With no token and the default host, the MCP SDK also refuses any request that
+# was not addressed to this machine by name (its own protection for a server on
+# localhost). A request arriving through a tunnel carries the tunnel's public
+# name, so without a token it is refused: putting the server on a public
+# address takes a token. With a token that check is turned off, because the
+# token is then what decides, and the public name is one the server need not be
+# told.
+TOKEN_MIN_LENGTH = 16
+
+
+class SettingsError(Exception):
+    """A setting the server cannot start with, in words for whoever started it."""
+
+
+def _read_settings(env):
+    """(host, port, token) from the environment, or raise SettingsError."""
+    host = (env.get("WEB2MD_HOST") or "").strip() or "127.0.0.1"
+    port_text = (env.get("WEB2MD_PORT") or "").strip() or "3000"
+    if not port_text.isdigit() or not 0 < int(port_text) < 65536:
+        raise SettingsError(f"WEB2MD_PORT is {port_text!r}; it has to be a port number.")
+    token = (env.get("WEB2MD_TOKEN") or "").strip()
+    if token and len(token) < TOKEN_MIN_LENGTH:
+        # A short secret on a public address is worse than none: it reads as
+        # protection and is not. The message does not repeat the token.
+        raise SettingsError(
+            f"WEB2MD_TOKEN is {len(token)} characters long; use at least "
+            f"{TOKEN_MIN_LENGTH}. One way to make one: "
+            "python -c 'import secrets; print(secrets.token_urlsafe(32))'"
+        )
+    return host, int(port_text), token
+
+
+def _transport_security(token):
+    """What the SDK should check about where a request was addressed.
+
+    None leaves the SDK to its own rule: for a server on localhost, only
+    requests addressed to this machine by name are answered.
+    """
+    if token:
+        return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    return None
+
+
+class _RequireToken:
+    """Answer an HTTP request only if it carries the server's token.
+
+    Plain ASGI, wrapped around the whole app, so that nothing behind it is
+    reached without the token and the streamed replies of the MCP transport
+    pass through untouched. The token is accepted as "Authorization: Bearer
+    <token>", as the bare token in Authorization, or in X-API-Key or
+    X-Auth-Token: the header names MCP clients offer for a fixed credential.
+    """
+
+    HEADERS = (b"authorization", b"x-api-key", b"x-auth-token")
+    REFUSAL = b"A valid token is required.\n"
+
+    def __init__(self, app, token):
+        self._app = app
+        self._token = token.encode()
+
+    def _presented(self, scope):
+        for name, value in scope.get("headers") or ():
+            if name.lower() not in self.HEADERS:
+                continue
+            value = value.strip()
+            if name.lower() == b"authorization" and value[:7].lower() == b"bearer ":
+                value = value[7:].strip()
+            yield value
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            # Start-up and shut-down messages for the app, not a caller.
+            await self._app(scope, receive, send)
+            return
+        # Every value offered is compared, in time that does not depend on how
+        # much of it was right.
+        allowed = False
+        for value in self._presented(scope):
+            allowed |= hmac.compare_digest(value, self._token)
+        if allowed:
+            await self._app(scope, receive, send)
+            return
+        await send({
+            "type": "http.response.start",
+            "status": 401,
+            "headers": [
+                (b"content-type", b"text/plain; charset=utf-8"),
+                (b"content-length", str(len(self.REFUSAL)).encode()),
+                (b"www-authenticate", b"Bearer"),
+            ],
+        })
+        await send({"type": "http.response.body", "body": self.REFUSAL})
+
+
+try:
+    _HOST, _PORT, _TOKEN = _read_settings(os.environ)
+except SettingsError as error:
+    sys.exit(f"error: {error}")
+
+mcp = FastMCP(
+    "web2md", host=_HOST, port=_PORT,
+    transport_security=_transport_security(_TOKEN),
+)
 
 # One warm Chromium browser/context for the whole server session. Lazily
 # launched on the first playwright-backed call and reused thereafter, so we pay
@@ -328,5 +446,31 @@ if article2md.IMPLEMENTED:
     register_article_tool(mcp)
 
 
+def build_app(token=None):
+    """The HTTP app clients talk to: the MCP endpoint at /mcp, behind the token
+    check when a token is set."""
+    token = _TOKEN if token is None else token
+    app = mcp.streamable_http_app()
+    return _RequireToken(app, token) if token else app
+
+
+def _who_is_answered(host, token):
+    """One line for the server's window saying who can call it as started."""
+    local = host in ("127.0.0.1", "localhost", "::1")
+    if token:
+        return "a token is set: only callers that present it are answered"
+    if local:
+        return ("no token is set: only callers on this machine are answered "
+                "(set WEB2MD_TOKEN to use it through a tunnel)")
+    return ("NO TOKEN IS SET and the server is not limited to this machine: "
+            "anyone who can reach it is answered")
+
+
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
+    import uvicorn
+
+    _announce(f"listening on {_HOST}:{_PORT}; {_who_is_answered(_HOST, _TOKEN)}")
+    uvicorn.run(
+        build_app(), host=_HOST, port=_PORT,
+        log_level=mcp.settings.log_level.lower(),
+    )

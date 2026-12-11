@@ -99,14 +99,34 @@ python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/
 ```bash
 pip install -r requirements-server.txt   # installs mcp on top of requirements.txt
 playwright install chromium
-python server.py                          # serves streamable-http on 0.0.0.0:3000
+python server.py                          # serves streamable-http on 127.0.0.1:3000
 ```
 
-The server has **no sign-in**: it answers any caller that can reach it. Read the first item under [Limitations](#limitations) before you give it a public address.
+By default the server answers only callers on the same machine. Giving it a public address takes a token: see [Who can call the server](#who-can-call-the-server).
 
 The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. Each scrape is bounded by a soft time budget (default 210s, override with the `REDDIT2MD_MAX_RUNTIME` env var; `0` disables) so a deep-link-heavy thread returns partial data with an *expansion incomplete* note instead of being killed by the client's request timeout. Claude's connector allows a tool call 240 seconds and discards a late result whole; the budget only stops between steps, so the default sits below that limit by the longest single step plus delivery time. Keep any override under your client's limit by the same margin. The pause before each "continue this thread" page follows the call's `delay` unless the `REDDIT2MD_NAV_DELAY` env var sets it separately (seconds; `0` removes the pause).
 
 The server runs **one scrape at a time**. A call that arrives while another is running waits for it, and the wait comes out of the waiting call's own time budget, because its client has been counting since the call was made. Such a call comes back with whatever it had time to collect and an *expansion incomplete* note that names the wait, or, when less than 30 seconds of its budget remain once the browser is free, fails at once with a `server busy` message. For complete results, send one thread at a time.
+
+### Who can call the server
+
+Three settings decide it. Set them in the environment, or in `.env` when you use the launcher below.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `WEB2MD_TOKEN` | empty | A secret that every request has to carry. At least 16 characters; `python -c 'import secrets; print(secrets.token_urlsafe(32))'` makes one. |
+| `WEB2MD_HOST` | `127.0.0.1` | The interface to listen on. The default is this machine only; a tunnel running on the same machine still reaches it. |
+| `WEB2MD_PORT` | `3000` | The port. |
+
+What follows from them:
+
+- **No token (the default).** Only callers on the same machine are answered, and only when the request is addressed to it by name (`localhost` or `127.0.0.1`). A request that arrives through a tunnel carries the tunnel's public name and is refused with HTTP 421. This is the setting for a client that runs on the same machine.
+- **With a token.** A request is answered only if it carries the token, whatever name it was addressed to, so the server can sit behind a tunnel. Without the token the answer is HTTP 401. The token is accepted as `Authorization: Bearer <token>`, as the bare token in `Authorization`, or in `X-API-Key` or `X-Auth-Token`. It is never accepted in the address.
+- **`WEB2MD_HOST=0.0.0.0` and no token.** The server answers anyone who can reach it, as it did before version 2. The server says so in its window when it starts. Use it only on a network you trust.
+
+When the server starts it writes one line saying which of these applies.
+
+To use a token with Claude, add the connector with a request header: choose the header name `authorization` and enter `Bearer <your token>` as its value. Claude sends the value exactly as entered. A connector's authentication cannot be edited afterwards, so a connector that was added without the header has to be removed and added again.
 
 ### Launcher (macOS)
 
@@ -153,7 +173,7 @@ Informational lines may appear *in addition to* the marker, never instead of it:
 
 ## Limitations
 
-- **The MCP server has no sign-in.** It listens on every network interface (`0.0.0.0:3000`) and answers any caller, so anyone who can reach it can make it load Reddit threads from your connection. It accepts only Reddit thread addresses, and it returns only what those pages show. If you put it behind a tunnel or any other public address, treat that address as a secret and do not publish it. A bearer token that the server checks on every call is planned (see [DESIGN.md](DESIGN.md)).
+- **The token is one shared secret.** Whoever holds it can call the server and make it load Reddit threads from your connection; there are no separate users and nothing records who called. It accepts only Reddit thread addresses, and it returns only what those pages show. Keep the token out of anything you publish, and change it (then add the connector again) if it may have leaked. See [Who can call the server](#who-can-call-the-server).
 - **Playwright is slower per page.** A headless render is ~3–10 s per thread versus ~200 ms for the old JSON fetch, and `--expand-deep` loads a full extra page for each "continue this thread" continuation. Focused continuation pages use a lighter, faster settle than the main feed, so even 30+ deep-link threads stay manageable; `--max-runtime` (and the MCP server's 210s default) caps the worst case by returning partial data with an *expansion incomplete* note rather than running unbounded. The MCP server keeps one warm Chromium across calls to avoid cold-starts.
 - **DOM scraping is markup-dependent.** Extraction targets Reddit's current `<shreddit-*>` web components. If Reddit ships a markup change, the selectors in `reddit2md_playwright.py` may need updating; a failed render surfaces as a structured error or an empty/partial result with notes, not silent garbage.
 - **Bot detection.** If Reddit serves a login wall, CAPTCHA, or "blocked by network security" interstitial, the Playwright backend detects it and returns a structured failure rather than garbage HTML. The browser is launched with light headless-fingerprint hardening, but a block here is **IP/session-level, upstream of the browser** — it is not fixable by `--delay`/`--buffer` or an immediate retry (which can escalate it). It tends to be intermittent; retry later, from a different network, or via an authenticated/proxied egress. A refusal on the thread page itself fails the scrape; a refusal on a "continue this thread" page ends the walk there, and the scrape returns what it has with an *expansion incomplete* note.

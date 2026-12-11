@@ -26,6 +26,7 @@ REPORT = (
     'echo "cwd=$(pwd)"\n'
     'echo "activated=${FAKE_VENV_ACTIVE:-no}"\n'
     'echo "budget=${REDDIT2MD_MAX_RUNTIME:-unset}"\n'
+    'echo "token=${WEB2MD_TOKEN:-unset}"\n'
 )
 
 
@@ -91,7 +92,23 @@ def test_server_mode_activates_the_virtualenv_and_passes_settings_on(box):
         f"cwd={box.root.resolve()}",
         "activated=yes",
         "budget=180",
+        "token=unset",
     ]
+
+
+def test_the_server_gets_the_token_and_the_tunnel_does_not(box):
+    # Everything .env sets is passed on to the server. The token is the one
+    # thing the tunnel's own process is not given.
+    box.env_file(f'WEB2MD_VENV="{box.venv}"\nWEB2MD_TUNNEL=t\n'
+                 'WEB2MD_TOKEN=made-up-token-for-this-test\n')
+    box.program("cloudflared")
+    server_run = box.run("server")
+    assert server_run.returncode == 0, server_run.stderr
+    assert "token=made-up-token-for-this-test" in server_run.stdout.splitlines()
+    tunnel_run = box.run("tunnel")
+    assert tunnel_run.returncode == 0, tunnel_run.stderr
+    assert tunnel_run.stdout.splitlines()[0] == "cloudflared[tunnel][run][t]"
+    assert "token=unset" in tunnel_run.stdout.splitlines()
 
 
 def test_server_mode_keeps_the_machine_awake_where_it_can(box):
