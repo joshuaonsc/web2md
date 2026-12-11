@@ -1,6 +1,7 @@
 # web2md: design notes
 
-These notes describe version 1.0.
+These notes describe version 1.0 and what version 2 has added to it so far
+(5.16).
 
 web2md turns web pages into Markdown for a language model to read. It has one
 working converter, `reddit2md`, which turns a Reddit thread into a single
@@ -387,6 +388,27 @@ be a list item wherever the Markdown is rendered.
 
 Commits: [`9e7f4c4`][9e7f4c4], [`557920d`][557920d].
 
+### 5.16 A caller presents a token, and without one only this machine is answered
+
+Version 1 listened on every network interface and answered any caller, so
+anyone who learned the tunnel's address could make the machine run scrapes.
+Hosted Claude reaches the server from Anthropic's machines, so a credential
+tied to one device would not work, and a rule limiting callers to Anthropic's
+addresses would shut out every other client. A token the caller sends in a
+header works with any of them. The server now refuses a request that does not
+carry its token.
+
+It also listens on this machine only, and that change could not be made alone.
+For a server on localhost the MCP package refuses any request not addressed to
+the machine by name, and a request that arrives through a tunnel carries the
+tunnel's public name. Binding to localhost would have cut the tunnel off. The
+package's rule is kept when no token is set, which makes "no token" mean "this
+machine only" and makes a public address take a token. With a token the rule
+is switched off, because the token decides and the server need not be told its
+public name.
+
+Commits: [`6fa49c9`][6fa49c9].
+
 ## 6. Testing
 
 There are about 500 tests and none of them reaches the network.
@@ -440,8 +462,8 @@ Live pages are loaded sparingly and one at a time.
 - **Open polls** show no votes per option (5.13).
 - **Markup.** Extraction follows Reddit's current page components and will need
   attention when they change. The fake-Reddit tests document what it relies on.
-- **No sign-in on the server.** Anyone with its address can call it. A bearer
-  token is planned (section 10).
+- **One shared token.** Whoever holds it can call the server. There are no
+  separate users, and nothing records who called (5.16).
 - **article2md** is a scaffold only.
 
 ## 9. What I would change
@@ -461,11 +483,6 @@ Live pages are loaded sparingly and one at a time.
 
 ## 10. Later
 
-- **A bearer token, planned for version 2.** The server will refuse any call
-  that does not carry a token it knows. Hosted Claude reaches the server from
-  Anthropic's machines, so a credential tied to one device would not work, and
-  a rule limiting callers to Anthropic's addresses would shut out every other
-  client. A token the caller sends in a header works with any of them.
 - Continue a scrape on a second call (5.6).
 - Moving to version 2 of the MCP Python package (pinned below 2 for now).
 
@@ -496,4 +513,5 @@ Live pages are loaded sparingly and one at a time.
 [d359006]: https://github.com/joshuaonsc/web2md/commit/d359006e45fad2d8dde4dea9b66ac1c107d26a53
 [68cbb29]: https://github.com/joshuaonsc/web2md/commit/68cbb29bf59e12987e4828075dadf20f4c6d0121
 [557920d]: https://github.com/joshuaonsc/web2md/commit/557920dafe4dd1c433f8532d03fbd9a2036022c8
+[6fa49c9]: https://github.com/joshuaonsc/web2md/commit/6fa49c963ca0e09ec40679fea6f02e6302a4affe
 [9e7f4c4]: https://github.com/joshuaonsc/web2md/commit/9e7f4c4648644a570efa76655c7dbc941e2fe3d1
