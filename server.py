@@ -293,15 +293,21 @@ async def reddit_to_markdown(
 _ARTICLE_TITLE = "Article to Markdown"
 
 
-async def article_to_markdown(url: str) -> str:
-    """Convert an article page URL to markdown.
+async def article_to_markdown(
+    url: str, vault: str = article2md.DEFAULT_VAULT
+) -> str:
+    """Convert an article URL to Markdown through a public archive.
 
     Args:
         url: The article's web address (http or https).
+        vault: Archive provider to use. Currently only archive.is is supported;
+            it is also the default when this argument is omitted.
     """
     try:
         # A blocking fetch; run it off the event loop, like the json backend.
-        _, md = await asyncio.to_thread(article2md.build_markdown, url)
+        _, md = await asyncio.to_thread(
+            article2md.build_markdown, url, vault=vault
+        )
     except article2md.Article2MdError as e:
         # Flagged as an error in the protocol, with the reason after "FAILED:",
         # the same way reddit_to_markdown reports its failures.
@@ -321,9 +327,7 @@ def register_article_tool(app):
     )
 
 
-# article2md's fetch is still a placeholder. Until that module says it is
-# implemented, the tool stays out of the list clients see: a tool that can only
-# fail has no place in anyone's tool list.
+# The article tool stays out of the list until its fetch implementation is ready.
 if article2md.IMPLEMENTED:
     register_article_tool(mcp)
 

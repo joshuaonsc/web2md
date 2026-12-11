@@ -1,13 +1,14 @@
 [project]
 name = "web2md"
 version = "1.0"
-description = "Web pages to Markdown for archiving or LLM ingestion, as command-line converters and an MCP server. First converter: reddit2md (Reddit threads, via a headless-Chromium DOM scrape with a legacy JSON backend)."
+description = "Web pages to Markdown for archiving or LLM ingestion, as command-line converters and an MCP server. Converters include reddit2md for Reddit threads and article2md for archived articles."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { file = "LICENSE" }
 dependencies = [
     "playwright>=1.40",
     "requests>=2.31",
+    "trafilatura>=1.12.2,<2",
 ]
 
 [project.optional-dependencies]

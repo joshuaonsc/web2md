@@ -1,15 +1,10 @@
-"""article2md: turn an article page into Markdown.
+"""Fetch an archived article and turn it into Markdown.
 
-SCAFFOLD -- not a working tool yet. Everything around the fetch is in place: the
-URL check, the Markdown layout, this command line, and the `article_to_markdown`
-tool in server.py. The fetch itself, `fetch_article`, is a placeholder that
-always fails. To finish the module:
+The first supported vault is archive.is. The MCP tool and CLI accept a vault
+choice so additional providers can be added without changing the article
+result format. See article2md-integration-notes.md for the current scope.
 
-  1. write `fetch_article` (the only placeholder in this file);
-  2. set `IMPLEMENTED = True`;
-  3. restart server.py, which then offers the tool to its clients.
-
-Usage: python article2md.py URL [-o DIR]
+Usage: python article2md.py URL [-o DIR] [--vault archive.is]
 """
 
 import argparse
@@ -17,13 +12,27 @@ import ipaddress
 import re
 import socket
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urljoin, urlsplit
+
+import requests
+import trafilatura
 
 # server.py offers `article_to_markdown` to clients only while this is True, so
 # a tool that cannot work yet never appears in anyone's tool list.
-IMPLEMENTED = False
+IMPLEMENTED = True
+DEFAULT_VAULT = "archive.is"
+SUPPORTED_VAULTS = (DEFAULT_VAULT,)
+
+_ARCHIVE_ROOT = "https://archive.is/"
+_ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
+_REDIRECT_CODES = {301, 302, 303, 307, 308}
+_MAX_REDIRECTS = 5
+_MAX_FETCH_SECONDS = 180
+_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+_MAX_BODY_CHARS = 140_000
 
 
 class Article2MdError(Exception):
@@ -136,37 +145,176 @@ def validate_url(url, allow_local=False):
         )
 
 
-def fetch_article(url):
-    """PLACEHOLDER: fetch one article and return it as a dict.
+def _normalise_vault(vault):
+    """Return the provider name or raise a user-facing unsupported-vault error."""
+    if vault is None:
+        name = DEFAULT_VAULT
+    elif isinstance(vault, str):
+        name = vault.strip().lower() or DEFAULT_VAULT
+    else:
+        name = ""
+    if name not in SUPPORTED_VAULTS:
+        choices = ", ".join(SUPPORTED_VAULTS)
+        raise Article2MdError(
+            f"unsupported vault {vault!r}; currently supported: {choices}"
+        )
+    return name
 
-    Expected result:
-        title      headline (str)
-        body       the article text as Markdown (str); must not be empty
-        url        the address the text was actually read from (str, optional;
-                   defaults to the one that was asked for)
-        author     byline (str, optional)
-        site       publication name (str, optional)
-        published  publication date, as text (str, optional)
-        notes      remarks for the reader (list of str, optional), printed
-                   under "## Retrieval Notes" -- say here when the text is
-                   partial or was read from somewhere other than the page itself
 
-    Raise Article2MdError for anything the caller should see as a failure.
+def _archive_lookup_url(url):
+    """Build archive.is's lookup path without losing the article query string."""
+    return _ARCHIVE_ROOT + "newest/" + quote(url, safe=":/%")
 
-    What the surrounding code leaves to this function:
-      - Time. Claude waits 240 seconds for a tool call and discards a late
-        result whole (see the time-budget note in server.py). Give up, with an
-        Article2MdError, well inside that.
-      - Size. Claude accepts roughly 150,000 characters per tool result.
-      - Redirects. Put every address the fetch is sent on to through
-        validate_url() before following it.
-      - Threads. server.py calls this from a worker thread, so plain blocking
-        code is fine here.
+
+def _validate_archive_address(url):
+    """Validate a request or redirect to the selected archive service."""
+    validate_url(url)
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.hostname.lower() not in _ARCHIVE_HOSTS:
+        raise Article2MdError(
+            "archive.is redirected to an address outside its supported domains"
+        )
+
+
+def _read_response_body(response, deadline):
+    """Read a bounded HTML response, stopping if the overall fetch budget expires."""
+    content_length = response.headers.get("Content-Length", "")
+    try:
+        if content_length and int(content_length) > _MAX_RESPONSE_BYTES:
+            raise Article2MdError("archive.is returned a page that is too large to read")
+    except ValueError:
+        pass
+
+    chunks = []
+    size = 0
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        if time.monotonic() >= deadline:
+            raise Article2MdError("timed out while reading the archive.is page")
+        size += len(chunk)
+        if size > _MAX_RESPONSE_BYTES:
+            raise Article2MdError("archive.is returned a page that is too large to read")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _fetch_archive_html(url):
+    """Fetch the newest public archive.is copy, validating every redirect."""
+    current = _archive_lookup_url(url)
+    deadline = time.monotonic() + _MAX_FETCH_SECONDS
+    headers = {
+        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+        "User-Agent": "web2md article reader",
+    }
+
+    for redirect_count in range(_MAX_REDIRECTS + 1):
+        _validate_archive_address(current)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Article2MdError("timed out while contacting archive.is")
+
+        try:
+            response = requests.get(
+                current,
+                headers=headers,
+                timeout=(min(5, remaining), min(20, remaining)),
+                allow_redirects=False,
+                stream=True,
+            )
+        except requests.Timeout as e:
+            raise Article2MdError("timed out while contacting archive.is") from e
+        except requests.RequestException as e:
+            raise Article2MdError("could not contact archive.is") from e
+
+        try:
+            if response.status_code in _REDIRECT_CODES:
+                location = response.headers.get("Location")
+                if not location:
+                    raise Article2MdError("archive.is returned a redirect without a destination")
+                if redirect_count == _MAX_REDIRECTS:
+                    raise Article2MdError("archive.is redirected too many times")
+                current = urljoin(current, location)
+                _validate_archive_address(current)
+                continue
+
+            if response.status_code >= 400:
+                raise Article2MdError(
+                    f"archive.is returned HTTP {response.status_code}"
+                )
+            content_type = response.headers.get("Content-Type", "").lower()
+            if content_type and "html" not in content_type:
+                raise Article2MdError("archive.is did not return an HTML article page")
+            try:
+                html = _read_response_body(response, deadline)
+            except requests.Timeout as e:
+                raise Article2MdError("timed out while reading the archive.is page") from e
+            except requests.RequestException as e:
+                raise Article2MdError("could not read the archive.is page") from e
+            return html, current
+        finally:
+            response.close()
+
+    raise Article2MdError("archive.is could not resolve the article")
+
+
+def _metadata_text(value):
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        value = ", ".join(str(part).strip() for part in value if str(part).strip())
+    value = str(value).strip()
+    return value or None
+
+
+def fetch_article(url, vault=DEFAULT_VAULT):
+    """Fetch one article through a selected vault and return normalized fields.
+
+    `body` is Markdown; images are retained as links and captions when present.
+    Metadata fields may be missing when the archived page does not expose them.
     """
-    raise Article2MdError(
-        "article2md is not implemented yet: fetch_article() in article2md.py "
-        "is a placeholder"
-    )
+    url = (url or "").strip()
+    validate_url(url)
+    vault = _normalise_vault(vault)
+    if vault != DEFAULT_VAULT:
+        # This branch becomes useful as additional providers are implemented.
+        raise Article2MdError(f"vault {vault!r} is not implemented yet")
+
+    html, archived_url = _fetch_archive_html(url)
+    try:
+        body = trafilatura.extract(
+            html,
+            url=archived_url,
+            output_format="markdown",
+            include_comments=False,
+            include_tables=True,
+            include_images=True,
+            include_formatting=True,
+            include_links=True,
+        )
+        metadata = trafilatura.extract_metadata(html, default_url=url)
+    except Exception as e:
+        raise Article2MdError("could not extract article content from the archive.is page") from e
+
+    body = (body or "").strip()
+    if not body:
+        raise Article2MdError(
+            "no article text was found in archive.is; the article may not have a saved snapshot"
+        )
+
+    notes = ["Retrieved from an archive.is snapshot; it may differ from the live article."]
+    if len(body) > _MAX_BODY_CHARS:
+        truncated = body[:_MAX_BODY_CHARS]
+        body = (truncated.rsplit("\n", 1)[0] or truncated).rstrip()
+        notes.append("The article text was truncated to fit the tool result size limit.")
+
+    return {
+        "title": _metadata_text(getattr(metadata, "title", None)),
+        "body": body,
+        "url": archived_url,
+        "author": _metadata_text(getattr(metadata, "author", None)),
+        "site": _metadata_text(getattr(metadata, "sitename", None)),
+        "published": _metadata_text(getattr(metadata, "date", None)),
+        "notes": notes,
+    }
 
 
 def to_md(article, requested_url=None):
@@ -202,10 +350,14 @@ def to_md(article, requested_url=None):
     return title, "\n".join(out)
 
 
-def build_markdown(url, allow_local=False):
-    """Validate, fetch, and return (title, markdown)."""
+def build_markdown(url, allow_local=False, vault=DEFAULT_VAULT):
+    """Validate, fetch through `vault`, and return (title, markdown)."""
     validate_url(url, allow_local=allow_local)
-    return to_md(fetch_article(url), requested_url=url)
+    vault = _normalise_vault(vault)
+    # Preserve compatibility with callers and test doubles that accept only a
+    # URL while the default provider is the sole implemented backend.
+    article = fetch_article(url) if vault == DEFAULT_VAULT else fetch_article(url, vault)
+    return to_md(article, requested_url=url)
 
 
 def slugify(title):
@@ -216,8 +368,7 @@ def slugify(title):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Convert an article page to Markdown "
-                    "(scaffold: the fetch is not implemented yet).",
+        description="Fetch an article through a public archive and convert it to Markdown.",
         epilog='example: python article2md.py "https://example.com/news/a-story" -o ~/notes',
     )
     parser.add_argument("url", help="article URL (http or https)")
@@ -226,6 +377,12 @@ def parse_args():
         "--output-dir",
         default=".",
         help="directory to save the .md file (default: current directory)",
+    )
+    parser.add_argument(
+        "--vault",
+        default=DEFAULT_VAULT,
+        choices=SUPPORTED_VAULTS,
+        help="archive provider (default: archive.is; other vaults are planned)",
     )
     return parser.parse_args()
 
@@ -238,7 +395,7 @@ def main():
         sys.exit(f"error: output directory does not exist: {output_dir}")
 
     try:
-        title, md = build_markdown(args.url)
+        title, md = build_markdown(args.url, vault=args.vault)
     except Article2MdError as e:
         sys.exit(f"error: {e}")
 

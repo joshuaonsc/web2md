@@ -331,7 +331,7 @@ def test_tool_is_labelled_like_the_reddit_tool():
     assert tool.annotations.readOnlyHint is True
     assert tool.annotations.openWorldHint is True
     assert tool.outputSchema is None
-    assert list(tool.inputSchema["properties"]) == ["url"]
+    assert list(tool.inputSchema["properties"]) == ["url", "vault"]
     assert tool.inputSchema["required"] == ["url"]
 
 

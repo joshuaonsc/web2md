@@ -2,9 +2,7 @@
 
 Web pages to Markdown, for archiving or LLM ingestion. Each converter works from the command line and as a tool on the project's MCP server, so an assistant such as Claude can run it on demand.
 
-web2md currently has one working converter, **reddit2md**, which turns a Reddit thread into a Markdown file. The rest of this README describes it. No API key or OAuth setup is required.
-
-A second converter, `article2md` (article pages), is scaffolded but not implemented: its fetch is a placeholder, and the server does not offer its tool until that is written. The note at the top of `article2md.py` says what is in place.
+web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** reads a saved article through a public archive and returns its text and metadata as Markdown. `archive.is` is the first supported article vault and the default; other vaults are planned. Neither converter needs a Reddit account, API key, or OAuth setup.
 
 [DESIGN.md](DESIGN.md) records why it is built the way it is: the constraints, each design decision with the commits that carry it, a sample result, and the trials that led to them.
 
@@ -25,7 +23,7 @@ A second converter, `article2md` (article pages), is scaffolded but not implemen
 ## Requirements
 
 - Python 3.9+ for the command line; 3.10+ for the MCP server (the minimum for the `mcp` package)
-- `playwright` (default backend) and `requests` (legacy `--backend json`)
+- `playwright` (Reddit's default backend), `requests`, and `trafilatura` (article extraction)
 - For the MCP server, version 1 of the `mcp` SDK (`mcp>=1.27,<2`, as `requirements-server.txt` has it). Version 2 renamed the modules `server.py` imports, so the server does not start on it yet.
 
 ```bash
@@ -54,6 +52,16 @@ python reddit2md.py URL [-o DIR] [--backend {playwright,json}] [--expand-deep] [
 ```
 
 Quote the URL to prevent shell interpretation of special characters. The script writes a `.md` file named after the post slug and prints its path to stdout.
+
+For an article page, use:
+
+```bash
+python article2md.py URL [-o DIR] [--vault archive.is]
+```
+
+The `--vault` option defaults to `archive.is`. It is exposed now so callers can
+select a provider as additional vaults are implemented; currently, archive.is
+is the only supported value.
 
 ### Flags
 
@@ -94,7 +102,7 @@ python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/
 
 ## MCP Server
 
-`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes the converter as a tool, `reddit_to_markdown`, so an MCP client (e.g. Claude) can scrape a thread on demand. The tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns the markdown (plus the `## Coverage Notes` and a processing log, whose last line gives the length of the whole result in characters). The tool is annotated as read-only. A hard failure comes back as an MCP tool error (`isError`) whose text carries `FAILED: <reason>` and a `Diagnostic log:` block, and while a scrape runs the server sends progress notifications ("main page, pass 3: 142 comments loaded") to clients that ask for them. The server also writes two lines per call in its own window, one when the call starts and one when it ends (`[web2md] 21:58:35 reddit_to_markdown finished in 144.9s: r/sub/comments/id, 267 comments captured of 231 reported, complete, 61234 characters`, or `failed after`, or `cancelled after`), so a call whose result never reached the client can still be accounted for.
+`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes `reddit_to_markdown` for Reddit threads and `article_to_markdown` for article pages. The Reddit tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns Markdown plus its coverage notes and processing log. The article tool takes `url` and optional `vault` (default `"archive.is"`) and returns article Markdown with available metadata, image links, and retrieval notes. Only archive.is is implemented currently. Both tools are annotated as read-only, and failures are returned as flagged MCP tool errors.
 
 ```bash
 pip install -r requirements-server.txt   # installs mcp on top of requirements.txt

@@ -2,10 +2,11 @@
 
 These notes describe version 1.0.
 
-web2md turns web pages into Markdown for a language model to read. It has one
-working converter, `reddit2md`, which turns a Reddit thread into a single
-Markdown document, and it serves that converter to Claude as an MCP tool. This
-document records why it is built the way it is. The README says how to use it.
+web2md turns web pages into Markdown for a language model to read. Its Reddit
+converter, `reddit2md`, turns a thread into one Markdown document; its article
+converter, `article2md`, reads a saved article through a public archive. Both
+are available as MCP tools. This document records why the project is built the
+way it is. The README says how to use it.
 
 ## 1. What it is for
 
@@ -60,9 +61,9 @@ Cloudflare tunnel --> server.py   FastMCP over streamable HTTP, port 3000
 | --- | --- |
 | `reddit2md_playwright.py` | The browser backend: load, expand, extract, follow continuation pages, report coverage. |
 | `reddit2md.py` | Command line, the shared Markdown converter, and the legacy JSON backend. |
-| `server.py` | The MCP server and its one tool. |
+| `server.py` | The MCP server and its Reddit and article tools. |
 | `web2md_project_instructions.txt` | What the reading model is told: how to call the tool and how to read its output. |
-| `article2md.py` | Scaffold for a second converter. Its fetch is a placeholder and its tool is not offered. |
+| `article2md.py` | Article command line, Markdown layout, URL validation, and archive fetcher. |
 | `start-web2md.sh` | Starts the server and the tunnel on macOS. |
 | `tests/` | The test suite (section 6). |
 
@@ -442,7 +443,9 @@ Live pages are loaded sparingly and one at a time.
   attention when they change. The fake-Reddit tests document what it relies on.
 - **No sign-in on the server.** Anyone with its address can call it. A bearer
   token is planned (section 10).
-- **article2md** is a scaffold only.
+- **Article archives.** `article2md` currently uses archive.is only. Other
+  vaults are listed as follow-up work in section 12. It links to embedded
+  images rather than downloading them.
 
 ## 9. What I would change
 
@@ -472,6 +475,34 @@ Live pages are loaded sparingly and one at a time.
 ## 11. Not yet decided
 
 - What to do with a result larger than the client's limit (5.14).
+
+## 12. Article pages
+
+The article converter has its own retrieval path and does not use the Reddit
+browser. `article_to_markdown(url, vault="archive.is")` uses archive.is by
+default; callers can pass `vault` explicitly. Only archive.is is implemented
+in this first version. The other providers from the brief — smry.ai,
+removepaywall.com, 1ft.io, removepaywalls.com, and archive.org — remain TODOs.
+
+The fetch looks up the newest public archive copy at [archive.is] and does not
+submit a request to create a new snapshot. It disables automatic redirects,
+checks each archive redirect with `validate_url()`, and accepts only the
+archive.is service's known hostnames. It has a 180-second fetch budget, an
+8 MiB response cap, and trims extracted Markdown to 140,000 characters with a
+retrieval note.
+
+[Trafilatura documentation] describes the extractor used for Markdown,
+formatting, links, tables, images, and article metadata. Image binaries are not
+downloaded; image links and available captions stay in the Markdown body. The
+dependency is constrained to Trafilatura 1.x to retain the project's Python
+3.9 support. An unsupported vault returns a flagged error instead of silently
+falling back to archive.is.
+
+These changes update article documentation and tool registration only. The
+Reddit scraper, its tool behavior, and its design history are unchanged.
+
+[archive.is]: https://archive.is/
+[Trafilatura documentation]: https://trafilatura.readthedocs.io/en/latest/corefunctions.html
 
 [3c44279]: https://github.com/joshuaonsc/web2md/commit/3c44279e1ac44b27d53e7d15f5b3ae9fd9f12b71
 [06cafda]: https://github.com/joshuaonsc/web2md/commit/06cafdad01765d1de37cb99e101ee4315cf6d5c8
