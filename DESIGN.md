@@ -424,6 +424,8 @@ declared in both `requirements.txt` and `pyproject.toml`; importing the MCP
 server does not require Trafilatura, so an unavailable extractor becomes an
 article-tool error rather than preventing the Reddit tool from starting.
 
+Commits: [`0ac62e6`][0ac62e6].
+
 ## 6. Testing
 
 There are about 500 tests and none of them reaches the network.
@@ -514,6 +516,7 @@ Live pages are loaded sparingly and one at a time.
 
 [archive.is]: https://archive.is/
 [Trafilatura documentation]: https://trafilatura.readthedocs.io/en/latest/corefunctions.html
+[0ac62e6]: https://github.com/joshuaonsc/web2md/commit/0ac62e6
 
 [3c44279]: https://github.com/joshuaonsc/web2md/commit/3c44279e1ac44b27d53e7d15f5b3ae9fd9f12b71
 [06cafda]: https://github.com/joshuaonsc/web2md/commit/06cafdad01765d1de37cb99e101ee4315cf6d5c8
