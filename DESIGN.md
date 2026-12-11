@@ -388,6 +388,42 @@ be a list item wherever the Markdown is rendered.
 
 Commits: [`9e7f4c4`][9e7f4c4], [`557920d`][557920d].
 
+### 5.16 Article pages
+
+`article_to_markdown(url, vault="archive.is")` retrieves an article through a
+public archive and converts the saved page to Markdown. The default is
+`archive.is`; it is also the only implemented vault. The tool schema lists the
+supported value, and an unsupported or failing vault returns an error without
+switching providers. Other vaults remain future work.
+
+The fetcher looks up [archive.is]'s newest saved copy and does not submit a new
+snapshot. It disables automatic redirects, validates each redirect against the
+archive service's supported HTTPS hosts, accepts only HTTP 200 as the final
+response, and caps the page at 8 MiB. Requests run one at a time; callers that
+cannot acquire the article lock within 10 seconds receive a busy error. The
+network budget is 90 seconds with 5-second connect and 15-second read timeouts.
+A blocked read can extend it by one read timeout. Extraction runs in a child
+process with a hard 90-second limit; the lock wait is at most 10 seconds,
+keeping the worst case near 205 seconds plus result delivery under a typical
+240-second client limit. Article results are trimmed as needed so the
+Markdown, notes, processing log, and size line together stay under 145,000
+characters.
+
+Trafilatura extracts Markdown, links, formatting, tables, available images,
+captions, and article metadata ([documentation][Trafilatura documentation]).
+Image files are not downloaded. Retrieval
+notes preserve the submitted URL, identify archive.is, state the archive-copy
+date when the page exposes one, and explain that link and image destinations
+follow the archived HTML and may point to the original site or the archive. A
+missing copy date is reported as unknown. Long article text is cut at a
+Markdown boundary and an open code fence is closed.
+
+Trafilatura is constrained to 1.x because the repository supports Python 3.9
+and the current 2.x release requires Python 3.10 or newer. The dependency is
+declared in both `requirements.txt` and `pyproject.toml`; importing the MCP
+server does not require Trafilatura, so an unavailable extractor becomes an
+article-tool error rather than preventing the Reddit tool from starting.
+
 ## 6. Testing
 
 There are about 500 tests and none of them reaches the network.
@@ -444,7 +480,7 @@ Live pages are loaded sparingly and one at a time.
 - **No sign-in on the server.** Anyone with its address can call it. A bearer
   token is planned (section 10).
 - **Article archives.** `article2md` currently uses archive.is only. Other
-  vaults are listed as follow-up work in section 12. It links to embedded
+  vaults are listed as follow-up work in section 5.16. It links to embedded
   images rather than downloading them.
 
 ## 9. What I would change
@@ -475,31 +511,6 @@ Live pages are loaded sparingly and one at a time.
 ## 11. Not yet decided
 
 - What to do with a result larger than the client's limit (5.14).
-
-## 12. Article pages
-
-The article converter has its own retrieval path and does not use the Reddit
-browser. `article_to_markdown(url, vault="archive.is")` uses archive.is by
-default; callers can pass `vault` explicitly. Only archive.is is implemented
-in this first version. The other providers from the brief — smry.ai,
-removepaywall.com, 1ft.io, removepaywalls.com, and archive.org — remain TODOs.
-
-The fetch looks up the newest public archive copy at [archive.is] and does not
-submit a request to create a new snapshot. It disables automatic redirects,
-checks each archive redirect with `validate_url()`, and accepts only the
-archive.is service's known hostnames. It has a 180-second fetch budget, an
-8 MiB response cap, and trims extracted Markdown to 140,000 characters with a
-retrieval note.
-
-[Trafilatura documentation] describes the extractor used for Markdown,
-formatting, links, tables, images, and article metadata. Image binaries are not
-downloaded; image links and available captions stay in the Markdown body. The
-dependency is constrained to Trafilatura 1.x to retain the project's Python
-3.9 support. An unsupported vault returns a flagged error instead of silently
-falling back to archive.is.
-
-These changes update article documentation and tool registration only. The
-Reddit scraper, its tool behavior, and its design history are unchanged.
 
 [archive.is]: https://archive.is/
 [Trafilatura documentation]: https://trafilatura.readthedocs.io/en/latest/corefunctions.html

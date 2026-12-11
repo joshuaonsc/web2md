@@ -38,7 +38,8 @@ def _points_to(monkeypatch, *addresses):
 
 def _fetches(monkeypatch, article=None):
     monkeypatch.setattr(article2md, "fetch_article",
-                        lambda url: dict(article or ARTICLE))
+                        lambda url, vault, *, allow_local=False:
+                        dict(article or ARTICLE))
 
 
 def _run(*args):
@@ -231,7 +232,7 @@ def test_slug_for_the_file_name():
 # --- validate, fetch, write ------------------------------------------------- #
 
 def test_the_address_is_checked_before_anything_is_fetched(monkeypatch):
-    def must_not_fetch(url):
+    def must_not_fetch(url, vault, *, allow_local=False):
         raise AssertionError("fetched an address that should have been refused")
 
     monkeypatch.setattr(article2md, "fetch_article", must_not_fetch)
@@ -358,7 +359,7 @@ def test_tool_failures_are_flagged_and_keep_their_reason(
 
 
 def test_a_fetch_failure_reaches_the_client_as_a_flagged_error(monkeypatch):
-    def fail(url):
+    def fail(url, vault, *, allow_local=False):
         raise article2md.Article2MdError("the page could not be read")
 
     _points_to(monkeypatch, PUBLIC)

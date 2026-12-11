@@ -59,9 +59,9 @@ For an article page, use:
 python article2md.py URL [-o DIR] [--vault archive.is]
 ```
 
-The `--vault` option defaults to `archive.is`. It is exposed now so callers can
-select a provider as additional vaults are implemented; currently, archive.is
-is the only supported value.
+The `--vault` option defaults to `archive.is`. It is exposed so callers can
+choose a provider as additional vaults are implemented; currently, only
+`archive.is` is accepted. Other values return an error.
 
 ### Flags
 
@@ -102,7 +102,7 @@ python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/
 
 ## MCP Server
 
-`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes `reddit_to_markdown` for Reddit threads and `article_to_markdown` for article pages. The Reddit tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns Markdown plus its coverage notes and processing log. The article tool takes `url` and optional `vault` (default `"archive.is"`) and returns article Markdown with available metadata, image links, and retrieval notes. Only archive.is is implemented currently. Both tools are annotated as read-only, and failures are returned as flagged MCP tool errors.
+`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes `reddit_to_markdown` for Reddit threads and `article_to_markdown` for article pages. The Reddit tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns Markdown plus its coverage notes and processing log. The article tool takes `url` and optional `vault` (default `"archive.is"`) and returns article Markdown with available metadata, image links, retrieval notes, and a processing log ending in the total result size. Only archive.is is implemented currently. Both tools are annotated as read-only, and failures are returned as flagged MCP tool errors.
 
 ```bash
 pip install -r requirements-server.txt   # installs mcp on top of requirements.txt
@@ -161,7 +161,8 @@ Informational lines may appear *in addition to* the marker, never instead of it:
 
 ## Limitations
 
-- **The MCP server has no sign-in.** It listens on every network interface (`0.0.0.0:3000`) and answers any caller, so anyone who can reach it can make it load Reddit threads from your connection. It accepts only Reddit thread addresses, and it returns only what those pages show. If you put it behind a tunnel or any other public address, treat that address as a secret and do not publish it. A bearer token that the server checks on every call is planned (see [DESIGN.md](DESIGN.md)).
+- **The MCP server has no sign-in.** It listens on every network interface (`0.0.0.0:3000`) and answers any caller, so anyone who can reach it can make it load Reddit threads from your connection or look up article links through archive.is. If you put it behind a tunnel or any other public address, treat that address as a secret and do not publish it. A bearer token that the server checks on every call is planned (see [DESIGN.md](DESIGN.md)).
+- **Article retrieval uses archive.is only.** The article tool looks up the newest saved copy and does not create a snapshot or switch to another vault. It handles one article request at a time. Its 90-second network budget can extend by one 15-second read timeout, extraction is hard-limited to 90 seconds, and a busy-lock wait is limited to 10 seconds, for about 205 seconds plus result delivery. The complete Markdown result is capped at 145,000 characters. Image links and captions may be included, but image files are not downloaded. If archive.is has no readable article text or returns an error or human-check page, the tool reports a flagged failure.
 - **Playwright is slower per page.** A headless render is ~3–10 s per thread versus ~200 ms for the old JSON fetch, and `--expand-deep` loads a full extra page for each "continue this thread" continuation. Focused continuation pages use a lighter, faster settle than the main feed, so even 30+ deep-link threads stay manageable; `--max-runtime` (and the MCP server's 210s default) caps the worst case by returning partial data with an *expansion incomplete* note rather than running unbounded. The MCP server keeps one warm Chromium across calls to avoid cold-starts.
 - **DOM scraping is markup-dependent.** Extraction targets Reddit's current `<shreddit-*>` web components. If Reddit ships a markup change, the selectors in `reddit2md_playwright.py` may need updating; a failed render surfaces as a structured error or an empty/partial result with notes, not silent garbage.
 - **Bot detection.** If Reddit serves a login wall, CAPTCHA, or "blocked by network security" interstitial, the Playwright backend detects it and returns a structured failure rather than garbage HTML. The browser is launched with light headless-fingerprint hardening, but a block here is **IP/session-level, upstream of the browser** — it is not fixable by `--delay`/`--buffer` or an immediate retry (which can escalate it). It tends to be intermittent; retry later, from a different network, or via an authenticated/proxied egress. A refusal on the thread page itself fails the scrape; a refusal on a "continue this thread" page ends the walk there, and the scrape returns what it has with an *expansion incomplete* note.

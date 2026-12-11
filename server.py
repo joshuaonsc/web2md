@@ -6,7 +6,7 @@ import contextlib
 import re
 import sys
 import time
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import urlparse
 
 from mcp.server.fastmcp import Context, FastMCP
@@ -154,6 +154,28 @@ def _with_log(md, log):
     return build(size), size
 
 
+def _with_article_log(md, log):
+    """Add the article log with its measured size as the final result line."""
+    result, _ = _with_log(md, log)
+    match = re.search(
+        r"\[size\] this result: \d+ characters, log included\n```$", result
+    )
+    if not match:
+        return result, len(result)
+    prefix = result[:match.start()]
+
+    def build(size):
+        return (
+            f"{prefix}```\n"
+            f"[size] this result: {size} characters, log included"
+        )
+
+    size = len(build(0))
+    while len(build(size)) != size:
+        size = len(build(size))
+    return build(size), size
+
+
 _TITLE = "Reddit thread to Markdown"
 
 
@@ -291,28 +313,80 @@ async def reddit_to_markdown(
 
 
 _ARTICLE_TITLE = "Article to Markdown"
+_ARTICLE_MAX_RESULT_CHARS = 145_000
+
+
+def _article_label(url):
+    """Return only the submitted article host for server-window log lines."""
+    try:
+        return (urlparse(url).hostname or "invalid URL").lower()[:100]
+    except (TypeError, ValueError):
+        return "invalid URL"
 
 
 async def article_to_markdown(
-    url: str, vault: str = article2md.DEFAULT_VAULT
+    url: str, vault: Literal["archive.is"] = article2md.DEFAULT_VAULT
 ) -> str:
     """Convert an article URL to Markdown through a public archive.
 
     Args:
         url: The article's web address (http or https).
-        vault: Archive provider to use. Currently only archive.is is supported;
-            it is also the default when this argument is omitted.
+        vault: Archive vault to use. Currently only `archive.is` is available,
+            and it is the default when this argument is omitted. Unsupported
+            choices and retrieval failures return a flagged tool error.
+
+    The tool returns Markdown with article metadata, retrieval notes, a
+    processing log, and the total result size. It serializes archive requests,
+    bounds the network phase to 90 seconds plus at most one 15-second read
+    timeout, and hard-limits extraction of at most 8 MiB of HTML to 90 seconds.
+    A busy-lock wait adds at most 10 seconds, for about 205 seconds plus result
+    delivery under a typical 240-second client limit. The complete response is
+    trimmed to stay under 145,000 characters.
     """
+    began = time.monotonic()
+    host = _article_label(url)
+    _announce(f"article_to_markdown started: {host}")
+    ended, detail = "stopped after", ""
+    stderr_capture = io.StringIO()
     try:
-        # A blocking fetch; run it off the event loop, like the json backend.
-        _, md = await asyncio.to_thread(
-            article2md.build_markdown, url, vault=vault
-        )
+        with _capture_log(stderr_capture):
+            # Article retrieval is blocking; keep it off the event loop.
+            _, md = await asyncio.to_thread(
+                article2md.build_markdown, url, vault=vault
+            )
+        result, size = _with_article_log(md, stderr_capture.getvalue())
+        for _ in range(3):
+            if size <= _ARTICLE_MAX_RESULT_CHARS:
+                break
+            markdown_budget = len(md) - (size - _ARTICLE_MAX_RESULT_CHARS) - 8
+            md = article2md.trim_markdown_to_limit(md, markdown_budget)
+            result, size = _with_article_log(md, stderr_capture.getvalue())
+        if size > _ARTICLE_MAX_RESULT_CHARS:
+            raise article2md.Article2MdError(
+                "article metadata and processing log exceed the tool result size limit"
+            )
+        ended, detail = "finished in", f"{size} characters"
     except article2md.Article2MdError as e:
-        # Flagged as an error in the protocol, with the reason after "FAILED:",
-        # the same way reddit_to_markdown reports its failures.
-        raise ToolError(f"FAILED: {e}") from e
-    return md
+        ended, detail = "failed after", str(e).strip().splitlines()[0][:160]
+        raise ToolError(
+            f"FAILED: {e}\n\nDiagnostic log:\n{stderr_capture.getvalue()}"
+        ) from e
+    except asyncio.CancelledError:
+        ended = "cancelled after"
+        raise
+    except Exception as e:
+        ended, detail = "crashed after", f"{type(e).__name__}: {e}"[:160]
+        raise ToolError(
+            f"FAILED: article conversion crashed ({type(e).__name__}: {e})"
+            f"\n\nDiagnostic log:\n{stderr_capture.getvalue()}"
+        ) from e
+    finally:
+        _announce(
+            f"article_to_markdown {ended} {time.monotonic() - began:.1f}s: {host}"
+            + (f", {detail}" if detail else "")
+        )
+
+    return result
 
 
 def register_article_tool(app):
