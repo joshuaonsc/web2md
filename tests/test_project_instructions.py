@@ -14,6 +14,11 @@ CODE = "".join(
     (REPO / name).read_text()
     for name in ("reddit2md.py", "reddit2md_playwright.py", "server.py")
 )
+ARTICLES = INSTRUCTIONS[INSTRUCTIONS.index("\nARTICLES\n"):]
+ARTICLE_CODE = "".join(
+    (REPO / name).read_text()
+    for name in ("article2md.py", "article2md_extract.py", "server.py")
+)
 
 
 def test_first_line_is_the_last_edited_date():
@@ -93,6 +98,29 @@ def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
     assert phrase in CODE
 
 
+@pytest.mark.parametrize("phrase", [
+    "## Retrieval Notes",
+    "## Processing Log",
+    "[size]",
+    "Untitled article",
+    "unknown",
+    "FAILED: ",
+    "Diagnostic log:",
+    "another article request is running",
+    "human-check page",
+    "error page",
+])
+def test_every_phrase_the_article_section_keys_on_is_one_the_code_produces(phrase):
+    assert phrase in ARTICLES
+    assert phrase in ARTICLE_CODE
+
+
+def test_the_article_section_names_the_tool_and_its_parameter():
+    assert "article_to_markdown" in ARTICLES and "def article_to_markdown(" in CODE
+    assert re.search(r"\bvault argument\b", ARTICLES)
+    assert re.search(r"^\s+vault: ", CODE, re.M)
+
+
 def test_instructions_name_the_tool_and_parameters_the_server_offers():
     assert "reddit_to_markdown" in INSTRUCTIONS and "def reddit_to_markdown(" in CODE
     for parameter in ("full", "delay", "buffer", "backend"):
@@ -109,3 +137,5 @@ def test_the_instructions_do_not_teach_a_label_the_tool_no_longer_writes():
     # "[removed]" used to be written for any comment with no text. It is not
     # written at all now; Reddit's own notice says when a comment was removed.
     assert "[removed]" not in INSTRUCTIONS
+    # An exclamation mark before a link used to come back escaped, as "\\![".
+    assert "\\![" not in INSTRUCTIONS
