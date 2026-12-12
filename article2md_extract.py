@@ -30,6 +30,7 @@ _XML_ENCODING_RE = re.compile(
     rb"^\s*<\?xml\b[^>]*?\bencoding\s*=\s*['\"]([^'\"]+)",
     re.IGNORECASE,
 )
+_ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
 
 
 def _page_signals(tree):
@@ -87,7 +88,64 @@ def _archive_error(title, sample, challenge_markup):
     return None, None
 
 
-def _copy_date(sample):
+def _archive_timestamp(archived_url):
+    try:
+        parts = urlsplit(archived_url or "")
+    except ValueError:
+        return None
+    if parts.scheme != "https" or _host(archived_url) not in _ARCHIVE_HOSTS:
+        return None
+    match = re.match(r"^/(\d{14})(?:/|$)", parts.path)
+    return match.group(1) if match else None
+
+
+def _archive_source_url(archived_url):
+    """Read the original URL embedded in an archive.is snapshot address."""
+    try:
+        parts = urlsplit(archived_url or "")
+    except ValueError:
+        return None
+    if parts.scheme != "https" or _host(archived_url) not in _ARCHIVE_HOSTS:
+        return None
+    match = re.match(
+        r"^https?://[^/]+/\d{14}/(https?://.+)$",
+        archived_url or "",
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    source_url = match.group(1)
+    try:
+        source_parts = urlsplit(source_url)
+    except ValueError:
+        return None
+    return source_url if source_parts.hostname else None
+
+
+def _same_page(first_url, second_url):
+    try:
+        first, second = urlsplit(first_url), urlsplit(second_url)
+        return (
+            _host(first_url) == _host(second_url)
+            and first.path.rstrip("/") == second.path.rstrip("/")
+            and first.query == second.query
+        )
+    except ValueError:
+        return False
+
+
+def _copy_date(sample, archived_url=None):
+    timestamp = _archive_timestamp(archived_url)
+    if timestamp:
+        try:
+            return datetime.strptime(timestamp, "%Y%m%d%H%M%S").strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+        except ValueError:
+            # An invalid archive timestamp is not a date. Do not substitute a
+            # banner date when the address itself supplied timestamp digits.
+            return None
+
     # Require the archive banner's saved-source wording so article publication
     # dates in the page body are not mistaken for the snapshot date.
     match = re.search(
@@ -97,22 +155,60 @@ def _copy_date(sample):
         sample,
         re.IGNORECASE,
     )
-    return match.group(1) if match else None
+    if match:
+        return match.group(1)
+
+    # Newer archive banners may show only "archived 8 Dec 2026 22:19:30 UTC".
+    match = re.search(
+        r"\b(?:archived|saved)\s+(\d{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}"
+        r"\s+\d{1,2}:\d{2}:\d{2})(?:\s+(UTC|GMT|Z))?\b",
+        sample,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    try:
+        date = datetime.strptime(match.group(1), "%d %b %Y %H:%M:%S")
+    except ValueError:
+        try:
+            date = datetime.strptime(match.group(1), "%d %B %Y %H:%M:%S")
+        except ValueError:
+            return None
+    formatted = date.strftime("%Y-%m-%d %H:%M:%S")
+    timezone = match.group(2)
+    if timezone:
+        formatted += " " + ("UTC" if timezone.upper() == "Z" else timezone.upper())
+    return formatted
 
 
-def _metadata(metadata, requested_url):
+def _metadata(metadata, requested_url, archived_url=None):
     source_url = _plain(getattr(metadata, "url", None))
-    if not source_url or _host(source_url) != _host(requested_url):
+    archive_source = _archive_source_url(archived_url)
+    source_host = _host(source_url)
+    source_is_archive = source_host in _ARCHIVE_HOSTS
+    embedded_source_matches = (
+        archive_source is not None
+        and _host(archive_source) == _host(requested_url)
+    )
+    source_is_verified = source_host == _host(requested_url)
+    archive_identifies_source = (
+        embedded_source_matches
+        and (not source_url or source_is_archive or source_is_verified)
+    )
+    if not (source_is_verified or archive_identifies_source):
         return {
             "title": None,
             "author": None,
             "site": None,
             "published": None,
         }, False
+    site = _plain(getattr(metadata, "sitename", None))
+    if site and site.strip().lower() in _ARCHIVE_HOSTS:
+        site = None
     return {
         "title": _plain(getattr(metadata, "title", None)),
         "author": _plain(getattr(metadata, "author", None)),
-        "site": _plain(getattr(metadata, "sitename", None)),
+        "site": site,
         "published": None,
     }, True
 
@@ -266,16 +362,25 @@ def _detected_html_charset(html):
 
 def _parse_html_tree(html, content_type, lxml_html):
     # Match browser precedence: BOM, HTTP charset, document declaration,
-    # followed by UTF-8-first detection. Keep the input as bytes so XML
-    # declarations are accepted by lxml's HTML parser.
+    # followed by UTF-8-first detection. Decode with Python's codec registry
+    # and re-encode so lxml only needs to understand UTF-8. A stale XML
+    # declaration must not override the encoding we selected above.
     encoding = (
         _bom_html_charset(html)
         or _response_charset(content_type)
         or _document_html_charset(html)
         or _detected_html_charset(html)
     )
-    parser = lxml_html.HTMLParser(encoding=encoding)
-    return lxml_html.fromstring(html, parser=parser)
+    decoded = html.decode(encoding)
+    decoded = re.sub(
+        r"^\ufeff?\s*<\?xml\b.*?\?>",
+        "",
+        decoded,
+        count=1,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    parser = lxml_html.HTMLParser(encoding="utf-8")
+    return lxml_html.fromstring(decoded.encode("utf-8"), parser=parser)
 
 
 def _markdown_destination(url):
@@ -298,30 +403,74 @@ def _inside_element(element, root):
     )
 
 
+def _srcset_urls(value):
+    urls = []
+    for candidate in (value or "").split(","):
+        candidate = candidate.strip()
+        if candidate:
+            urls.append(candidate.split()[0])
+    return urls
+
+
 def _image_groups(root, archived_url, article_root=None):
     """Collect document images grouped with their figure captions."""
     groups = []
     group_by_figure = {}
-    source_attributes = (
+    preferred_attributes = (
         "data-src", "data-lazy-src", "data-original", "data-original-src",
         "data-actualsrc", "src",
     )
-    for image in root.iter("img"):
-        source = next(
-            (image.get(name) for name in source_attributes if image.get(name)),
-            None,
-        )
-        if not source and image.get("srcset"):
-            source = image.get("srcset").split(",", 1)[0].strip().split()[0]
-        if not source:
-            picture_sources = image.xpath("../source[@srcset]/@srcset")
-            if picture_sources:
-                source = picture_sources[0].split(",", 1)[0].strip().split()[0]
-        if not source:
-            continue
 
-        destination = urljoin(archived_url, source.strip())
-        if urlsplit(destination).scheme not in {"http", "https"}:
+    def image_addresses(image):
+        values = []
+        attributes = image.attrib
+        for name in preferred_attributes:
+            value = attributes.get(name)
+            if value:
+                values.extend(_srcset_urls(value) if "srcset" in name else [value])
+        # Include responsive and lazy-loading attributes that vary by site,
+        # such as data-src-large and data-srcset.
+        for name, value in attributes.items():
+            lowered = name.lower()
+            if lowered in preferred_attributes:
+                continue
+            if lowered.startswith(
+                ("data-src", "data-original", "data-actualsrc", "data-lazy")
+            ):
+                values.extend(_srcset_urls(value) if "srcset" in lowered else [value])
+            elif lowered == "srcset":
+                values.extend(_srcset_urls(value))
+
+        picture = image.xpath("ancestor::picture[1]")
+        if picture:
+            for source in picture[0].xpath("./source"):
+                for name, value in source.attrib.items():
+                    lowered = name.lower()
+                    if lowered == "srcset" or lowered.endswith("srcset"):
+                        values.extend(_srcset_urls(value))
+                    elif lowered == "src" or lowered.startswith(
+                        ("data-src", "data-original", "data-actualsrc", "data-lazy")
+                    ):
+                        values.append(value)
+
+        destinations = []
+        for value in values:
+            if not value or value.strip().startswith("data:"):
+                continue
+            try:
+                destination = urljoin(archived_url, value.strip())
+                if urlsplit(destination).scheme not in {"http", "https"}:
+                    continue
+            except ValueError:
+                continue
+            destination = _markdown_destination(destination)
+            if destination not in destinations:
+                destinations.append(destination)
+        return destinations
+
+    for image in root.iter("img"):
+        destinations = image_addresses(image)
+        if not destinations:
             continue
         figure = image.xpath("ancestor::figure[1]")
         key = figure[0] if figure else image
@@ -333,8 +482,7 @@ def _image_groups(root, archived_url, article_root=None):
                 if captions else None
             )
             group = {
-                "destinations": [],
-                "links": [],
+                "pictures": [],
                 "caption": caption,
                 "in_article_region": False,
             }
@@ -343,12 +491,12 @@ def _image_groups(root, archived_url, article_root=None):
         if _inside_element(image, article_root):
             group["in_article_region"] = True
 
-        destination = _markdown_destination(destination)
-        markdown = f"[image]({destination})"
-        if destination not in group["destinations"]:
-            group["destinations"].append(destination)
-            group["links"].append(markdown)
-    return [group for group in groups if group["links"]]
+        picture = {
+            "destinations": destinations,
+            "link": f"[image]({destinations[0]})",
+        }
+        group["pictures"].append(picture)
+    return [group for group in groups if group["pictures"]]
 
 
 def _document_images(tree, archived_url):
@@ -459,17 +607,18 @@ def _is_escaped(text, index):
 
 
 def _resolve_markdown_image_links(body, archived_url, image_destinations):
-    """Normalize known page images and preserve text before ordinary links."""
+    """Normalize known images and collapse duplicate address variants."""
     output = []
     cursor = 0
     search_from = 0
+    seen_pictures = set()
+    seen_destinations = {}
     while True:
         start = body.find("![", search_from)
         if start < 0:
             break
         search_from = start + 2
-        if _is_escaped(body, start):
-            continue
+        escaped = _is_escaped(body, start)
         parsed = _parse_markdown_image(body, start)
         if not parsed:
             continue
@@ -487,47 +636,85 @@ def _resolve_markdown_image_links(body, archived_url, image_destinations):
         except ValueError:
             continue
         normalized_destination = _markdown_destination(destination)
-        output.append(body[cursor:start])
-        if normalized_destination in image_destinations:
-            output.append(f"[image]({normalized_destination})")
+        picture_key = image_destinations.get(normalized_destination)
+        if picture_key is not None:
+            token_start = start - 1 if escaped else start
+            output.append(body[cursor:token_start])
+            if picture_key not in seen_pictures:
+                output.append(f"[image]({normalized_destination})")
+                seen_pictures.add(picture_key)
+                seen_destinations[picture_key] = normalized_destination
         else:
+            if escaped:
+                continue
+            output.append(body[cursor:start])
             # Trafilatura can join a prose exclamation mark directly to a
             # normal link, making it look like Markdown image syntax. Keep the
             # bang visible and turn the remainder back into an ordinary link.
             output.append("\\" + body[start:end])
-        cursor = end
+        if picture_key is not None or not escaped:
+            cursor = end
         search_from = end
     output.append(body[cursor:])
-    return "".join(output)
+    return "".join(output), seen_destinations
 
 
 def _preserve_article_images(body, tree, archived_url):
     """Normalize page images, retain kept captions, and restore article images."""
     groups = _document_images(tree, archived_url)
-    image_destinations = {
-        destination for group in groups for destination in group["destinations"]
-    }
-    body = _resolve_markdown_image_links(body, archived_url, image_destinations)
+    destination_to_picture = {}
+    for group_index, group in enumerate(groups):
+        for picture_index, picture in enumerate(group["pictures"]):
+            for destination in picture["destinations"]:
+                destination_to_picture.setdefault(
+                    destination, (group_index, picture_index)
+                )
+    body, seen_destinations = _resolve_markdown_image_links(
+        body, archived_url, destination_to_picture
+    )
     blocks = [
         {"text": block}
         for block in re.split(r"\n[ \t]*\n", body.strip())
         if block.strip()
     ]
 
+    def present_link(picture):
+        return next(
+            (
+                f"[image]({destination})"
+                for destination in picture["destinations"]
+                if any(
+                    f"[image]({destination})" in block["text"]
+                    for block in blocks
+                )
+            ),
+            None,
+        )
+
+    group_links = {}
+    for group_index, group in enumerate(groups):
+        links = []
+        for picture_index, picture in enumerate(group["pictures"]):
+            seen = seen_destinations.get((group_index, picture_index))
+            link = f"[image]({seen})" if seen else present_link(picture)
+            if link:
+                links.append(link)
+            elif group["in_article_region"]:
+                links.append(picture["link"])
+        group_links[group_index] = tuple(links)
+
     # Keep captions for pictures the extractor retained anywhere on the page.
     # Only article-region figures may add picture links that the extractor lost.
     groups_to_preserve = [
-        group for group in groups
-        if group["in_article_region"] or any(
-            link in block["text"]
-            for link in group["links"] for block in blocks
-        )
+        (group_index, group)
+        for group_index, group in enumerate(groups)
+        if group_links[group_index]
     ]
 
     # Associate existing duplicate captions with figures in document order.
     # New captions are not candidates for a later figure with the same text.
     original_caption_blocks = {}
-    for group in groups_to_preserve:
+    for _, group in groups_to_preserve:
         caption = group["caption"]
         if caption and caption not in original_caption_blocks:
             original_caption_blocks[caption] = [
@@ -542,15 +729,9 @@ def _preserve_article_images(body, tree, archived_url):
             None,
         )
 
-    for group in groups_to_preserve:
+    for group_index, group in groups_to_preserve:
         caption = group["caption"]
-        if group["in_article_region"]:
-            links = tuple(group["links"])
-        else:
-            links = tuple(
-                link for link in group["links"]
-                if any(link in block["text"] for block in blocks)
-            )
+        links = group_links[group_index]
 
         caption_block = None
         if caption:
@@ -611,7 +792,10 @@ def _extract(html, archived_url, requested_url, content_type=None):
         }
     try:
         tree = _parse_html_tree(html, content_type, lxml_html)
-    except (etree.LxmlError, ValueError, AssertionError, TypeError) as e:
+    except (
+        etree.LxmlError, ValueError, AssertionError, TypeError,
+        LookupError, UnicodeError,
+    ) as e:
         return {
             "status": "parser_error",
             "error_type": type(e).__name__,
@@ -658,15 +842,21 @@ def _extract(html, archived_url, requested_url, content_type=None):
 
     if body:
         body = _preserve_article_images(body, tree, archived_url)
-    article_metadata, metadata_verified = _metadata(metadata, requested_url)
+    article_metadata, metadata_verified = _metadata(
+        metadata, requested_url, archived_url
+    )
     if metadata_verified:
         article_metadata["published"] = _article_published_date(tree)
+    archive_source = _archive_source_url(archived_url)
     return {
         "status": "ok",
         "body": body,
         "metadata": article_metadata,
         "metadata_verified": metadata_verified,
-        "copy_date": _copy_date(sample),
+        "archive_source_mismatch": bool(
+            archive_source and not _same_page(archive_source, requested_url)
+        ),
+        "copy_date": _copy_date(sample, archived_url),
         "stderr": stderr_capture.getvalue(),
         "stdout_chars": len(stdout_capture.getvalue()),
     }

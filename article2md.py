@@ -453,6 +453,7 @@ def _extract_archive_content(
         result.get("metadata", {}),
         result.get("copy_date"),
         result.get("metadata_verified", False),
+        result.get("archive_source_mismatch", False),
     )
 
 
@@ -545,7 +546,10 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
                 "archive.is fetch budget expired before article extraction could start"
             )
 
-        body, metadata, copy_date, metadata_verified = _extract_archive_content(
+        (
+            body, metadata, copy_date, metadata_verified,
+            archive_source_mismatch,
+        ) = _extract_archive_content(
             html, archived_url, url, cancel_event, content_type=content_type
         )
 
@@ -564,6 +568,10 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
         if not metadata_verified:
             notes.append(
                 "Article metadata was omitted because the archived page did not identify a source URL on the submitted host."
+            )
+        if archive_source_mismatch:
+            notes.append(
+                "The archive copy address identifies a source page different from the submitted URL."
             )
         if len(body) > _MAX_BODY_CHARS:
             body = _truncate_body_at_boundary(body, _MAX_BODY_CHARS)

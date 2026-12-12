@@ -191,7 +191,7 @@ def test_fetch_passes_response_content_type_to_the_extractor(monkeypatch):
         observed["content_type"] = content_type
         return "Fixture story.", {
             "title": None, "author": None, "site": None, "published": None,
-        }, None, False
+        }, None, False, False
 
     monkeypatch.setattr(article2md, "_extract_archive_content", extract)
 
@@ -431,6 +431,42 @@ def test_metadata_is_kept_only_when_archive_names_the_submitted_source_host():
     assert wrapper_fields == {"title": None, "author": None, "site": None, "published": None}
 
 
+def test_archive_snapshot_address_verifies_metadata_and_filters_archive_site():
+    snapshot = (
+        "https://archive.is/20261208221930/"
+        "https://news.example.com/2026/a-story"
+    )
+    metadata = SimpleNamespace(
+        url="https://archive.is/20261208221930/https://news.example.com/2026/a-story",
+        title="A Story", author="A. Writer", sitename="archive.is",
+        date="2026-12-08",
+    )
+
+    fields, verified = article2md_extract._metadata(metadata, URL, snapshot)
+
+    assert verified is True
+    assert fields == {
+        "title": "A Story", "author": "A. Writer", "site": None,
+        "published": None,
+    }
+
+
+def test_archive_snapshot_on_another_host_does_not_verify_metadata():
+    snapshot = (
+        "https://archive.is/20261208221930/"
+        "https://other.example.net/story"
+    )
+    metadata = SimpleNamespace(
+        url="https://archive.is/20261208221930/https://other.example.net/story",
+        title="Other Story", author="A. Writer", sitename="Other News",
+    )
+
+    fields, verified = article2md_extract._metadata(metadata, URL, snapshot)
+
+    assert verified is False
+    assert fields == {"title": None, "author": None, "site": None, "published": None}
+
+
 def test_archive_copy_date_requires_a_saved_from_banner_not_a_publication_date():
     assert article2md_extract._copy_date(
         "A Story Saved from https://news.example.com/a on 2026-03-02 08:00:00 UTC"
@@ -438,6 +474,23 @@ def test_archive_copy_date_requires_a_saved_from_banner_not_a_publication_date()
     assert article2md_extract._copy_date(
         "A Story Published 2026-01-02; article text mentions an old date"
     ) is None
+
+
+def test_archive_copy_date_prefers_snapshot_timestamp_and_uses_banner_as_fallback():
+    timestamped = (
+        "https://archive.is/20261208221930/"
+        "https://news.example.com/2026/a-story"
+    )
+    assert article2md_extract._copy_date(
+        "archived 8 Dec 2026 22:19:30 UTC", timestamped
+    ) == "2026-12-08 22:19:30"
+    assert article2md_extract._copy_date(
+        "archived 8 Dec 2026 22:19:30 UTC", ARCHIVE_COPY
+    ) == "2026-12-08 22:19:30 UTC"
+    assert article2md_extract._copy_date(
+        "Saved from https://news.example.com/story on 2026-03-02 08:00:00 UTC",
+        ARCHIVE_COPY,
+    ) == "2026-03-02 08:00:00 UTC"
 
 
 @pytest.mark.parametrize(
@@ -488,6 +541,39 @@ def test_published_date_comes_only_from_article_metadata(
     assert result["copy_date"] == expected_copy_date
 
 
+@pytest.mark.parametrize(
+    "site_name, expected_site",
+    [("Example News", "Example News"), ("archive.is", None)],
+)
+def test_real_extractor_keeps_metadata_with_archive_canonical_url(
+        site_name, expected_site):
+    pytest.importorskip("trafilatura")
+    snapshot = (
+        "https://archive.is/20261208221930/"
+        "https://news.example.com/2026/a-story"
+    )
+    paragraph = "This fixture has enough article text to exercise metadata extraction. " * 6
+    page = f"""<!doctype html><html><head>
+      <title>A Story</title><link rel="canonical" href="{snapshot}">
+      <meta property="og:title" content="A Story">
+      <meta property="og:url" content="{snapshot}">
+      <meta property="og:site_name" content="{site_name}">
+      <meta name="author" content="A Writer">
+      <meta property="article:published_time" content="2026-10-07T12:00:00Z">
+    </head><body><article><h1>A Story</h1><p>{paragraph}</p></article></body></html>
+    """.encode("utf-8")
+
+    result = article2md_extract._extract(page, snapshot, URL)
+
+    assert result["status"] == "ok"
+    assert result["metadata_verified"] is True
+    assert result["metadata"] == {
+        "title": "A Story", "author": "A Writer", "site": expected_site,
+        "published": "2026-10-07",
+    }
+    assert result["copy_date"] == "2026-12-08 22:19:30"
+
+
 def test_archive_wrapper_checks_cover_captcha_error_and_non_error_article_pages():
     assert article2md_extract._archive_error(
         "Checking your browser", "", False
@@ -524,6 +610,63 @@ def test_relative_and_absolute_image_links_are_resolved_and_deduplicated():
     assert result.count("[image](https://images.example/absolute.jpg)") == 1
     assert "![" not in result
     assert "Valley." in result
+
+
+@pytest.mark.parametrize(
+    "attributes, extracted_url, unused_url",
+    [
+        (
+            'data-src="/abc/pic" src="https://img-a.example.test/pic.gif"',
+            "https://img-a.example.test/pic.gif",
+            "https://archive.ph/abc/pic",
+        ),
+        (
+            'data-original="https://img-b.example.test/render?id=7" '
+            'src="https://img-a.example.test/pic.gif"',
+            "https://img-a.example.test/pic.gif",
+            "https://img-b.example.test/render?id=7",
+        ),
+        (
+            'src="https://img-b.example.test/render?id=7" '
+            'data-src-large="https://img-a.example.test/pic.gif"',
+            "https://img-a.example.test/pic.gif",
+            "https://img-b.example.test/render?id=7",
+        ),
+    ],
+)
+def test_image_address_variants_match_escaped_extractor_token_in_place(
+        attributes, extracted_url, unused_url):
+    lxml_html = pytest.importorskip("lxml.html")
+    tree = lxml_html.fromstring(
+        f"<article><figure><img {attributes}><figcaption>Photo credit.</figcaption>"
+        "</figure></article>"
+    )
+    body = f"\\![]({extracted_url})"
+
+    result = article2md_extract._preserve_article_images(body, tree, ARCHIVE_COPY)
+
+    assert result == f"[image]({extracted_url})\n\nPhoto credit."
+    assert result.count("[image](") == 1
+    assert unused_url not in result
+    assert r"\![]" not in result
+
+
+def test_picture_source_and_all_srcset_candidates_identify_one_image():
+    lxml_html = pytest.importorskip("lxml.html")
+    selected = "https://img.example.test/large.jpg"
+    tree = lxml_html.fromstring("""
+      <article><figure><picture>
+        <source srcset="https://img.example.test/small.jpg 1x, https://img.example.test/large.jpg 2x">
+        <img src="/fallback.jpg" srcset="https://img.example.test/fallback-small.jpg 1x">
+      </picture><figcaption>Responsive image.</figcaption></figure></article>
+    """)
+
+    result = article2md_extract._preserve_article_images(
+        f"\\![]({selected})", tree, ARCHIVE_COPY
+    )
+
+    assert result == f"[image]({selected})\n\nResponsive image."
+    assert result.count("[image](") == 1
 
 
 def test_image_parser_handles_parentheses_bracketed_alt_and_ordinary_image_links():
@@ -689,7 +832,7 @@ def test_extractor_child_uses_fixture_html_without_importing_server(
     )
     monkeypatch.setenv("ARTICLE_SERVER_IMPORT_MARKER", str(server_import_marker))
 
-    body, fields, copy_date, verified = article2md._extract_archive_content(
+    body, fields, copy_date, verified, source_mismatch = article2md._extract_archive_content(
         HTML, ARCHIVE_COPY, URL
     )
 
@@ -700,6 +843,7 @@ def test_extractor_child_uses_fixture_html_without_importing_server(
     }
     assert copy_date == "2026-03-02 08:00:00 UTC"
     assert verified is True
+    assert source_mismatch is False
     assert not server_import_marker.exists()
     extraction_call = json.loads(calls_file.read_text(encoding="utf-8"))
     assert extraction_call["parsed_tree"] is True
@@ -800,6 +944,54 @@ def test_real_trafilatura_extracts_declared_and_detected_html_charsets(
     assert "It’s the café’s busiest week, said Zoë Müller" in result["body"]
     assert result["metadata"]["title"] == title
     assert result["metadata"]["author"] == author
+
+
+@pytest.mark.parametrize(
+    "label, codec, target",
+    [
+        ("euc-jp", "euc_jp", "日本語の記事です"),
+        ("iso-2022-jp", "iso2022_jp", "日本語の記事です"),
+        ("euc-kr", "euc_kr", "한국어 기사입니다"),
+        ("ks_c_5601-1987", "euc_kr", "한국어 기사입니다"),
+        ("macintosh", "mac_roman", "Café au lait et déjà vu"),
+        ("utf-16le", "utf-16-le", "Café au lait et déjà vu"),
+        ("utf-16be", "utf-16-be", "Café au lait et déjà vu"),
+        ("windows-1252", "cp1252", "Café au lait et déjà vu"),
+    ],
+)
+@pytest.mark.parametrize("xml_declaration", [False, True], ids=["no-xml", "xml"])
+def test_worker_decodes_legacy_charsets_before_lxml_parsing(
+        label, codec, target, xml_declaration):
+    pytest.importorskip("trafilatura")
+    declaration = (
+        f'<?xml version="1.0" encoding="{label}"?>' if xml_declaration else ""
+    )
+    paragraph = (target + " This made-up article has enough words for extraction. ") * 5
+    page = (declaration + f"""<!doctype html><html><head>
+      <title>Encoding fixture</title><link rel="canonical" href="{URL}">
+      <meta property="og:url" content="{URL}"><meta name="author" content="A Writer">
+    </head><body><article><h1>Encoding fixture</h1><p>{paragraph}</p></article></body></html>
+    """).encode(codec)
+
+    body, metadata, _, verified, _ = article2md._extract_archive_content(
+        page, ARCHIVE_COPY, URL, content_type=f"text/html; charset={label}"
+    )
+
+    assert target in body
+    assert "Encoding fixture" == metadata["title"]
+    assert verified is True
+
+
+def test_worker_reports_undecodable_page_as_parser_error_without_traceback():
+    pytest.importorskip("lxml")
+    page = b"<html><meta charset='utf-8'><body><article>bad: \xff</article></body></html>"
+
+    with pytest.raises(article2md.Article2MdError, match="could not inspect") as error:
+        article2md._extract_archive_content(
+            page, ARCHIVE_COPY, URL, content_type="text/html; charset=utf-8"
+        )
+
+    assert "Traceback" not in str(error.value)
 
 
 def test_real_trafilatura_fixture_preserves_picture_and_caption_on_normal_path():
@@ -999,6 +1191,31 @@ def test_end_to_end_fetch_omits_wrapper_metadata_and_unknown_copy_date(
     assert article["published"] is None
     assert "Archive copy date: unknown." in article["notes"]
     assert any("metadata was omitted" in note for note in article["notes"])
+
+
+def test_end_to_end_fetch_notes_when_archive_address_identifies_a_different_page(
+        monkeypatch, tmp_path):
+    _install_fake_trafilatura(monkeypatch, tmp_path, source_url=ARCHIVE_COPY)
+    monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
+    _archive_validation(monkeypatch)
+    final_url = (
+        "https://archive.is/20261208221930/"
+        "https://news.example.com/2026/a-different-story"
+    )
+    _queue_responses(
+        monkeypatch,
+        FakeResponse(302, {"Location": final_url}),
+        FakeResponse(200, {"Content-Type": "text/html"}, [HTML]),
+    )
+
+    article = article2md.fetch_article(URL)
+
+    assert article["title"] == "A Story"
+    assert article["site"] == "Example News"
+    assert "Archive copy date: 2026-12-08 22:19:30." in article["notes"]
+    assert any(
+        "different from the submitted URL" in note for note in article["notes"]
+    ), article["notes"]
 
 
 def test_fetch_body_truncation_is_bounded_and_explained(monkeypatch, tmp_path):
