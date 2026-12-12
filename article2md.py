@@ -289,7 +289,8 @@ def _fetch_archive_html(url, cancel_event=None):
                 raise Article2MdError(
                     f"archive.is returned HTTP {response.status_code}"
                 )
-            content_type = response.headers.get("Content-Type", "").lower()
+            response_content_type = response.headers.get("Content-Type", "")
+            content_type = response_content_type.lower()
             if content_type and "html" not in content_type:
                 raise Article2MdError("archive.is did not return an HTML article page")
             try:
@@ -299,7 +300,7 @@ def _fetch_archive_html(url, cancel_event=None):
             except requests.RequestException as e:
                 raise Article2MdError("could not read the archive.is page") from e
             _check_cancelled(cancel_event)
-            return html, current, deadline
+            return html, current, deadline, response_content_type
         finally:
             response.close()
 
@@ -358,7 +359,9 @@ def stop_active_extractors():
 atexit.register(stop_active_extractors)
 
 
-def _extract_archive_content(html, archived_url, requested_url, cancel_event=None):
+def _extract_archive_content(
+    html, archived_url, requested_url, cancel_event=None, *, content_type=None
+):
     """Run the lean extractor entry point with a hard time budget."""
     _check_cancelled(cancel_event)
     header = json.dumps(
@@ -366,6 +369,7 @@ def _extract_archive_content(html, archived_url, requested_url, cancel_event=Non
             "archived_url": archived_url,
             "requested_url": requested_url,
             "html_length": len(html),
+            "content_type": content_type,
         }
     ).encode("utf-8") + b"\n"
     extractor = Path(__file__).with_name("article2md_extract.py")
@@ -533,14 +537,16 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
         )
     try:
         _check_cancelled(cancel_event)
-        html, archived_url, deadline = _fetch_archive_html(url, cancel_event)
+        html, archived_url, deadline, content_type = _fetch_archive_html(
+            url, cancel_event
+        )
         if time.monotonic() >= deadline:
             raise Article2MdError(
                 "archive.is fetch budget expired before article extraction could start"
             )
 
         body, metadata, copy_date, metadata_verified = _extract_archive_content(
-            html, archived_url, url, cancel_event
+            html, archived_url, url, cancel_event, content_type=content_type
         )
 
         body = (body or "").strip()

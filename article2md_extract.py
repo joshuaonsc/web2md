@@ -5,6 +5,7 @@ It receives a length-prefixed HTML document on stdin and returns one JSON
 object on stdout.
 """
 
+import codecs
 import contextlib
 import io
 import json
@@ -12,11 +13,23 @@ import re
 import sys
 import warnings
 from datetime import datetime
+from email.message import Message
 from urllib.parse import quote, urljoin, urlsplit
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
 
 _MAX_HEADER_BYTES = 16 * 1024
 _SAMPLE_CHARS = 4096
+_HTML_META_TAG_RE = re.compile(rb"<meta\b[^>]*>", re.IGNORECASE)
+_HTML_CHARSET_RE = re.compile(
+    rb"\bcharset\s*=\s*['\"]?\s*([a-z0-9._:-]+)", re.IGNORECASE
+)
+_HTML_META_ATTR_RE = re.compile(
+    rb'''\s*([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?'''
+)
+_XML_ENCODING_RE = re.compile(
+    rb"^\s*<\?xml\b[^>]*?\bencoding\s*=\s*['\"]([^'\"]+)",
+    re.IGNORECASE,
+)
 
 
 def _page_signals(tree):
@@ -170,13 +183,89 @@ def _article_published_date(tree):
     )
 
 
+def _document_declares_html_encoding(html):
+    """Whether a BOM, XML declaration, or HTML meta tag declares encoding."""
+    if html.startswith((
+        codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE,
+        codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE,
+    )):
+        return True
+    prefix = html[:4096]
+    if _XML_ENCODING_RE.search(prefix):
+        return True
+    for tag in _HTML_META_TAG_RE.findall(prefix):
+        attributes = {}
+        for match in _HTML_META_ATTR_RE.finditer(tag[5:-1]):
+            name = match.group(1).decode("ascii", errors="ignore").lower()
+            value = next(
+                (part for part in match.groups()[1:] if part is not None), b""
+            )
+            attributes[name] = value
+        if "charset" in attributes:
+            return True
+        if (
+            attributes.get("http-equiv", b"").strip().lower() == b"content-type"
+            and _HTML_CHARSET_RE.search(attributes.get("content", b""))
+        ):
+            return True
+    return False
+
+
+def _response_charset(content_type):
+    if not content_type:
+        return None
+    header = Message()
+    header["content-type"] = content_type
+    charset = header.get_content_charset()
+    if not charset:
+        return None
+    try:
+        return codecs.lookup(charset).name
+    except LookupError:
+        return None
+
+
+def _detected_html_charset(html):
+    """Prefer UTF-8, then use requests' installed charset detector."""
+    try:
+        html.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        pass
+
+    try:
+        from charset_normalizer import from_bytes
+
+        match = from_bytes(html[:100_000]).best()
+    except ImportError:
+        match = None
+    if match and match.encoding:
+        try:
+            return codecs.lookup(match.encoding).name
+        except LookupError:
+            pass
+    # Windows-1252 is the HTML-compatible fallback for undecorated legacy
+    # pages when the optional detector cannot identify a more specific codec.
+    return "windows-1252"
+
+
+def _parse_html_tree(html, content_type, lxml_html):
+    # Let libxml honor a page's own declaration or BOM. When the document has
+    # none, prefer the HTTP charset and then detect, testing UTF-8 first.
+    if _document_declares_html_encoding(html):
+        return lxml_html.fromstring(html)
+    encoding = _response_charset(content_type) or _detected_html_charset(html)
+    decoded = html.decode(encoding, errors="replace")
+    return lxml_html.fromstring(decoded)
+
+
 def _markdown_destination(url):
     # Parentheses are escaped so plain Markdown links remain unambiguous.
     return quote(url, safe=":/?#[]@!$&'*+,;=%-._~")
 
 
 def _article_images(tree, archived_url):
-    """Collect image links and captions from the most article-like region."""
+    """Collect image links grouped with their figure captions."""
     roots = tree.xpath(
         "//*[@itemprop='articleBody'] | //article | //main"
     )
@@ -184,8 +273,8 @@ def _article_images(tree, archived_url):
         return []
     root = max(roots, key=lambda element: len(" ".join(element.itertext())))
 
-    images = []
-    seen = set()
+    groups = []
+    group_by_figure = {}
     source_attributes = (
         "data-src", "data-lazy-src", "data-original", "data-original-src",
         "data-actualsrc", "src",
@@ -205,19 +294,30 @@ def _article_images(tree, archived_url):
             continue
 
         destination = urljoin(archived_url, source.strip())
-        if urlsplit(destination).scheme not in {"http", "https"} or destination in seen:
+        if urlsplit(destination).scheme not in {"http", "https"}:
             continue
-        seen.add(destination)
+        figure = image.xpath("ancestor::figure[1]")
+        key = figure[0] if figure else image
+        group = group_by_figure.get(key)
+        if group is None:
+            captions = figure[0].xpath(".//figcaption") if figure else []
+            caption = (
+                " ".join(" ".join(captions[0].itertext()).split())
+                if captions else None
+            )
+            group = {"destinations": [], "links": [], "caption": caption}
+            group_by_figure[key] = group
+            groups.append(group)
 
         destination = _markdown_destination(destination)
         markdown = f"[image]({destination})"
-        captions = image.xpath("ancestor::figure[1]//figcaption")
-        caption = (
-            " ".join(" ".join(captions[0].itertext()).split())
-            if captions else None
-        )
-        images.append((destination, markdown, caption))
-    return images
+        if destination not in group["destinations"]:
+            group["destinations"].append(destination)
+            group["links"].append(markdown)
+    return [
+        (tuple(group["destinations"]), tuple(group["links"]), group["caption"])
+        for group in groups if group["links"]
+    ]
 
 
 def _find_markdown_close_paren(text, start):
@@ -322,8 +422,8 @@ def _is_escaped(text, index):
     return backslashes % 2 == 1
 
 
-def _resolve_markdown_image_links(body, archived_url):
-    """Resolve and rewrite embedded image tokens, leaving ordinary links alone."""
+def _resolve_markdown_image_links(body, archived_url, image_destinations):
+    """Normalize known page images and preserve text before ordinary links."""
     output = []
     cursor = 0
     search_from = 0
@@ -350,66 +450,100 @@ def _resolve_markdown_image_links(body, archived_url):
                     continue
         except ValueError:
             continue
+        normalized_destination = _markdown_destination(destination)
         output.append(body[cursor:start])
-        output.append(f"[image]({_markdown_destination(destination)})")
+        if normalized_destination in image_destinations:
+            output.append(f"[image]({normalized_destination})")
+        else:
+            # Trafilatura can join a prose exclamation mark directly to a
+            # normal link, making it look like Markdown image syntax. Keep the
+            # bang visible and turn the remainder back into an ordinary link.
+            output.append("\\" + body[start:end])
         cursor = end
         search_from = end
     output.append(body[cursor:])
     return "".join(output)
 
 
-def _insert_image_before_caption_paragraph(body, image_link, caption):
-    blocks = re.split(r"(\n[ \t]*\n)", body)
-    for index in range(0, len(blocks), 2):
-        if " ".join(blocks[index].split()) == caption:
-            blocks[index] = image_link + "\n\n" + blocks[index]
-            return "".join(blocks), True
-    return body, False
-
-
-def _caption_paragraph_index(body, caption):
-    blocks = re.split(r"(\n[ \t]*\n)", body)
-    for index in range(0, len(blocks), 2):
-        if " ".join(blocks[index].split()) == caption:
-            return index
-    return None
-
-
-def _insert_caption_after_image_paragraph(body, image_link, caption):
-    blocks = re.split(r"(\n[ \t]*\n)", body)
-    for index in range(0, len(blocks), 2):
-        if image_link in blocks[index]:
-            blocks[index] = blocks[index].rstrip() + "\n\n" + caption
-            return "".join(blocks)
-    return body.rstrip() + "\n\n" + caption
-
-
 def _preserve_article_images(body, tree, archived_url):
     """Normalize extracted images and retain each article figure's caption."""
-    body = _resolve_markdown_image_links(body, archived_url)
-    additions = []
-    for destination, markdown, caption in _article_images(tree, archived_url):
-        if markdown in body:
-            if caption and _caption_paragraph_index(body, caption) is None:
-                body = _insert_caption_after_image_paragraph(body, markdown, caption)
-            continue
-        caption_index = _caption_paragraph_index(body, caption) if caption else None
-        if caption_index is not None:
-            body, inserted = _insert_image_before_caption_paragraph(
-                body, markdown, caption
-            )
-            if inserted:
-                continue
-        addition = markdown
+    groups = _article_images(tree, archived_url)
+    image_destinations = {
+        destination for destinations, _, _ in groups for destination in destinations
+    }
+    body = _resolve_markdown_image_links(body, archived_url, image_destinations)
+    blocks = [
+        {"text": block}
+        for block in re.split(r"\n[ \t]*\n", body.strip())
+        if block.strip()
+    ]
+
+    # Associate existing duplicate captions with figures in document order.
+    # New captions are not candidates for a later figure with the same text.
+    original_caption_blocks = {}
+    for _, _, caption in groups:
+        if caption and caption not in original_caption_blocks:
+            original_caption_blocks[caption] = [
+                block for block in blocks
+                if " ".join(block["text"].split()) == caption
+            ]
+    caption_offsets = {}
+
+    def block_position(block):
+        return next(
+            (index for index, candidate in enumerate(blocks) if candidate is block),
+            None,
+        )
+
+    for _, links, caption in groups:
+        caption_block = None
         if caption:
-            addition += f"\n\n{caption}"
-        additions.append(addition)
-    if additions:
-        body = body.rstrip() + "\n\n" + "\n\n".join(additions)
-    return body
+            offset = caption_offsets.get(caption, 0)
+            candidates = original_caption_blocks.get(caption, [])
+            if offset < len(candidates):
+                caption_block = candidates[offset]
+            else:
+                caption_block = {"text": caption}
+            caption_offsets[caption] = offset + 1
+
+        missing = [
+            link for link in links
+            if not any(link in block["text"] for block in blocks)
+        ]
+
+        caption_index = block_position(caption_block) if caption_block else None
+        if caption_index is not None:
+            blocks.pop(caption_index)
+
+        existing_image_indices = [
+            index for index, block in enumerate(blocks)
+            if any(link in block["text"] for link in links)
+        ]
+        if missing:
+            insert_at = (
+                max(existing_image_indices) + 1
+                if existing_image_indices else
+                min(caption_index, len(blocks)) if caption_index is not None else
+                len(blocks)
+            )
+            for link in missing:
+                blocks.insert(insert_at, {"text": link})
+                insert_at += 1
+
+        if caption_block is not None:
+            image_indices = [
+                index for index, block in enumerate(blocks)
+                if any(link in block["text"] for link in links)
+            ]
+            if image_indices:
+                blocks.insert(max(image_indices) + 1, caption_block)
+            elif block_position(caption_block) is None:
+                blocks.append(caption_block)
+
+    return "\n\n".join(block["text"] for block in blocks)
 
 
-def _extract(html, archived_url, requested_url):
+def _extract(html, archived_url, requested_url, content_type=None):
     try:
         from lxml import etree
         from lxml import html as lxml_html
@@ -420,7 +554,7 @@ def _extract(html, archived_url, requested_url):
             "stdout_chars": 0,
         }
     try:
-        tree = lxml_html.fromstring(html)
+        tree = _parse_html_tree(html, content_type, lxml_html)
     except (etree.LxmlError, ValueError, AssertionError, TypeError) as e:
         return {
             "status": "parser_error",
@@ -494,7 +628,12 @@ def main():
         html = sys.stdin.buffer.read(length)
         if len(html) != length:
             raise ValueError("incomplete HTML body")
-        result = _extract(html, request["archived_url"], request["requested_url"])
+        content_type = request.get("content_type")
+        if content_type is not None and not isinstance(content_type, str):
+            raise ValueError("invalid content type")
+        result = _extract(
+            html, request["archived_url"], request["requested_url"], content_type
+        )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
         print(f"invalid extractor request: {type(e).__name__}", file=sys.stderr)
         return 2

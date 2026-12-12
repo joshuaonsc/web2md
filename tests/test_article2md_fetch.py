@@ -161,10 +161,11 @@ def test_archive_lookup_manual_redirects_and_never_fetches_the_article(monkeypat
     final = FakeResponse(200, {"Content-Type": "text/html"}, [b"<html>ok</html>"])
     calls = _queue_responses(monkeypatch, first, final)
 
-    body, final_url, _ = article2md._fetch_archive_html(URL)
+    body, final_url, _, content_type = article2md._fetch_archive_html(URL)
 
     assert body == b"<html>ok</html>"
     assert final_url == ARCHIVE_COPY
+    assert content_type == "text/html"
     assert [url for url, _ in calls] == [
         article2md._archive_lookup_url(URL), ARCHIVE_COPY
     ]
@@ -172,6 +173,31 @@ def test_archive_lookup_manual_redirects_and_never_fetches_the_article(monkeypat
     assert all(kwargs["allow_redirects"] is False for _, kwargs in calls)
     assert all(kwargs["stream"] is True for _, kwargs in calls)
     assert first.closed and final.closed
+
+
+def test_fetch_passes_response_content_type_to_the_extractor(monkeypatch):
+    monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
+    _archive_validation(monkeypatch)
+    content_type = "text/html; charset=windows-1252"
+    _queue_responses(
+        monkeypatch,
+        FakeResponse(200, {"Content-Type": content_type}, [HTML]),
+    )
+    observed = {}
+
+    def extract(
+        html, archived_url, requested_url, cancel_event=None, *, content_type=None
+    ):
+        observed["content_type"] = content_type
+        return "Fixture story.", {
+            "title": None, "author": None, "site": None, "published": None,
+        }, None, False
+
+    monkeypatch.setattr(article2md, "_extract_archive_content", extract)
+
+    article2md.fetch_article(URL)
+
+    assert observed["content_type"] == content_type
 
 
 @pytest.mark.parametrize("status", [201, 204, 206, 304, 401, 404, 429, 500, 503])
@@ -523,6 +549,26 @@ def test_image_parser_handles_parentheses_bracketed_alt_and_ordinary_image_links
     assert "![" not in result
 
 
+def test_exclamation_before_ordinary_link_is_not_rewritten_as_an_image():
+    lxml_html = pytest.importorskip("lxml.html")
+    tree = lxml_html.fromstring("""
+      <article>
+        <p>everyone in it!<a href="https://example.test/more">Read more</a> about the story.</p>
+        <figure><img src="https://images.example/picture.jpg"></figure>
+      </article>
+    """)
+    body = (
+        "everyone in it![Read more](https://example.test/more) about the story."
+        "\n\n![The picture](https://images.example/picture.jpg)"
+    )
+
+    result = article2md_extract._preserve_article_images(body, tree, ARCHIVE_COPY)
+
+    assert r"everyone in it\![Read more](https://example.test/more)" in result
+    assert "[image](https://example.test/more)" not in result
+    assert "[image](https://images.example/picture.jpg)" in result
+
+
 def test_image_supplement_skips_pages_without_an_article_region():
     lxml_html = pytest.importorskip("lxml.html")
     tree = lxml_html.fromstring("""
@@ -570,6 +616,51 @@ def test_missing_image_precedes_only_a_standalone_caption_paragraph():
         "Lead paragraph.\n\n[image](https://images.example/valley.jpg)"
         "\n\nReuters\n\nClosing paragraph."
     )
+
+
+def test_duplicate_captions_stay_with_each_figure_image():
+    lxml_html = pytest.importorskip("lxml.html")
+    tree = lxml_html.fromstring("""
+      <article>
+        <figure><img src="https://images.example/first.jpg"><figcaption>Reuters</figcaption></figure>
+        <figure><img src="https://images.example/second.jpg"><figcaption>Reuters</figcaption></figure>
+      </article>
+    """)
+    body = (
+        "[image](https://images.example/first.jpg)\n\nReuters\n\n"
+        "[image](https://images.example/second.jpg)"
+    )
+
+    result = article2md_extract._preserve_article_images(body, tree, ARCHIVE_COPY)
+
+    assert result.split("\n\n") == [
+        "[image](https://images.example/first.jpg)", "Reuters",
+        "[image](https://images.example/second.jpg)", "Reuters",
+    ]
+
+
+def test_caption_follows_the_last_picture_in_its_figure():
+    lxml_html = pytest.importorskip("lxml.html")
+    tree = lxml_html.fromstring("""
+      <article><figure>
+        <img src="https://images.example/first.jpg">
+        <img src="https://images.example/second.jpg">
+        <figcaption>A two-picture figure.</figcaption>
+      </figure></article>
+    """)
+    body = (
+        "[image](https://images.example/first.jpg)\n\n"
+        "A two-picture figure.\n\n"
+        "[image](https://images.example/second.jpg)"
+    )
+
+    result = article2md_extract._preserve_article_images(body, tree, ARCHIVE_COPY)
+
+    assert result.split("\n\n") == [
+        "[image](https://images.example/first.jpg)",
+        "[image](https://images.example/second.jpg)",
+        "A two-picture figure.",
+    ]
 
 
 @pytest.mark.parametrize("html, reason", [
@@ -656,6 +747,44 @@ def _real_trafilatura_extract(page):
     )
 
 
+@pytest.mark.parametrize(
+    "encoding, page_charset, content_type",
+    [
+        ("utf-8", "utf-8", "text/html"),
+        ("utf-8", None, "text/html; charset=utf-8"),
+        ("utf-8", None, None),
+        ("cp1252", "windows-1252", "text/html"),
+    ],
+    ids=["page-meta", "http-header", "utf8-detected", "windows-1252-meta"],
+)
+def test_real_trafilatura_extracts_declared_and_detected_html_charsets(
+        encoding, page_charset, content_type):
+    pytest.importorskip("trafilatura")
+    title = "Café story"
+    author = "Zoë Müller"
+    paragraph = (
+        "It’s the café’s busiest week, said Zoë Müller — a made-up story "
+        "about the people who keep the market running each morning. "
+    ) * 5
+    charset_meta = (
+        f'<meta charset="{page_charset}">' if page_charset else ""
+    )
+    page = f"""<!doctype html><html><head>
+      {charset_meta}<title>{title}</title>
+      <link rel="canonical" href="{URL}">
+      <meta property="og:url" content="{URL}">
+      <meta name="author" content="{author}">
+    </head><body><article><h1>{title}</h1><p>{paragraph}</p></article></body></html>
+    """.encode(encoding)
+
+    result = article2md_extract._extract(page, ARCHIVE_COPY, URL, content_type)
+
+    assert result["status"] == "ok"
+    assert "It’s the café’s busiest week, said Zoë Müller" in result["body"]
+    assert result["metadata"]["title"] == title
+    assert result["metadata"]["author"] == author
+
+
 def test_real_trafilatura_fixture_preserves_picture_and_caption_on_normal_path():
     pytest.importorskip("trafilatura")
     image_url = "https://images.example/pic_(dawn).jpg"
@@ -670,6 +799,8 @@ def test_real_trafilatura_fixture_preserves_picture_and_caption_on_normal_path()
     )
     page = _real_article_fixture(article_html)
     extracted_body = _real_trafilatura_extract(page)
+    # Tripwire: a Trafilatura 2.x output change should prompt review of whether
+    # caption supplementation remains needed for this long-page path.
     assert extracted_body and "![" in extracted_body
     assert "Valley at dawn." not in extracted_body
 
@@ -698,6 +829,8 @@ def test_short_real_trafilatura_fixture_uses_the_image_supplement():
       <p>A second fixture paragraph.</p>"""
     page = _real_article_fixture(article_html)
     extracted_body = _real_trafilatura_extract(page)
+    # Tripwire: a Trafilatura 2.x output change should prompt review of whether
+    # image supplementation remains needed for this short-page path.
     assert extracted_body and "![" not in extracted_body
 
     result = article2md_extract._extract(page, ARCHIVE_COPY, URL)
