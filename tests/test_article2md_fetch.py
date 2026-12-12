@@ -748,17 +748,30 @@ def _real_trafilatura_extract(page):
 
 
 @pytest.mark.parametrize(
-    "encoding, page_charset, content_type",
+    "encoding, page_charset, xml_encoding, content_type, bom",
     [
-        ("utf-8", "utf-8", "text/html"),
-        ("utf-8", None, "text/html; charset=utf-8"),
-        ("utf-8", None, None),
-        ("cp1252", "windows-1252", "text/html"),
+        ("utf-8", "utf-8", None, "text/html", b""),
+        ("utf-8", None, None, "text/html; charset=utf-8", b""),
+        ("utf-8", None, None, None, b""),
+        ("cp1252", "windows-1252", None, "text/html", b""),
+        ("utf-8", "windows-1252", None, "text/html; charset=utf-8", b""),
+        ("utf-8", None, "windows-1252", "text/html; charset=utf-8", b""),
+        ("cp1252", None, None, "text/html; charset=windows-1252", b""),
+        ("cp1252", None, None, None, b""),
+        (
+            "utf-8", "windows-1252", None,
+            "text/html; charset=windows-1252", b"\xef\xbb\xbf",
+        ),
+        ("utf-8", None, None, "text/html; charset=does-not-exist", b""),
     ],
-    ids=["page-meta", "http-header", "utf8-detected", "windows-1252-meta"],
+    ids=[
+        "page-meta", "http-header", "utf8-detected", "windows-1252-meta",
+        "http-over-stale-meta", "http-over-xml", "windows-1252-header",
+        "windows-1252-detected", "bom-over-header-and-meta", "invalid-header",
+    ],
 )
 def test_real_trafilatura_extracts_declared_and_detected_html_charsets(
-        encoding, page_charset, content_type):
+        encoding, page_charset, xml_encoding, content_type, bom):
     pytest.importorskip("trafilatura")
     title = "Café story"
     author = "Zoë Müller"
@@ -769,13 +782,17 @@ def test_real_trafilatura_extracts_declared_and_detected_html_charsets(
     charset_meta = (
         f'<meta charset="{page_charset}">' if page_charset else ""
     )
-    page = f"""<!doctype html><html><head>
+    xml_meta = (
+        f'<?xml version="1.0" encoding="{xml_encoding}"?>' if xml_encoding else ""
+    )
+    page = (xml_meta + f"""<!doctype html><html><head>
       {charset_meta}<title>{title}</title>
       <link rel="canonical" href="{URL}">
       <meta property="og:url" content="{URL}">
       <meta name="author" content="{author}">
     </head><body><article><h1>{title}</h1><p>{paragraph}</p></article></body></html>
-    """.encode(encoding)
+    """).encode(encoding)
+    page = bom + page
 
     result = article2md_extract._extract(page, ARCHIVE_COPY, URL, content_type)
 
@@ -841,6 +858,36 @@ def test_short_real_trafilatura_fixture_uses_the_image_supplement():
     blocks = result["body"].split("\n\n")
     image_position = blocks.index(image_link)
     assert blocks[image_position + 1] == "Valley at dawn."
+
+
+def test_real_trafilatura_kept_picture_outside_article_region_keeps_caption():
+    pytest.importorskip("trafilatura")
+    image_url = "https://images.example/valley.jpg"
+    paragraph = " ".join([
+        "This fixture keeps the article-like text in a plain div without an article or main element.",
+    ] * 6)
+    page = (f"""<!doctype html><html><head><title>A Story</title></head><body>
+      <div class="story"><h1>A Story</h1>
+      {''.join(f'<p>{paragraph} Paragraph {index}.</p>' for index in range(5))}
+      <figure><img src="{image_url}" alt="A valley">
+        <figcaption>The valley at dawn.</figcaption></figure>
+      {''.join(f'<p>{paragraph} Closing paragraph {index}.</p>' for index in range(5))}
+      </div>
+    </body></html>""").encode("utf-8")
+    extracted_body = _real_trafilatura_extract(page)
+    assert extracted_body and "![" in extracted_body
+    assert "The valley at dawn." not in extracted_body
+
+    result = article2md_extract._extract(page, ARCHIVE_COPY, URL)
+
+    assert result["status"] == "ok"
+    image_link = "[image](https://images.example/valley.jpg)"
+    assert result["body"].count(image_link) == 1
+    blocks = result["body"].split("\n\n")
+    image_position = next(
+        index for index, block in enumerate(blocks) if image_link in block
+    )
+    assert blocks[image_position + 1] == "The valley at dawn."
 
 
 def test_extractor_missing_dependency_is_a_clean_article_error(monkeypatch, tmp_path):

@@ -183,16 +183,33 @@ def _article_published_date(tree):
     )
 
 
-def _document_declares_html_encoding(html):
-    """Whether a BOM, XML declaration, or HTML meta tag declares encoding."""
-    if html.startswith((
-        codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE,
-        codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE,
-    )):
-        return True
+def _bom_html_charset(html):
+    if html.startswith(codecs.BOM_UTF32_BE) or html.startswith(codecs.BOM_UTF32_LE):
+        return "utf-32"
+    if html.startswith(codecs.BOM_UTF8):
+        return "utf-8"
+    if html.startswith(codecs.BOM_UTF16_BE) or html.startswith(codecs.BOM_UTF16_LE):
+        return "utf-16"
+    return None
+
+
+def _normalise_charset(charset):
+    if not charset:
+        return None
+    if isinstance(charset, bytes):
+        charset = charset.decode("ascii", errors="ignore")
+    try:
+        return codecs.lookup(str(charset).strip()).name
+    except LookupError:
+        return None
+
+
+def _document_html_charset(html):
+    """Return the declared charset, if a valid XML or HTML declaration exists."""
     prefix = html[:4096]
-    if _XML_ENCODING_RE.search(prefix):
-        return True
+    xml_declaration = _XML_ENCODING_RE.search(prefix)
+    if xml_declaration:
+        return _normalise_charset(xml_declaration.group(1))
     for tag in _HTML_META_TAG_RE.findall(prefix):
         attributes = {}
         for match in _HTML_META_ATTR_RE.finditer(tag[5:-1]):
@@ -202,13 +219,14 @@ def _document_declares_html_encoding(html):
             )
             attributes[name] = value
         if "charset" in attributes:
-            return True
+            return _normalise_charset(attributes["charset"])
         if (
             attributes.get("http-equiv", b"").strip().lower() == b"content-type"
-            and _HTML_CHARSET_RE.search(attributes.get("content", b""))
         ):
-            return True
-    return False
+            content_charset = _HTML_CHARSET_RE.search(attributes.get("content", b""))
+            if content_charset:
+                return _normalise_charset(content_charset.group(1))
+    return None
 
 
 def _response_charset(content_type):
@@ -219,10 +237,7 @@ def _response_charset(content_type):
     charset = header.get_content_charset()
     if not charset:
         return None
-    try:
-        return codecs.lookup(charset).name
-    except LookupError:
-        return None
+    return _normalise_charset(charset)
 
 
 def _detected_html_charset(html):
@@ -250,13 +265,17 @@ def _detected_html_charset(html):
 
 
 def _parse_html_tree(html, content_type, lxml_html):
-    # Let libxml honor a page's own declaration or BOM. When the document has
-    # none, prefer the HTTP charset and then detect, testing UTF-8 first.
-    if _document_declares_html_encoding(html):
-        return lxml_html.fromstring(html)
-    encoding = _response_charset(content_type) or _detected_html_charset(html)
-    decoded = html.decode(encoding, errors="replace")
-    return lxml_html.fromstring(decoded)
+    # Match browser precedence: BOM, HTTP charset, document declaration,
+    # followed by UTF-8-first detection. Keep the input as bytes so XML
+    # declarations are accepted by lxml's HTML parser.
+    encoding = (
+        _bom_html_charset(html)
+        or _response_charset(content_type)
+        or _document_html_charset(html)
+        or _detected_html_charset(html)
+    )
+    parser = lxml_html.HTMLParser(encoding=encoding)
+    return lxml_html.fromstring(html, parser=parser)
 
 
 def _markdown_destination(url):
@@ -264,15 +283,23 @@ def _markdown_destination(url):
     return quote(url, safe=":/?#[]@!$&'*+,;=%-._~")
 
 
-def _article_images(tree, archived_url):
-    """Collect image links grouped with their figure captions."""
+def _article_image_root(tree):
     roots = tree.xpath(
         "//*[@itemprop='articleBody'] | //article | //main"
     )
     if not roots:
-        return []
-    root = max(roots, key=lambda element: len(" ".join(element.itertext())))
+        return None
+    return max(roots, key=lambda element: len(" ".join(element.itertext())))
 
+
+def _inside_element(element, root):
+    return root is not None and (
+        element == root or any(ancestor == root for ancestor in element.iterancestors())
+    )
+
+
+def _image_groups(root, archived_url, article_root=None):
+    """Collect document images grouped with their figure captions."""
     groups = []
     group_by_figure = {}
     source_attributes = (
@@ -305,19 +332,28 @@ def _article_images(tree, archived_url):
                 " ".join(" ".join(captions[0].itertext()).split())
                 if captions else None
             )
-            group = {"destinations": [], "links": [], "caption": caption}
+            group = {
+                "destinations": [],
+                "links": [],
+                "caption": caption,
+                "in_article_region": False,
+            }
             group_by_figure[key] = group
             groups.append(group)
+        if _inside_element(image, article_root):
+            group["in_article_region"] = True
 
         destination = _markdown_destination(destination)
         markdown = f"[image]({destination})"
         if destination not in group["destinations"]:
             group["destinations"].append(destination)
             group["links"].append(markdown)
-    return [
-        (tuple(group["destinations"]), tuple(group["links"]), group["caption"])
-        for group in groups if group["links"]
-    ]
+    return [group for group in groups if group["links"]]
+
+
+def _document_images(tree, archived_url):
+    """Collect all page images, marking which may be restored if omitted."""
+    return _image_groups(tree, archived_url, _article_image_root(tree))
 
 
 def _find_markdown_close_paren(text, start):
@@ -466,10 +502,10 @@ def _resolve_markdown_image_links(body, archived_url, image_destinations):
 
 
 def _preserve_article_images(body, tree, archived_url):
-    """Normalize extracted images and retain each article figure's caption."""
-    groups = _article_images(tree, archived_url)
+    """Normalize page images, retain kept captions, and restore article images."""
+    groups = _document_images(tree, archived_url)
     image_destinations = {
-        destination for destinations, _, _ in groups for destination in destinations
+        destination for group in groups for destination in group["destinations"]
     }
     body = _resolve_markdown_image_links(body, archived_url, image_destinations)
     blocks = [
@@ -478,10 +514,21 @@ def _preserve_article_images(body, tree, archived_url):
         if block.strip()
     ]
 
+    # Keep captions for pictures the extractor retained anywhere on the page.
+    # Only article-region figures may add picture links that the extractor lost.
+    groups_to_preserve = [
+        group for group in groups
+        if group["in_article_region"] or any(
+            link in block["text"]
+            for link in group["links"] for block in blocks
+        )
+    ]
+
     # Associate existing duplicate captions with figures in document order.
     # New captions are not candidates for a later figure with the same text.
     original_caption_blocks = {}
-    for _, _, caption in groups:
+    for group in groups_to_preserve:
+        caption = group["caption"]
         if caption and caption not in original_caption_blocks:
             original_caption_blocks[caption] = [
                 block for block in blocks
@@ -495,7 +542,16 @@ def _preserve_article_images(body, tree, archived_url):
             None,
         )
 
-    for _, links, caption in groups:
+    for group in groups_to_preserve:
+        caption = group["caption"]
+        if group["in_article_region"]:
+            links = tuple(group["links"])
+        else:
+            links = tuple(
+                link for link in group["links"]
+                if any(link in block["text"] for block in blocks)
+            )
+
         caption_block = None
         if caption:
             offset = caption_offsets.get(caption, 0)
