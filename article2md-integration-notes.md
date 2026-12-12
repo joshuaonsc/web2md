@@ -37,19 +37,20 @@ behavior is described in `README.md`.
   the configured result cap, closing an open code fence when needed.
 - Image files are not downloaded. Embedded image syntax becomes plain
   `[image](url)` links to match the Reddit converter only when the destination
-  matches an image in the article region; ordinary links stay links. If
+  matches a picture anywhere in the page; ordinary links stay links. If
   Trafilatura joins a prose exclamation mark to an ordinary link, the output
   escapes the mark so it remains visible and the link stays clickable.
   Parentheses in image destinations are escaped. Relative destinations are
   resolved against the archive copy before deduplication. Captions are retained
   per figure as their own paragraphs after that figure's last image, even when
-  captions repeat. A restored image is placed before its standalone caption
-  when available, or appended with its caption otherwise. If the page has no
-  `article`, `main`, or `articleBody` region, the supplement adds no page-chrome
-  images.
-- Parse response bytes using a BOM or encoding declared in the document first.
-  Without a document declaration, use the response's `Content-Type` charset;
-  when that is also absent, try UTF-8 and then detect a legacy encoding.
+  captions repeat. This applies wherever Trafilatura kept a picture; only
+  restoring pictures it dropped is restricted to the selected article region.
+  If the page has no `article`, `main`, or `articleBody` region, the supplement
+  adds no page-chrome images.
+- Select HTML encoding in browser order: byte-order mark, response
+  `Content-Type` charset, document declaration, then UTF-8-first detection.
+  Pass the original bytes and selected encoding to lxml so XML declarations
+  remain parseable.
 - Read the archive response in 1 KiB chunks so the network deadline and
   cancellation are checked between chunks. Raw extractor stderr is written to
   the server window; the client log reports its line count without exposing

@@ -410,26 +410,29 @@ Markdown, notes, processing log, and size line fit the configured result cap.
 The isolated `article2md_extract.py` child parses the response once, checks for
 archive error or human-check pages, then gives the parsed tree to Trafilatura
 for Markdown, links, formatting, tables, available images, captions, and
-metadata ([documentation][Trafilatura documentation]). It honors a BOM or
-encoding declared in the document; without one, it uses the response's
-`Content-Type` charset, then tries UTF-8 before detecting a legacy encoding.
-It supplements image links and captions from the article-like HTML region when
-Markdown output drops a figure. Embedded image syntax becomes a plain
-`[image](url)` link only when its destination matches an image in that region;
-ordinary article links stay links. A prose exclamation mark joined to an
-ordinary link is escaped so the visible mark and clickable link are preserved.
-Parentheses in image destinations are escaped. Image files are not
-downloaded. Relative image destinations are resolved against the archive copy
-before deduplication. Captions are retained per figure as their own paragraphs
-after that figure's last image, including when caption text repeats. A restored
-image is placed before its standalone caption when available, or appended with
-its caption otherwise. If no `article`, `main`, or `articleBody` region is
-found, the supplement adds no images from page chrome. Article metadata is kept
-only when its source URL matches the submitted host; wrapper metadata is
-omitted. The published date comes only from explicit article metadata, never a
-date found in the archive banner or other page text. Raw extractor stderr stays
-in the server window; the client processing log reports its line count without
-returning local paths.
+metadata ([documentation][Trafilatura documentation]). It selects encoding in
+browser order: byte-order mark, response `Content-Type` charset, document
+declaration, then UTF-8-first detection. It passes the original bytes and
+selected encoding to lxml, which also handles XML declarations. It discovers
+picture addresses and figure captions across the whole page so retained
+pictures are normalized and keep their captions wherever they sit. It restores
+images dropped by Markdown extraction only from the article-like HTML region.
+Embedded image syntax becomes a plain `[image](url)` link only when its
+destination matches a picture in the page; ordinary article links stay links.
+A prose exclamation mark joined to an ordinary link is escaped so the visible
+mark and clickable link are preserved. Parentheses in image destinations are
+escaped. Image files are not downloaded. Relative image destinations are
+resolved against the archive copy before deduplication. Captions are retained
+per figure as their own paragraphs after that figure's last image, including
+when caption text repeats. A restored image is placed before its standalone
+caption when available, or appended with its caption otherwise. If no
+`article`, `main`, or `articleBody` region is found, the supplement adds no
+images from page chrome. Article metadata is kept only when its source URL
+matches the submitted host; wrapper metadata is omitted. The published date
+comes only from explicit article metadata, never a date found in the archive
+banner or other page text. Raw extractor stderr stays in the server window;
+the client processing log reports its line count without returning local
+paths.
 Retrieval notes preserve the
 submitted URL, identify archive.is, and state the archive-copy date only when
 the visible page includes a saved/archived-from banner with a date. Otherwise
@@ -449,7 +452,8 @@ require Trafilatura, so an unavailable extractor becomes an article-tool error
 rather than preventing the Reddit tool from starting.
 
 Commits: [`0ac62e6`][0ac62e6], [`86ecc93`][86ecc93],
-[`7d8e3e2`][7d8e3e2], [`8f5fbcf`][8f5fbcf], [`f8c2d59`][f8c2d59].
+[`7d8e3e2`][7d8e3e2], [`8f5fbcf`][8f5fbcf], [`f8c2d59`][f8c2d59],
+[`c0bcb7f`][c0bcb7f].
 
 ## 6. Testing
 
@@ -546,6 +550,7 @@ Live pages are loaded sparingly and one at a time.
 [7d8e3e2]: https://github.com/joshuaonsc/web2md/commit/7d8e3e2
 [8f5fbcf]: https://github.com/joshuaonsc/web2md/commit/8f5fbcf
 [f8c2d59]: https://github.com/joshuaonsc/web2md/commit/f8c2d59
+[c0bcb7f]: https://github.com/joshuaonsc/web2md/commit/c0bcb7f
 
 [3c44279]: https://github.com/joshuaonsc/web2md/commit/3c44279e1ac44b27d53e7d15f5b3ae9fd9f12b71
 [06cafda]: https://github.com/joshuaonsc/web2md/commit/06cafdad01765d1de37cb99e101ee4315cf6d5c8
