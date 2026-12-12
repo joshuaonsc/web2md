@@ -459,7 +459,7 @@ def _mark_pictures(tree, archived_url):
     and where it belongs in the text. Pictures without an address, and those
     one pixel wide or high, are taken out.
     """
-    addresses = []
+    numbers = {}
     for image in list(tree.iter("img")):
         unseen = any(
             re.fullmatch(r"[01](?:px)?", (image.get(side) or "").strip())
@@ -470,11 +470,10 @@ def _mark_pictures(tree, archived_url):
             if image.getparent() is not None:
                 image.drop_tree()
             continue
-        if address not in addresses:
-            addresses.append(address)
+        number = numbers.setdefault(address, len(numbers))
         image.attrib.clear()
-        image.set("src", _PICTURE_MARK.format(addresses.index(address)))
-    return addresses
+        image.set("src", _PICTURE_MARK.format(number))
+    return list(numbers)
 
 
 def _keep_captions(tree):

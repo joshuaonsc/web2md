@@ -167,6 +167,12 @@ def test_a_copy_for_readers_without_scripts_is_not_a_second_picture():
     assert _between(_page(figure)) == [_link(VALLEY), CAPTION]
 
 
+def test_a_picture_used_twice_is_listed_in_both_places():
+    other = "https://img.example.test/other.jpg"
+    markup = f'<p>{IMG}</p><p><img src="{other}"></p><p>{IMG}</p>'
+    assert _between(_page(markup)) == [_link(VALLEY), _link(other), _link(VALLEY)]
+
+
 # Captions: the publisher's words, after the figure's last picture.
 
 @pytest.mark.parametrize("caption, words", [
