@@ -1,0 +1,622 @@
+"""Offline coverage for the article archive fetch and isolated extractor."""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import pytest
+import requests
+
+import article2md
+import article2md_extract
+
+
+URL = "https://news.example.com/2026/a-story"
+ARCHIVE_COPY = "https://archive.ph/abc123"
+HTML = (
+    b"<!doctype html><html><head><title>A Story</title></head><body>"
+    b"Saved from https://news.example.com/2026/a-story on "
+    b"2026-03-02 08:00:00 UTC"
+    b"<article><p>Fixture story.</p></article></body></html>"
+)
+BODY = "First paragraph.\n\n![The valley](https://images.example/pic.jpg)\n\nValley at dawn."
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, headers=None, chunks=(b"<html>fixture</html>",)):
+        self.status_code = status_code
+        self.headers = dict(headers or {"Content-Type": "text/html; charset=utf-8"})
+        self.chunks = chunks
+        self.closed = False
+
+    def iter_content(self, chunk_size):
+        assert chunk_size == 64 * 1024
+        for chunk in self.chunks:
+            if isinstance(chunk, BaseException):
+                raise chunk
+            yield chunk
+
+    def close(self):
+        self.closed = True
+
+
+def _archive_validation(monkeypatch, validated=None):
+    validated = validated if validated is not None else []
+
+    def validate(url):
+        validated.append(url)
+        parts = urlsplit(url)
+        if parts.scheme != "https" or parts.hostname not in article2md._ARCHIVE_HOSTS:
+            raise article2md.Article2MdError(
+                "archive.is redirected to an address outside its supported domains"
+            )
+
+    monkeypatch.setattr(article2md, "_validate_archive_address", validate)
+    return validated
+
+
+def _queue_responses(monkeypatch, *responses):
+    calls = []
+    queue = list(responses)
+
+    def get(url, **kwargs):
+        calls.append((url, kwargs))
+        response = queue.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    monkeypatch.setattr(article2md.requests, "get", get)
+    return calls
+
+
+def _install_fake_trafilatura(monkeypatch, tmp_path, *, source_url=URL, body=BODY, delay=0):
+    module = tmp_path / "trafilatura.py"
+    module.write_text(
+        "import json, os, sys, time\n"
+        "from types import SimpleNamespace\n"
+        f"SOURCE_URL = {source_url!r}\n"
+        f"BODY = {body!r}\n"
+        f"DELAY = {delay!r}\n"
+        "def extract(html, **kwargs):\n"
+        "    with open(os.environ['ARTICLE_EXTRACT_CALLS'], 'w') as out:\n"
+        "        json.dump({'parsed_tree': hasattr(html, 'xpath'), 'kwargs': kwargs}, out)\n"
+        "    print('fixture extractor stdout')\n"
+        "    print('fixture extractor diagnostic', file=sys.stderr)\n"
+        "    if DELAY:\n"
+        "        time.sleep(DELAY)\n"
+        "    return BODY\n"
+        "def extract_metadata(html, default_url=None):\n"
+        "    return SimpleNamespace(url=SOURCE_URL, title='A Story', author='A. Writer', "
+        "sitename='Example News', date='2026-01-02')\n",
+        encoding="utf-8",
+    )
+    current = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(tmp_path), current])))
+    marker = tmp_path / "extract-call.json"
+    monkeypatch.setenv("ARTICLE_EXTRACT_CALLS", str(marker))
+    return marker
+
+
+def _block_trafilatura(monkeypatch, tmp_path):
+    (tmp_path / "trafilatura.py").write_text(
+        "raise ImportError('fixture says extractor is absent')\n", encoding="utf-8"
+    )
+    current = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(tmp_path), current])))
+
+
+def test_vault_defaults_and_normalization_are_explicit():
+    assert article2md._normalise_vault(None) == "archive.is"
+    assert article2md._normalise_vault("") == "archive.is"
+    assert article2md._normalise_vault(" ARCHIVE.IS ") == "archive.is"
+    with pytest.raises(article2md.Article2MdError, match="unsupported vault"):
+        article2md._normalise_vault("smry.ai")
+
+
+def test_unsupported_vault_fails_before_any_archive_request(monkeypatch):
+    monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        article2md.requests,
+        "get",
+        lambda *args, **kwargs: pytest.fail("unsupported vault made a request"),
+    )
+    with pytest.raises(article2md.Article2MdError, match="unsupported vault"):
+        article2md.fetch_article(URL, "smry.ai")
+
+
+def test_archive_lookup_manual_redirects_and_never_fetches_the_article(monkeypatch):
+    _archive_validation(monkeypatch)
+    first = FakeResponse(302, {"Location": ARCHIVE_COPY})
+    final = FakeResponse(200, {"Content-Type": "text/html"}, [b"<html>ok</html>"])
+    calls = _queue_responses(monkeypatch, first, final)
+
+    body, final_url, _ = article2md._fetch_archive_html(URL)
+
+    assert body == b"<html>ok</html>"
+    assert final_url == ARCHIVE_COPY
+    assert [url for url, _ in calls] == [
+        article2md._archive_lookup_url(URL), ARCHIVE_COPY
+    ]
+    assert URL not in [url for url, _ in calls]
+    assert all(kwargs["allow_redirects"] is False for _, kwargs in calls)
+    assert all(kwargs["stream"] is True for _, kwargs in calls)
+    assert first.closed and final.closed
+
+
+@pytest.mark.parametrize("status", [201, 204, 206, 304, 401, 404, 429, 500, 503])
+def test_only_final_http_200_is_accepted(monkeypatch, status):
+    _archive_validation(monkeypatch)
+    response = FakeResponse(status)
+    _queue_responses(monkeypatch, response)
+    with pytest.raises(article2md.Article2MdError, match=f"HTTP {status}"):
+        article2md._fetch_archive_html(URL)
+    assert response.closed
+
+
+def test_redirect_without_location_fails_and_closes_response(monkeypatch):
+    _archive_validation(monkeypatch)
+    response = FakeResponse(302, {})
+    _queue_responses(monkeypatch, response)
+    with pytest.raises(article2md.Article2MdError, match="without a redirect destination"):
+        article2md._fetch_archive_html(URL)
+    assert response.closed
+
+
+@pytest.mark.parametrize("location", [
+    "http://archive.is/insecure",
+    "https://outside.example/copy",
+])
+def test_each_redirect_target_is_validated_before_it_is_requested(monkeypatch, location):
+    checked = _archive_validation(monkeypatch)
+    response = FakeResponse(302, {"Location": location})
+    calls = _queue_responses(monkeypatch, response)
+
+    with pytest.raises(article2md.Article2MdError, match="outside its supported domains"):
+        article2md._fetch_archive_html(URL)
+
+    assert location in checked
+    assert len(calls) == 1
+    assert response.closed
+
+
+def test_redirect_limit_is_enforced_with_auto_redirects_disabled(monkeypatch):
+    _archive_validation(monkeypatch)
+    monkeypatch.setattr(article2md, "_MAX_REDIRECTS", 2)
+    responses = [FakeResponse(302, {"Location": f"https://archive.is/{i}"}) for i in range(3)]
+    calls = _queue_responses(monkeypatch, *responses)
+
+    with pytest.raises(article2md.Article2MdError, match="redirected too many times"):
+        article2md._fetch_archive_html(URL)
+
+    assert len(calls) == 3
+    assert all(response.closed for response in responses)
+    assert all(kwargs["allow_redirects"] is False for _, kwargs in calls)
+
+
+@pytest.mark.parametrize("headers", [
+    {"Content-Type": "application/pdf"},
+    {"Content-Type": "image/jpeg"},
+])
+def test_non_html_response_is_rejected(monkeypatch, headers):
+    _archive_validation(monkeypatch)
+    response = FakeResponse(200, headers)
+    _queue_responses(monkeypatch, response)
+    with pytest.raises(article2md.Article2MdError, match="did not return an HTML"):
+        article2md._fetch_archive_html(URL)
+    assert response.closed
+
+
+def test_declared_response_size_cap_is_enforced(monkeypatch):
+    _archive_validation(monkeypatch)
+    monkeypatch.setattr(article2md, "_MAX_RESPONSE_BYTES", 8)
+    response = FakeResponse(200, {"Content-Type": "text/html", "Content-Length": "9"})
+    _queue_responses(monkeypatch, response)
+    with pytest.raises(article2md.Article2MdError, match="too large to read"):
+        article2md._fetch_archive_html(URL)
+    assert response.closed
+
+
+def test_streamed_response_size_cap_is_enforced(monkeypatch):
+    _archive_validation(monkeypatch)
+    monkeypatch.setattr(article2md, "_MAX_RESPONSE_BYTES", 8)
+    response = FakeResponse(200, {"Content-Type": "text/html"}, [b"123456", b"789"])
+    _queue_responses(monkeypatch, response)
+    with pytest.raises(article2md.Article2MdError, match="too large to read"):
+        article2md._fetch_archive_html(URL)
+    assert response.closed
+
+
+def test_empty_http_200_fails(monkeypatch):
+    _archive_validation(monkeypatch)
+    response = FakeResponse(200, {"Content-Type": "text/html"}, [])
+    _queue_responses(monkeypatch, response)
+    with pytest.raises(article2md.Article2MdError, match="empty HTTP 200"):
+        article2md._fetch_archive_html(URL)
+    assert response.closed
+
+
+def test_request_timeout_and_connection_errors_are_user_facing(monkeypatch):
+    _archive_validation(monkeypatch)
+    _queue_responses(monkeypatch, requests.Timeout("fixture timeout"))
+    with pytest.raises(article2md.Article2MdError, match="timed out while contacting"):
+        article2md._fetch_archive_html(URL)
+
+    _queue_responses(monkeypatch, requests.ConnectionError("fixture connection error"))
+    with pytest.raises(article2md.Article2MdError, match="could not contact archive.is"):
+        article2md._fetch_archive_html(URL)
+
+
+def test_stream_timeout_and_read_error_are_user_facing(monkeypatch):
+    _archive_validation(monkeypatch)
+    response = FakeResponse(200, {"Content-Type": "text/html"}, [requests.Timeout("read")])
+    _queue_responses(monkeypatch, response)
+    with pytest.raises(article2md.Article2MdError, match="timed out while reading"):
+        article2md._fetch_archive_html(URL)
+    assert response.closed
+
+    response = FakeResponse(200, {"Content-Type": "text/html"}, [requests.ConnectionError("read")])
+    _queue_responses(monkeypatch, response)
+    with pytest.raises(article2md.Article2MdError, match="could not read the archive"):
+        article2md._fetch_archive_html(URL)
+    assert response.closed
+
+
+def test_network_deadline_is_checked_while_reading(monkeypatch):
+    _archive_validation(monkeypatch)
+    monkeypatch.setattr(article2md, "_MAX_FETCH_SECONDS", 1)
+    response = FakeResponse(200, {"Content-Type": "text/html"}, [b"fixture"])
+    _queue_responses(monkeypatch, response)
+    ticks = iter([0.0, 0.0, 2.0])
+    monkeypatch.setattr(article2md.time, "monotonic", lambda: next(ticks))
+    with pytest.raises(article2md.Article2MdError, match="timed out while reading"):
+        article2md._fetch_archive_html(URL)
+    assert response.closed
+
+
+def test_cancelled_fetch_stops_before_request_and_during_body_read(monkeypatch):
+    _archive_validation(monkeypatch)
+    event = threading.Event()
+    event.set()
+    calls = _queue_responses(monkeypatch, FakeResponse())
+    with pytest.raises(article2md.Article2MdError, match="cancelled"):
+        article2md._fetch_archive_html(URL, event)
+    assert calls == []
+
+    event.clear()
+    response = FakeResponse(
+        200, {"Content-Type": "text/html"},
+        [lambda: None],
+    )
+
+    def cancel_then_yield(*, chunk_size):
+        assert chunk_size == 64 * 1024
+        event.set()
+        yield b"fixture"
+
+    response.iter_content = cancel_then_yield
+    _queue_responses(monkeypatch, response)
+    with pytest.raises(article2md.Article2MdError, match="cancelled"):
+        article2md._fetch_archive_html(URL, event)
+    assert response.closed
+
+
+def test_request_options_diagnostics_are_offline_and_do_not_print_to_stdout(
+        monkeypatch, capsys):
+    _archive_validation(monkeypatch)
+    response = FakeResponse(200, {"Content-Type": "text/html"})
+    calls = _queue_responses(monkeypatch, response)
+
+    article2md._fetch_archive_html(URL)
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "host=archive.is status=200" in err
+    assert "/newest/" not in err
+    request_url, options = calls[0]
+    assert urlsplit(request_url).hostname == "archive.is"
+    assert options["allow_redirects"] is False
+    assert options["stream"] is True
+    assert options["timeout"][0] <= article2md._CONNECT_TIMEOUT_SECONDS
+    assert options["timeout"][1] <= article2md._READ_TIMEOUT_SECONDS
+
+
+def test_metadata_is_kept_only_when_archive_names_the_submitted_source_host():
+    metadata = SimpleNamespace(
+        url="https://www.news.example.com/a-story", title="A Story",
+        author="A. Writer", sitename="Example News", date="2026-01-02",
+    )
+    fields, verified = article2md_extract._metadata(metadata, URL)
+    assert verified is True
+    assert fields == {
+        "title": "A Story", "author": "A. Writer", "site": "Example News",
+        "published": "2026-01-02",
+    }
+
+    wrapper_fields, wrapper_verified = article2md_extract._metadata(
+        SimpleNamespace(**{**metadata.__dict__, "url": ARCHIVE_COPY}), URL
+    )
+    assert wrapper_verified is False
+    assert wrapper_fields == {"title": None, "author": None, "site": None, "published": None}
+
+
+def test_archive_copy_date_requires_a_saved_from_banner_not_a_publication_date():
+    assert article2md_extract._copy_date(
+        "A Story Saved from https://news.example.com/a on 2026-03-02 08:00:00 UTC"
+    ) == "2026-03-02 08:00:00 UTC"
+    assert article2md_extract._copy_date(
+        "A Story Published 2026-01-02; article text mentions an old date"
+    ) is None
+
+
+def test_archive_wrapper_checks_cover_captcha_error_and_non_error_article_pages():
+    assert article2md_extract._archive_error(
+        "Checking your browser", "", False
+    )[0] == "human_check"
+    assert article2md_extract._archive_error(
+        "Archive", "Please verify you are human", True
+    )[0] == "human_check"
+    assert article2md_extract._archive_error("404 Not Found", "", False)[0] == "error_page"
+    assert article2md_extract._archive_error(
+        "A Story", "The article text asks: are you a robot?", False
+    ) == (None, None)
+
+
+@pytest.mark.parametrize("html, reason", [
+    (b"<html><head><title>404 Not Found</title></head><body>missing</body></html>", "error page"),
+    (b"<html><head><title>Archive</title></head><body><div id='captcha'>Please verify you are human</div></body></html>", "human-check"),
+])
+def test_archive_interstitials_are_flagged_before_extraction(monkeypatch, tmp_path, html, reason):
+    _block_trafilatura(monkeypatch, tmp_path)
+    with pytest.raises(article2md.Article2MdError, match=reason):
+        article2md._extract_archive_content(html, ARCHIVE_COPY, URL)
+
+
+def test_extractor_child_uses_fixture_html_without_importing_server(
+        monkeypatch, tmp_path, capsys):
+    calls_file = _install_fake_trafilatura(monkeypatch, tmp_path)
+    server_import_marker = tmp_path / "server-imported"
+    (tmp_path / "sitecustomize.py").write_text(
+        "import importlib.abc, os, sys\n"
+        "class Guard(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname == 'server':\n"
+        "            open(os.environ['ARTICLE_SERVER_IMPORT_MARKER'], 'w').write('bad')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, Guard())\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ARTICLE_SERVER_IMPORT_MARKER", str(server_import_marker))
+
+    body, fields, copy_date, verified = article2md._extract_archive_content(
+        HTML, ARCHIVE_COPY, URL
+    )
+
+    assert body == BODY
+    assert fields == {
+        "title": "A Story", "author": "A. Writer", "site": "Example News",
+        "published": "2026-01-02",
+    }
+    assert copy_date == "2026-03-02 08:00:00 UTC"
+    assert verified is True
+    assert not server_import_marker.exists()
+    extraction_call = json.loads(calls_file.read_text(encoding="utf-8"))
+    assert extraction_call["parsed_tree"] is True
+    assert extraction_call["kwargs"]["output_format"] == "markdown"
+    assert extraction_call["kwargs"]["include_images"] is True
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "suppressed" in err and "fixture extractor diagnostic" in err
+    assert "fixture extractor stdout" not in err
+
+
+def test_real_trafilatura_fixture_preserves_article_image_caption_and_metadata():
+    pytest.importorskip("trafilatura")
+    page = f"""<!doctype html>
+    <html><head>
+      <title>A Story</title>
+      <link rel="canonical" href="{URL}">
+      <meta property="og:title" content="A Story">
+      <meta property="og:url" content="{URL}">
+      <meta property="og:site_name" content="Example News">
+      <meta name="author" content="A. Writer">
+      <meta property="article:published_time" content="2026-01-02T00:00:00Z">
+    </head><body>
+      <div>Saved from {URL} on 2026-03-02 08:00:00 UTC</div>
+      <article><h1>A Story</h1>
+        <p>Fixture article with enough text to identify its main content.</p>
+        <figure><img src="https://images.example/pic.jpg" alt="The valley">
+          <figcaption>Valley at dawn.</figcaption>
+        </figure>
+        <p>A second fixture paragraph.</p>
+      </article>
+    </body></html>""".encode("utf-8")
+
+    result = article2md_extract._extract(page, ARCHIVE_COPY, URL)
+
+    assert result["status"] == "ok"
+    assert "![The valley](<https://images.example/pic.jpg>)" in result["body"]
+    assert "Valley at dawn." in result["body"]
+    assert result["metadata"] == {
+        "title": "A Story", "author": "A Writer", "site": "Example News",
+        "published": "2026-01-02",
+    }
+    assert result["metadata_verified"] is True
+    assert result["copy_date"] == "2026-03-02 08:00:00 UTC"
+
+
+def test_extractor_missing_dependency_is_a_clean_article_error(monkeypatch, tmp_path):
+    _block_trafilatura(monkeypatch, tmp_path)
+    with pytest.raises(article2md.Article2MdError, match="install dependencies"):
+        article2md._extract_archive_content(HTML, ARCHIVE_COPY, URL)
+
+
+def test_importing_mcp_server_does_not_import_trafilatura(tmp_path):
+    pytest.importorskip("mcp")
+    code = (
+        "import importlib.abc, sys\n"
+        "class Block(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname == 'trafilatura': raise RuntimeError('eager import')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, Block())\n"
+        "import server\n"
+        "print('server-ready')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "server-ready"
+
+
+def test_extractor_times_out_and_reaps_its_child(monkeypatch, tmp_path):
+    _install_fake_trafilatura(monkeypatch, tmp_path, delay=5)
+    monkeypatch.setattr(article2md, "_MAX_EXTRACTION_SECONDS", 0.2)
+    began = time.monotonic()
+    with pytest.raises(article2md.Article2MdError, match="time budget"):
+        article2md._extract_archive_content(HTML, ARCHIVE_COPY, URL)
+    assert time.monotonic() - began < 3
+    assert not article2md._ACTIVE_EXTRACTORS
+
+
+def test_shutdown_signals_active_call_and_stops_the_extractor(monkeypatch, tmp_path):
+    _install_fake_trafilatura(monkeypatch, tmp_path, delay=10)
+    event = threading.Event()
+    with article2md._CALLS_LOCK:
+        article2md._ACTIVE_CALLS.add(event)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(
+                article2md._extract_archive_content, HTML, ARCHIVE_COPY, URL, event
+            )
+            deadline = time.monotonic() + 5
+            while not article2md._ACTIVE_EXTRACTORS and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert article2md._ACTIVE_EXTRACTORS
+            article2md.stop_active_extractors()
+            with pytest.raises(article2md.Article2MdError, match="cancelled"):
+                future.result(timeout=3)
+        assert event.is_set()
+        assert not article2md._ACTIVE_EXTRACTORS
+    finally:
+        with article2md._CALLS_LOCK:
+            article2md._ACTIVE_CALLS.discard(event)
+
+
+def test_end_to_end_fetch_returns_fixture_article_notes_and_image_links(
+        monkeypatch, tmp_path):
+    _install_fake_trafilatura(monkeypatch, tmp_path)
+    monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
+    _archive_validation(monkeypatch)
+    response = FakeResponse(200, {"Content-Type": "text/html"}, [HTML])
+    calls = _queue_responses(monkeypatch, response)
+
+    article = article2md.fetch_article(URL)
+
+    assert article == {
+        "title": "A Story", "body": BODY, "url": article2md._archive_lookup_url(URL),
+        "author": "A. Writer", "site": "Example News", "published": "2026-01-02",
+        "notes": [
+            "Vault used: archive.is.",
+            f"Original article URL: {URL}",
+            "Archive copy date: 2026-03-02 08:00:00 UTC.",
+            "Link and image URLs are extracted from the archived HTML; the archive copy URL is used to resolve relative destinations.",
+        ],
+    }
+    assert "![The valley]" in article["body"]
+    assert all(urlsplit(url).hostname in article2md._ARCHIVE_HOSTS for url, _ in calls)
+    assert response.closed
+
+
+def test_end_to_end_fetch_omits_wrapper_metadata_and_unknown_copy_date(
+        monkeypatch, tmp_path):
+    _install_fake_trafilatura(monkeypatch, tmp_path, source_url=ARCHIVE_COPY)
+    monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
+    _archive_validation(monkeypatch)
+    response = FakeResponse(200, {"Content-Type": "text/html"}, [
+        b"<html><head><title>A Story</title></head><body>Published 2026-01-02</body></html>"
+    ])
+    _queue_responses(monkeypatch, response)
+
+    article = article2md.fetch_article(URL)
+
+    assert article["title"] is None
+    assert article["author"] is None and article["site"] is None
+    assert article["published"] is None
+    assert "Archive copy date: unknown." in article["notes"]
+    assert any("metadata was omitted" in note for note in article["notes"])
+
+
+def test_fetch_body_truncation_is_bounded_and_explained(monkeypatch, tmp_path):
+    body = "First paragraph.\n\n" + "Second paragraph. " * 20
+    _install_fake_trafilatura(monkeypatch, tmp_path, body=body)
+    monkeypatch.setattr(article2md, "_MAX_BODY_CHARS", 30)
+    monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
+    _archive_validation(monkeypatch)
+    _queue_responses(monkeypatch, FakeResponse(200, {"Content-Type": "text/html"}, [HTML]))
+
+    article = article2md.fetch_article(URL)
+
+    assert len(article["body"]) <= 30
+    assert any("truncated at a Markdown boundary" in note for note in article["notes"])
+
+
+def test_result_trimming_uses_the_last_retrieval_notes_marker():
+    article = {
+        "title": "A Story",
+        "body": "Article text mentions:\n\n## Retrieval Notes\n\n"
+        + ("paragraph content. " * 30),
+        "url": URL,
+        "notes": ["Original URL retained."],
+    }
+    _, markdown = article2md.to_md(article)
+    trimmed = article2md.trim_markdown_to_limit(markdown, len(markdown) - 120)
+    assert trimmed.rsplit("## Retrieval Notes", 1)[-1].startswith("\n\n- Original URL retained.")
+    assert "Article text was further truncated" in trimmed
+    assert len(trimmed) <= len(markdown) - 120
+
+
+def test_result_trimming_fails_when_only_metadata_exceeds_the_limit():
+    _, markdown = article2md.to_md({"title": "Story", "body": "Some text", "notes": ["x" * 300]})
+    with pytest.raises(article2md.Article2MdError, match="metadata exceeds"):
+        article2md.trim_markdown_to_limit(markdown, 100)
+
+
+def test_build_markdown_passes_the_default_or_user_vault_to_one_fetch_flow(
+        monkeypatch):
+    _points = []
+    monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
+
+    def fake_fetch(url, vault, *, allow_local=False):
+        _points.append((url, vault, allow_local))
+        return {"title": "A Story", "body": "text"}
+
+    monkeypatch.setattr(article2md, "fetch_article", fake_fetch)
+    article2md.build_markdown(URL)
+    article2md.build_markdown(URL, vault="archive.is", allow_local=True)
+    assert _points == [(URL, "archive.is", False), (URL, "archive.is", True)]
+
+
+def test_lock_wait_can_be_cancelled(monkeypatch):
+    monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
+    event = threading.Event()
+    assert article2md._ARTICLE_LOCK.acquire(blocking=False)
+    timer = threading.Timer(0.05, event.set)
+    try:
+        timer.start()
+        began = time.monotonic()
+        with pytest.raises(article2md.Article2MdError, match="cancelled"):
+            article2md.build_markdown(URL, cancel_event=event)
+        assert time.monotonic() - began < 1
+    finally:
+        timer.cancel()
+        article2md._ARTICLE_LOCK.release()

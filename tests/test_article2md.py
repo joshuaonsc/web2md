@@ -334,6 +334,18 @@ def test_tool_is_labelled_like_the_reddit_tool():
     assert tool.outputSchema is None
     assert list(tool.inputSchema["properties"]) == ["url", "vault"]
     assert tool.inputSchema["required"] == ["url"]
+    assert tool.inputSchema["properties"]["vault"]["const"] == "archive.is"
+
+
+def test_tool_schema_rejects_an_unlisted_vault_before_calling_the_handler():
+    result = _session(
+        _app_with_article_tool(),
+        lambda client: client.call_tool(
+            "article_to_markdown", {"url": URL, "vault": "smry.ai"}
+        ),
+    )
+    assert result.isError is True
+    assert "archive.is" in result.content[0].text
 
 
 def test_tool_returns_one_copy_of_the_markdown(monkeypatch):
@@ -367,6 +379,74 @@ def test_a_fetch_failure_reaches_the_client_as_a_flagged_error(monkeypatch):
     result = _call(URL)
     assert result.isError is True
     assert "FAILED: the page could not be read" in result.content[0].text
+
+
+def test_server_success_uses_reddit_log_format_and_reports_window_and_result_size(
+        monkeypatch, capsys):
+    server = _server()
+
+    def build(url, allow_local=False, vault=article2md.DEFAULT_VAULT, cancel_event=None):
+        assert vault == "archive.is"
+        assert cancel_event is not None
+        print("[article2md] archive request host=archive.is status=200", file=sys.stderr)
+        return "A Story", "# A Story\n\nA fixture article."
+
+    monkeypatch.setattr(article2md, "build_markdown", build)
+    result = _call(URL)
+
+    assert result.isError is False
+    assert len(result.content) == 1 and result.structuredContent is None
+    text = result.content[0].text
+    assert "## Processing Log\n```\n[article2md] archive request" in text
+    assert text.endswith(f"[size] this result: {len(text)} characters, log included\n```")
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "article_to_markdown started: news.example.com" in err
+    assert "article_to_markdown finished in" in err
+    assert "news.example.com," in err and "characters" in err
+
+
+def test_server_failure_is_flagged_and_written_to_the_window_log(monkeypatch, capsys):
+    server = _server()
+
+    def fail(url, allow_local=False, vault=article2md.DEFAULT_VAULT, cancel_event=None):
+        print("[article2md] archive request host=archive.is status=503", file=sys.stderr)
+        raise article2md.Article2MdError("archive.is returned HTTP 503")
+
+    monkeypatch.setattr(article2md, "build_markdown", fail)
+    result = _call(URL)
+
+    assert result.isError is True
+    assert "FAILED: archive.is returned HTTP 503" in result.content[0].text
+    assert "[article2md] archive request host=archive.is status=503" in result.content[0].text
+    assert "[size]" not in result.content[0].text
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "article_to_markdown started: news.example.com" in err
+    assert "article_to_markdown failed after" in err
+    assert "news.example.com, archive.is returned HTTP 503" in err
+
+
+def test_server_trims_to_the_configured_result_cap(monkeypatch):
+    server = _server()
+    monkeypatch.setattr(server, "_ARTICLE_MAX_RESULT_CHARS", 800)
+    monkeypatch.setattr(
+        article2md,
+        "build_markdown",
+        lambda url, **kwargs: (
+            "A Story",
+            "# A Story\n\n*Recorded: 2026-01-02T00:00:00+00:00*\n\n"
+            + ("Article paragraph.\n\n" * 200)
+            + "\n\n---\n## Retrieval Notes\n\n- Original URL retained.",
+        ),
+    )
+
+    result = _call(URL)
+    text = result.content[0].text
+    assert result.isError is False
+    assert len(text) <= 800
+    assert "Article text was further truncated" in text
+    assert text.endswith(f"[size] this result: {len(text)} characters, log included\n```")
 
 
 @placeholder

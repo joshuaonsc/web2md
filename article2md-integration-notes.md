@@ -18,12 +18,10 @@ behavior is described in `README.md`.
 
 - Validate the submitted URL and each manually followed redirect. Redirects
   must use HTTPS and an archive.is supported hostname.
-- Accept only a final HTTP 200 response. Limit the fetch phase to 90 seconds,
-  connect/read timeouts to 5/15 seconds, extraction to 90 seconds in a killable
-  child process, HTML to 8 MiB, and extracted body text to 140,000 characters.
-  A blocked read can extend the network phase by one read timeout.
-- Serialize article fetches. A caller that cannot acquire the lock within 10
-  seconds receives a busy error.
+- Accept only a final HTTP 200 response. The archive fetch and isolated
+  extraction have hard limits defined in `article2md_limits.py`.
+- Serialize article fetches. A caller that cannot acquire the lock receives a
+  busy error.
 - Import Trafilatura only during extraction. A missing dependency or unusable
   article response becomes an `Article2MdError` and a flagged MCP tool error.
 - Return the archive copy URL in the document header. Retrieval notes preserve
@@ -32,7 +30,7 @@ behavior is described in `README.md`.
   and any truncation.
 - Include the processing log and `[size]` line in the MCP result. Trim the
   article body at a Markdown boundary so the complete response stays below
-  145,000 characters, closing an open code fence when needed.
+  the configured result cap, closing an open code fence when needed.
 - Image files are not downloaded. Image links and available captions stay in
   the Markdown body.
 - Trafilatura remains constrained to `>=1.12.2,<2` to retain Python 3.9
@@ -41,9 +39,6 @@ behavior is described in `README.md`.
 
 ## Follow-up
 
-- Add offline fixture coverage for extraction, archive responses, redirects,
-  result trimming, vault schema, and server tool errors before adding another
-  provider.
 - Implement each additional provider with its own URL handling, response
   checks, metadata behavior, and explicit completeness notes before listing it
   as a supported vault: `smry.ai`, `removepaywall.com`, `1ft.io`,

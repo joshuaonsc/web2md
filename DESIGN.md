@@ -64,6 +64,8 @@ Cloudflare tunnel --> server.py   FastMCP over streamable HTTP, port 3000
 | `server.py` | The MCP server and its Reddit and article tools. |
 | `web2md_project_instructions.txt` | What the reading model is told: how to call the tool and how to read its output. |
 | `article2md.py` | Article command line, Markdown layout, URL validation, and archive fetcher. |
+| `article2md_extract.py` | Lean child entry point that inspects archive pages and runs Trafilatura. |
+| `article2md_limits.py` | Shared network, extraction, and response limits for article retrieval. |
 | `start-web2md.sh` | Starts the server and the tunnel on macOS. |
 | `tests/` | The test suite (section 6). |
 
@@ -399,24 +401,25 @@ switching providers. Other vaults remain future work.
 The fetcher looks up [archive.is]'s newest saved copy and does not submit a new
 snapshot. It disables automatic redirects, validates each redirect against the
 archive service's supported HTTPS hosts, accepts only HTTP 200 as the final
-response, and caps the page at 8 MiB. Requests run one at a time; callers that
-cannot acquire the article lock within 10 seconds receive a busy error. The
-network budget is 90 seconds with 5-second connect and 15-second read timeouts.
-A blocked read can extend it by one read timeout. Extraction runs in a child
-process with a hard 90-second limit; the lock wait is at most 10 seconds,
-keeping the worst case near 205 seconds plus result delivery under a typical
-240-second client limit. Article results are trimmed as needed so the
-Markdown, notes, processing log, and size line together stay under 145,000
-characters.
+response, and caps the HTML page. Requests run one at a time; callers that
+cannot acquire the article lock receive a busy error. Network, extraction, and
+result-size limits live in `article2md_limits.py`; their timing is described
+once in the MCP tool description. Article results are trimmed as needed so the
+Markdown, notes, processing log, and size line fit the configured result cap.
 
-Trafilatura extracts Markdown, links, formatting, tables, available images,
-captions, and article metadata ([documentation][Trafilatura documentation]).
-Image files are not downloaded. Retrieval
-notes preserve the submitted URL, identify archive.is, state the archive-copy
-date when the page exposes one, and explain that link and image destinations
-follow the archived HTML and may point to the original site or the archive. A
-missing copy date is reported as unknown. Long article text is cut at a
-Markdown boundary and an open code fence is closed.
+The isolated `article2md_extract.py` child parses the response once, checks for
+archive error or human-check pages, then gives the parsed tree to Trafilatura
+for Markdown, links, formatting, tables, available images, captions, and
+metadata ([documentation][Trafilatura documentation]). It supplements image
+links and captions from the article-like HTML region when Markdown output
+drops a figure. Article metadata is kept only when its source URL matches the
+submitted host; wrapper metadata is omitted. Image files are not downloaded.
+Retrieval notes preserve the
+submitted URL, identify archive.is, and state the archive-copy date only when
+the visible page includes a saved/archived-from banner with a date. Otherwise
+the date is reported as unknown. Link and image destinations follow the
+archived HTML and may point to the original site or the archive. Long article
+text is cut at a Markdown boundary and an open code fence is closed.
 
 Trafilatura is constrained to 1.x because the repository supports Python 3.9
 and the current 2.x release requires Python 3.10 or newer. The dependency is

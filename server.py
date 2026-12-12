@@ -5,6 +5,7 @@ import os
 import contextlib
 import re
 import sys
+import threading
 import time
 from typing import Literal, Optional
 from urllib.parse import urlparse
@@ -154,28 +155,6 @@ def _with_log(md, log):
     return build(size), size
 
 
-def _with_article_log(md, log):
-    """Add the article log with its measured size as the final result line."""
-    result, _ = _with_log(md, log)
-    match = re.search(
-        r"\[size\] this result: \d+ characters, log included\n```$", result
-    )
-    if not match:
-        return result, len(result)
-    prefix = result[:match.start()]
-
-    def build(size):
-        return (
-            f"{prefix}```\n"
-            f"[size] this result: {size} characters, log included"
-        )
-
-    size = len(build(0))
-    while len(build(size)) != size:
-        size = len(build(size))
-    return build(size), size
-
-
 _TITLE = "Reddit thread to Markdown"
 
 
@@ -313,7 +292,7 @@ async def reddit_to_markdown(
 
 
 _ARTICLE_TITLE = "Article to Markdown"
-_ARTICLE_MAX_RESULT_CHARS = 145_000
+_ARTICLE_MAX_RESULT_CHARS = article2md._MAX_TOOL_RESULT_CHARS
 
 
 def _article_label(url):
@@ -332,35 +311,40 @@ async def article_to_markdown(
     Args:
         url: The article's web address (http or https).
         vault: Archive vault to use. Currently only `archive.is` is available,
-            and it is the default when this argument is omitted. Unsupported
-            choices and retrieval failures return a flagged tool error.
+            and it is the default when this argument is omitted. The tool
+            schema rejects other values before the function runs.
 
     The tool returns Markdown with article metadata, retrieval notes, a
-    processing log, and the total result size. It serializes archive requests,
-    bounds the network phase to 90 seconds plus at most one 15-second read
-    timeout, and hard-limits extraction of at most 8 MiB of HTML to 90 seconds.
-    A busy-lock wait adds at most 10 seconds, for about 205 seconds plus result
-    delivery under a typical 240-second client limit. The complete response is
-    trimmed to stay under 145,000 characters.
+    processing log, and the total result size. Article calls are serialized.
+    The network phase has a 90-second budget with 5-second connect and
+    15-second read timeouts; one blocking read may extend the budget by that
+    read timeout. Extraction of at most 8 MiB of HTML runs in an isolated
+    worker capped at 15 seconds. The lock wait is capped at 10 seconds, for
+    about 130 seconds plus result delivery. The complete response is capped at
+    145,000 characters.
     """
     began = time.monotonic()
     host = _article_label(url)
     _announce(f"article_to_markdown started: {host}")
     ended, detail = "stopped after", ""
     stderr_capture = io.StringIO()
+    cancel_event = threading.Event()
     try:
         with _capture_log(stderr_capture):
             # Article retrieval is blocking; keep it off the event loop.
             _, md = await asyncio.to_thread(
-                article2md.build_markdown, url, vault=vault
+                article2md.build_markdown,
+                url,
+                vault=vault,
+                cancel_event=cancel_event,
             )
-        result, size = _with_article_log(md, stderr_capture.getvalue())
+        result, size = _with_log(md, stderr_capture.getvalue())
         for _ in range(3):
             if size <= _ARTICLE_MAX_RESULT_CHARS:
                 break
             markdown_budget = len(md) - (size - _ARTICLE_MAX_RESULT_CHARS) - 8
             md = article2md.trim_markdown_to_limit(md, markdown_budget)
-            result, size = _with_article_log(md, stderr_capture.getvalue())
+            result, size = _with_log(md, stderr_capture.getvalue())
         if size > _ARTICLE_MAX_RESULT_CHARS:
             raise article2md.Article2MdError(
                 "article metadata and processing log exceed the tool result size limit"
@@ -372,6 +356,7 @@ async def article_to_markdown(
             f"FAILED: {e}\n\nDiagnostic log:\n{stderr_capture.getvalue()}"
         ) from e
     except asyncio.CancelledError:
+        cancel_event.set()
         ended = "cancelled after"
         raise
     except Exception as e:
@@ -407,4 +392,7 @@ if article2md.IMPLEMENTED:
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
+    try:
+        mcp.run(transport="streamable-http")
+    finally:
+        article2md.stop_active_extractors()
