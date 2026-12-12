@@ -451,6 +451,22 @@ def test_archive_snapshot_address_verifies_metadata_and_filters_archive_site():
     }
 
 
+def test_the_copy_address_is_enough_when_the_page_names_the_main_site():
+    # A link copied from a phone: the page it leads to names the desktop address.
+    asked = "https://amp.news.example.com/2026/a-story"
+    metadata = SimpleNamespace(
+        url=URL, title="A Story", author="A. Writer", sitename="Example News",
+    )
+
+    fields, verified = article2md_extract._metadata(
+        metadata, asked, f"https://archive.is/20261208221930/{asked}"
+    )
+
+    assert verified is True
+    assert fields["title"] == "A Story"
+    assert article2md_extract._metadata(metadata, asked, ARCHIVE_COPY)[1] is False
+
+
 def test_archive_snapshot_on_another_host_does_not_verify_metadata():
     snapshot = (
         "https://archive.is/20261208221930/"
@@ -944,6 +960,23 @@ def test_real_trafilatura_extracts_declared_and_detected_html_charsets(
     assert "It’s the café’s busiest week, said Zoë Müller" in result["body"]
     assert result["metadata"]["title"] == title
     assert result["metadata"]["author"] == author
+
+
+@pytest.mark.parametrize("head, published", [
+    ('<meta property="article:published_time" content="2026-12-08T22:19:30Z">', None),
+    ('<meta itemprop="datePublished" content="2026-12-08 22:19:30">', None),
+    ('<meta property="article:published_time" content="2026-12-08T21:05:00Z">', "2026-12-08"),
+    ('<meta property="article:published_time" content="2026-12-08">', "2026-12-08"),
+    ('<meta property="article:published_time" content="2026-12-08T22:19:30Z">'
+     '<script type="application/ld+json">{"datePublished": "2026-12-01T09:00:00Z"}</script>',
+     "2026-12-01"),
+], ids=["copy-moment", "copy-moment-microdata", "same-day", "date-only", "both"])
+def test_the_copy_s_time_of_saving_is_not_the_publication_date(head, published):
+    lxml_html = pytest.importorskip("lxml.html")
+    tree = lxml_html.fromstring(f"<html><head>{head}</head><body><p>Text.</p></body></html>")
+    copy = f"https://archive.is/20261208221930/{URL}"
+
+    assert article2md_extract._article_published_date(tree, copy) == published
 
 
 @pytest.mark.parametrize(

@@ -182,20 +182,18 @@ def _copy_date(sample, archived_url=None):
 
 
 def _metadata(metadata, requested_url, archived_url=None):
-    source_url = _plain(getattr(metadata, "url", None))
-    archive_source = _archive_source_url(archived_url)
-    source_host = _host(source_url)
-    source_is_archive = source_host in _ARCHIVE_HOSTS
-    embedded_source_matches = (
-        archive_source is not None
-        and _host(archive_source) == _host(requested_url)
+    """The article's details, when they are tied to the address asked for.
+
+    Either the page names a source on that host, or the copy's own address
+    carries one. The second covers a link copied from a phone, whose page names
+    the publisher's main site.
+    """
+    requested_host = _host(requested_url)
+    sources = (
+        _host(_plain(getattr(metadata, "url", None))),
+        _host(_archive_source_url(archived_url)),
     )
-    source_is_verified = source_host == _host(requested_url)
-    archive_identifies_source = (
-        embedded_source_matches
-        and (not source_url or source_is_archive or source_is_verified)
-    )
-    if not (source_is_verified or archive_identifies_source):
+    if requested_host is None or requested_host not in sources:
         return {
             "title": None,
             "author": None,
@@ -203,7 +201,7 @@ def _metadata(metadata, requested_url, archived_url=None):
             "published": None,
         }, False
     site = _plain(getattr(metadata, "sitename", None))
-    if site and site.strip().lower() in _ARCHIVE_HOSTS:
+    if site and site.lower() in _ARCHIVE_HOSTS:
         site = None
     return {
         "title": _plain(getattr(metadata, "title", None)),
@@ -245,8 +243,13 @@ def _json_ld_publication_dates(value):
             yield from _json_ld_publication_dates(nested)
 
 
-def _article_published_date(tree):
-    """Use explicit publication metadata, never dates found in page prose."""
+def _article_published_date(tree, archived_url=None):
+    """Use explicit publication metadata, never dates found in page prose.
+
+    A time that is the copy's own time of saving, to the second, describes the
+    copy and not the article, and is passed over.
+    """
+    saved_at = _archive_timestamp(archived_url)
     candidates = []
     published_keys = {
         "article:published_time", "og:published_time", "datepublished",
@@ -274,7 +277,8 @@ def _article_published_date(tree):
         candidates.extend(_json_ld_publication_dates(data))
     return next(
         (normalised for candidate in candidates
-         if (normalised := _normalise_publication_date(candidate))),
+         if not (saved_at and re.sub(r"\D", "", str(candidate))[:14] == saved_at)
+         and (normalised := _normalise_publication_date(candidate))),
         None,
     )
 
@@ -847,7 +851,9 @@ def _extract(html, archived_url, requested_url, content_type=None):
         metadata, requested_url, archived_url
     )
     if metadata_verified:
-        article_metadata["published"] = _article_published_date(tree)
+        article_metadata["published"] = _article_published_date(
+            tree, archived_url
+        )
     archive_source = _archive_source_url(archived_url)
     return {
         "status": "ok",
