@@ -408,38 +408,44 @@ once in the MCP tool description. Article results are trimmed as needed so the
 Markdown, notes, processing log, and size line fit the configured result cap.
 
 The isolated `article2md_extract.py` child parses the response once, checks for
-archive error or human-check pages, then gives the parsed tree to Trafilatura
-for Markdown, links, formatting, tables, available images, captions, and
+archive error or human-check pages, prepares the page, then gives the parsed
+tree to Trafilatura for Markdown, links, formatting, tables, pictures and
 metadata ([documentation][Trafilatura documentation]). It selects encoding in
 browser order: byte-order mark, response `Content-Type` charset, document
 declaration, then UTF-8-first detection. Python decodes with the selected
-codec, then the child re-encodes as UTF-8 for lxml. It removes an XML
-declaration after decoding so a stale charset label cannot override the
-selected encoding. It discovers every image source address, including
-responsive `srcset` entries, lazy-loading attributes, and `<picture>` sources,
-alongside figure captions across the whole page. A Markdown image token that
-matches any address for a picture is normalized in place to a plain
-`[image](url)` link using that same address; aliases for one picture are
-collapsed so the picture is not restored twice. It restores images dropped by
-Markdown extraction only from the article-like HTML region. Ordinary article
-links stay links.
-A prose exclamation mark joined to an ordinary link is escaped so the visible
-mark and clickable link are preserved. Parentheses in image destinations are
-escaped. Image files are not downloaded. Relative image destinations are
-resolved against the archive copy before deduplication. Captions are retained
-per figure as their own paragraphs after that figure's last image, including
-when caption text repeats. A restored image is placed before its standalone
-caption when available, or appended with its caption otherwise. If no
-`article`, `main`, or `articleBody` region is found, the supplement adds no
-images from page chrome. Article metadata is kept when its source URL matches
-the submitted host, or when a timestamped final archive address embeds a URL
-on that host and the metadata URL points at the archive. Archive names are
-omitted from the article's site field. If the embedded URL identifies a
+codec, a byte that does not fit becoming one replacement character, then the
+child re-encodes as UTF-8 for lxml. It removes an XML declaration after decoding
+so a stale charset label cannot override the selected encoding.
+
+Pictures are settled in the page before Trafilatura reads it. Each `<img>` gets
+one numbered mark for an address and stays a picture to Trafilatura, which
+decides whether and where it belongs in the text. Afterwards each mark is
+replaced by a plain `[image](url)` link, as in the Reddit converter. A picture
+with several addresses gets the first that names a picture file, resolved
+against the archive copy. A caption is copied word for word, as the paragraph
+after its figure's last picture. Picture files are not downloaded, opened or
+described. An exclamation mark that touches a link or a picture is parted from
+it by a space, because joined they are Markdown's sign for an embedded picture.
+
+The version before this one looked for pictures in the finished Markdown, put
+back the ones Trafilatura had left out, and matched captions by their words. It
+took about 400 lines and was the most frequent source of review findings. On
+nineteen public pages, read straight from their publishers, it listed 152
+pictures and this one lists 83. Of the 69 that went, 66 were portraits, badges,
+thumbnails of other stories and doubles. The other three were lead pictures
+that stand outside the block of text Trafilatura picks, and that is the cost:
+a picture it leaves out is not listed.
+
+Article metadata is kept when the page names a source on the submitted host, or
+when the copy's own address carries one. The second covers a link copied from a
+phone, whose page names the publisher's main site. Archive names are omitted
+from the article's site field. If the address in the copy identifies a
 different page from the submitted URL, Retrieval Notes say so. The published
 date comes only from explicit article metadata, never a date found in the
-archive banner or other page text. Raw extractor stderr stays in the server
-window; the client processing log reports its line count without returning
-local paths.
+archive banner or other page text, and never the copy's own time of saving. Raw
+extractor stderr stays in the server window; the client processing log reports
+its line count without returning local paths.
+
 Retrieval notes preserve the submitted URL and identify archive.is. The
 archive-copy date comes from a valid fourteen-digit timestamp in the final
 archive address when present; otherwise, a visible saved/archived banner may
@@ -466,7 +472,8 @@ rather than preventing the Reddit tool from starting.
 
 Commits: [`0ac62e6`][0ac62e6], [`86ecc93`][86ecc93],
 [`7d8e3e2`][7d8e3e2], [`8f5fbcf`][8f5fbcf], [`f8c2d59`][f8c2d59],
-[`c0bcb7f`][c0bcb7f], [`b6e7614`][b6e7614].
+[`c0bcb7f`][c0bcb7f], [`b6e7614`][b6e7614], [`5035fdc`][5035fdc], [`613e2e1`][613e2e1],
+[`eb72226`][eb72226].
 
 ## 6. Testing
 
@@ -565,6 +572,9 @@ Live pages are loaded sparingly and one at a time.
 [f8c2d59]: https://github.com/joshuaonsc/web2md/commit/f8c2d59
 [c0bcb7f]: https://github.com/joshuaonsc/web2md/commit/c0bcb7f
 [b6e7614]: https://github.com/joshuaonsc/web2md/commit/b6e7614
+[5035fdc]: https://github.com/joshuaonsc/web2md/commit/5035fdc
+[613e2e1]: https://github.com/joshuaonsc/web2md/commit/613e2e1
+[eb72226]: https://github.com/joshuaonsc/web2md/commit/eb72226
 
 [3c44279]: https://github.com/joshuaonsc/web2md/commit/3c44279e1ac44b27d53e7d15f5b3ae9fd9f12b71
 [06cafda]: https://github.com/joshuaonsc/web2md/commit/06cafdad01765d1de37cb99e101ee4315cf6d5c8
