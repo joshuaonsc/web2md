@@ -19,6 +19,7 @@ SCRIPT = REPO / "article2md.py"
 PUBLIC = "1.1.1.1"
 URL = "https://news.example.com/2026/a-story"
 NUMERIC_URL = f"https://{PUBLIC}/a-story"
+_REAL_GETADDRINFO = socket.getaddrinfo
 ARTICLE = {
     "title": "A Story",
     "body": "First paragraph.\n\nSecond paragraph.",
@@ -32,13 +33,30 @@ placeholder = pytest.mark.skipif(
     article2md.IMPLEMENTED, reason="fetch_article has been written")
 
 
+@pytest.fixture(autouse=True)
+def forbid_article_test_network(monkeypatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError("article tests must not make network calls")
+
+    def guarded_getaddrinfo(host, *args, **kwargs):
+        if host == "localhost":
+            return _REAL_GETADDRINFO(host, *args, **kwargs)
+        return blocked(host, *args, **kwargs)
+
+    monkeypatch.setattr(article2md.requests.sessions.Session, "request", blocked)
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(socket.socket, "connect_ex", blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+
+
 def _points_to(monkeypatch, *addresses):
     monkeypatch.setattr(article2md, "_resolve", lambda host: set(addresses))
 
 
 def _fetches(monkeypatch, article=None):
     monkeypatch.setattr(article2md, "fetch_article",
-                        lambda url: dict(article or ARTICLE))
+                        lambda url, vault, *, allow_local=False:
+                        dict(article or ARTICLE))
 
 
 def _run(*args):
@@ -231,7 +249,7 @@ def test_slug_for_the_file_name():
 # --- validate, fetch, write ------------------------------------------------- #
 
 def test_the_address_is_checked_before_anything_is_fetched(monkeypatch):
-    def must_not_fetch(url):
+    def must_not_fetch(url, vault, *, allow_local=False):
         raise AssertionError("fetched an address that should have been refused")
 
     monkeypatch.setattr(article2md, "fetch_article", must_not_fetch)
@@ -331,8 +349,20 @@ def test_tool_is_labelled_like_the_reddit_tool():
     assert tool.annotations.readOnlyHint is True
     assert tool.annotations.openWorldHint is True
     assert tool.outputSchema is None
-    assert list(tool.inputSchema["properties"]) == ["url"]
+    assert list(tool.inputSchema["properties"]) == ["url", "vault"]
     assert tool.inputSchema["required"] == ["url"]
+    assert tool.inputSchema["properties"]["vault"]["const"] == "archive.is"
+
+
+def test_tool_schema_rejects_an_unlisted_vault_before_calling_the_handler():
+    result = _session(
+        _app_with_article_tool(),
+        lambda client: client.call_tool(
+            "article_to_markdown", {"url": URL, "vault": "smry.ai"}
+        ),
+    )
+    assert result.isError is True
+    assert "archive.is" in result.content[0].text
 
 
 def test_tool_returns_one_copy_of_the_markdown(monkeypatch):
@@ -358,7 +388,7 @@ def test_tool_failures_are_flagged_and_keep_their_reason(
 
 
 def test_a_fetch_failure_reaches_the_client_as_a_flagged_error(monkeypatch):
-    def fail(url):
+    def fail(url, vault, *, allow_local=False):
         raise article2md.Article2MdError("the page could not be read")
 
     _points_to(monkeypatch, PUBLIC)
@@ -366,6 +396,100 @@ def test_a_fetch_failure_reaches_the_client_as_a_flagged_error(monkeypatch):
     result = _call(URL)
     assert result.isError is True
     assert "FAILED: the page could not be read" in result.content[0].text
+
+
+def test_server_success_uses_reddit_log_format_and_reports_window_and_result_size(
+        monkeypatch, capsys):
+    server = _server()
+
+    def build(url, allow_local=False, vault=article2md.DEFAULT_VAULT, cancel_event=None):
+        assert vault == "archive.is"
+        assert cancel_event is not None
+        print("[article2md] archive request host=archive.is status=200", file=sys.stderr)
+        return "A Story", "# A Story\n\nA fixture article."
+
+    monkeypatch.setattr(article2md, "build_markdown", build)
+    result = _call(URL)
+
+    assert result.isError is False
+    assert len(result.content) == 1 and result.structuredContent is None
+    text = result.content[0].text
+    assert "## Processing Log\n```\n[article2md] archive request" in text
+    assert text.endswith(f"[size] this result: {len(text)} characters, log included\n```")
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "article_to_markdown started: news.example.com" in err
+    assert "article_to_markdown finished in" in err
+    assert "news.example.com," in err and "characters" in err
+
+
+def test_server_failure_is_flagged_and_written_to_the_window_log(monkeypatch, capsys):
+    server = _server()
+
+    def fail(url, allow_local=False, vault=article2md.DEFAULT_VAULT, cancel_event=None):
+        print("[article2md] archive request host=archive.is status=503", file=sys.stderr)
+        raise article2md.Article2MdError("archive.is returned HTTP 503")
+
+    monkeypatch.setattr(article2md, "build_markdown", fail)
+    result = _call(URL)
+
+    assert result.isError is True
+    assert "FAILED: archive.is returned HTTP 503" in result.content[0].text
+    assert "[article2md] archive request host=archive.is status=503" in result.content[0].text
+    assert "[size]" not in result.content[0].text
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "article_to_markdown started: news.example.com" in err
+    assert "article_to_markdown failed after" in err
+    assert "news.example.com, archive.is returned HTTP 503" in err
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_extractor_diagnostics_keep_local_paths_out_of_client_results(
+        monkeypatch, capsys, fails):
+    local_path = "/private/tmp/article2md-fixture/lib.py"
+
+    def build(url, **kwargs):
+        article2md._log_extractor_output(
+            f"Traceback (most recent call last):\n  File \"{local_path}\", line 1"
+        )
+        if fails:
+            raise article2md.Article2MdError("could not inspect the archive.is response")
+        return "A Story", "# A Story\n\nA fixture article."
+
+    monkeypatch.setattr(article2md, "build_markdown", build)
+    result = _call(URL)
+    text = result.content[0].text
+
+    assert result.isError is fails
+    assert "extractor emitted 2 stderr lines" in text
+    assert local_path not in text
+    assert "Traceback" not in text
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert local_path in err
+
+
+def test_server_trims_to_the_configured_result_cap(monkeypatch):
+    server = _server()
+    monkeypatch.setattr(server, "_ARTICLE_MAX_RESULT_CHARS", 800)
+    monkeypatch.setattr(
+        article2md,
+        "build_markdown",
+        lambda url, **kwargs: (
+            "A Story",
+            "# A Story\n\n*Recorded: 2026-01-02T00:00:00+00:00*\n\n"
+            + ("Article paragraph.\n\n" * 200)
+            + "\n\n---\n## Retrieval Notes\n\n- Original URL retained.",
+        ),
+    )
+
+    result = _call(URL)
+    text = result.content[0].text
+    assert result.isError is False
+    assert len(text) <= 800
+    assert "Article text was further truncated" in text
+    assert text.endswith(f"[size] this result: {len(text)} characters, log included\n```")
 
 
 @placeholder

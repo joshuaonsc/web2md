@@ -5,8 +5,9 @@ import os
 import contextlib
 import re
 import sys
+import threading
 import time
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import urlparse
 
 from mcp.server.fastmcp import Context, FastMCP
@@ -291,22 +292,86 @@ async def reddit_to_markdown(
 
 
 _ARTICLE_TITLE = "Article to Markdown"
+_ARTICLE_MAX_RESULT_CHARS = article2md._MAX_TOOL_RESULT_CHARS
 
 
-async def article_to_markdown(url: str) -> str:
-    """Convert an article page URL to markdown.
+def _article_label(url):
+    """Return only the submitted article host for server-window log lines."""
+    try:
+        return (urlparse(url).hostname or "invalid URL").lower()[:100]
+    except (TypeError, ValueError):
+        return "invalid URL"
+
+
+async def article_to_markdown(
+    url: str, vault: Literal["archive.is"] = article2md.DEFAULT_VAULT
+) -> str:
+    """Convert an article URL to Markdown through a public archive.
 
     Args:
         url: The article's web address (http or https).
+        vault: Archive vault to use. Currently only `archive.is` is available,
+            and it is the default when this argument is omitted. The tool
+            schema rejects other values before the function runs.
+
+    The tool returns Markdown with article metadata, retrieval notes, a
+    processing log, and the total result size. Article calls are serialized.
+    The network phase has a 90-second budget with 5-second connect and
+    15-second read timeouts; one blocking read may extend the budget by that
+    read timeout. Extraction of at most 8 MiB of HTML runs in an isolated
+    worker capped at 15 seconds. The lock wait is capped at 10 seconds, for
+    about 130 seconds plus result delivery. The complete response is capped at
+    145,000 characters.
     """
+    began = time.monotonic()
+    host = _article_label(url)
+    _announce(f"article_to_markdown started: {host}")
+    ended, detail = "stopped after", ""
+    stderr_capture = io.StringIO()
+    cancel_event = threading.Event()
     try:
-        # A blocking fetch; run it off the event loop, like the json backend.
-        _, md = await asyncio.to_thread(article2md.build_markdown, url)
+        with _capture_log(stderr_capture):
+            # Article retrieval is blocking; keep it off the event loop.
+            _, md = await asyncio.to_thread(
+                article2md.build_markdown,
+                url,
+                vault=vault,
+                cancel_event=cancel_event,
+            )
+        result, size = _with_log(md, stderr_capture.getvalue())
+        for _ in range(3):
+            if size <= _ARTICLE_MAX_RESULT_CHARS:
+                break
+            markdown_budget = len(md) - (size - _ARTICLE_MAX_RESULT_CHARS) - 8
+            md = article2md.trim_markdown_to_limit(md, markdown_budget)
+            result, size = _with_log(md, stderr_capture.getvalue())
+        if size > _ARTICLE_MAX_RESULT_CHARS:
+            raise article2md.Article2MdError(
+                "article metadata and processing log exceed the tool result size limit"
+            )
+        ended, detail = "finished in", f"{size} characters"
     except article2md.Article2MdError as e:
-        # Flagged as an error in the protocol, with the reason after "FAILED:",
-        # the same way reddit_to_markdown reports its failures.
-        raise ToolError(f"FAILED: {e}") from e
-    return md
+        ended, detail = "failed after", str(e).strip().splitlines()[0][:160]
+        raise ToolError(
+            f"FAILED: {e}\n\nDiagnostic log:\n{stderr_capture.getvalue()}"
+        ) from e
+    except asyncio.CancelledError:
+        cancel_event.set()
+        ended = "cancelled after"
+        raise
+    except Exception as e:
+        ended, detail = "crashed after", f"{type(e).__name__}: {e}"[:160]
+        raise ToolError(
+            f"FAILED: article conversion crashed ({type(e).__name__}: {e})"
+            f"\n\nDiagnostic log:\n{stderr_capture.getvalue()}"
+        ) from e
+    finally:
+        _announce(
+            f"article_to_markdown {ended} {time.monotonic() - began:.1f}s: {host}"
+            + (f", {detail}" if detail else "")
+        )
+
+    return result
 
 
 def register_article_tool(app):
@@ -321,12 +386,13 @@ def register_article_tool(app):
     )
 
 
-# article2md's fetch is still a placeholder. Until that module says it is
-# implemented, the tool stays out of the list clients see: a tool that can only
-# fail has no place in anyone's tool list.
+# The article tool stays out of the list until its fetch implementation is ready.
 if article2md.IMPLEMENTED:
     register_article_tool(mcp)
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
+    try:
+        mcp.run(transport="streamable-http")
+    finally:
+        article2md.stop_active_extractors()

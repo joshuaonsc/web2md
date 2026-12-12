@@ -1,29 +1,56 @@
-"""article2md: turn an article page into Markdown.
+"""Fetch an archived article and turn it into Markdown.
 
-SCAFFOLD -- not a working tool yet. Everything around the fetch is in place: the
-URL check, the Markdown layout, this command line, and the `article_to_markdown`
-tool in server.py. The fetch itself, `fetch_article`, is a placeholder that
-always fails. To finish the module:
+The first supported vault is archive.is. The MCP tool and CLI accept a vault
+choice so additional providers can be added without changing the article
+result format. See article2md-integration-notes.md for the current scope.
 
-  1. write `fetch_article` (the only placeholder in this file);
-  2. set `IMPLEMENTED = True`;
-  3. restart server.py, which then offers the tool to its clients.
-
-Usage: python article2md.py URL [-o DIR]
+Usage: python article2md.py URL [-o DIR] [--vault archive.is]
 """
 
 import argparse
+import atexit
+import contextvars
 import ipaddress
+import json
 import re
 import socket
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urljoin, urlsplit
+
+import requests
+import article2md_limits as _limits
 
 # server.py offers `article_to_markdown` to clients only while this is True, so
 # a tool that cannot work yet never appears in anyone's tool list.
-IMPLEMENTED = False
+IMPLEMENTED = True
+DEFAULT_VAULT = "archive.is"
+SUPPORTED_VAULTS = (DEFAULT_VAULT,)
+
+_ARCHIVE_ROOT = "https://archive.is/"
+_ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
+_REDIRECT_CODES = {301, 302, 303, 307, 308}
+_MAX_REDIRECTS = _limits.MAX_REDIRECTS
+_MAX_FETCH_SECONDS = _limits.MAX_FETCH_SECONDS
+_CONNECT_TIMEOUT_SECONDS = _limits.CONNECT_TIMEOUT_SECONDS
+_READ_TIMEOUT_SECONDS = _limits.READ_TIMEOUT_SECONDS
+_READ_CHUNK_BYTES = _limits.READ_CHUNK_BYTES
+_LOCK_WAIT_SECONDS = _limits.LOCK_WAIT_SECONDS
+_MAX_EXTRACTION_SECONDS = _limits.MAX_EXTRACTION_SECONDS
+_MAX_RESPONSE_BYTES = _limits.MAX_ARCHIVE_HTML_BYTES
+_MAX_BODY_CHARS = _limits.MAX_BODY_CHARS
+_MAX_TOOL_RESULT_CHARS = _limits.MAX_TOOL_RESULT_CHARS
+_ARTICLE_LOCK = threading.Lock()
+_CANCEL_EVENT = contextvars.ContextVar("article2md_cancel_event", default=None)
+_EXTRACTOR_LOCK = threading.Lock()
+_ACTIVE_EXTRACTORS = set()
+_CALLS_LOCK = threading.Lock()
+_ACTIVE_CALLS = set()
 
 
 class Article2MdError(Exception):
@@ -136,37 +163,433 @@ def validate_url(url, allow_local=False):
         )
 
 
-def fetch_article(url):
-    """PLACEHOLDER: fetch one article and return it as a dict.
+def _normalise_vault(vault):
+    """Return the provider name or raise a user-facing unsupported-vault error."""
+    if vault is None:
+        name = DEFAULT_VAULT
+    elif isinstance(vault, str):
+        name = vault.strip().lower() or DEFAULT_VAULT
+    else:
+        name = ""
+    if name not in SUPPORTED_VAULTS:
+        choices = ", ".join(SUPPORTED_VAULTS)
+        raise Article2MdError(
+            f"unsupported vault {vault!r}; currently supported: {choices}"
+        )
+    return name
 
-    Expected result:
-        title      headline (str)
-        body       the article text as Markdown (str); must not be empty
-        url        the address the text was actually read from (str, optional;
-                   defaults to the one that was asked for)
-        author     byline (str, optional)
-        site       publication name (str, optional)
-        published  publication date, as text (str, optional)
-        notes      remarks for the reader (list of str, optional), printed
-                   under "## Retrieval Notes" -- say here when the text is
-                   partial or was read from somewhere other than the page itself
 
-    Raise Article2MdError for anything the caller should see as a failure.
+def _archive_lookup_url(url):
+    """Build archive.is's lookup path without losing the article query string."""
+    return _ARCHIVE_ROOT + "newest/" + quote(url, safe=":/%")
 
-    What the surrounding code leaves to this function:
-      - Time. Claude waits 240 seconds for a tool call and discards a late
-        result whole (see the time-budget note in server.py). Give up, with an
-        Article2MdError, well inside that.
-      - Size. Claude accepts roughly 150,000 characters per tool result.
-      - Redirects. Put every address the fetch is sent on to through
-        validate_url() before following it.
-      - Threads. server.py calls this from a worker thread, so plain blocking
-        code is fine here.
-    """
-    raise Article2MdError(
-        "article2md is not implemented yet: fetch_article() in article2md.py "
-        "is a placeholder"
+
+def _validate_archive_address(url):
+    """Validate a request or redirect to the selected archive service."""
+    validate_url(url)
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.hostname.lower() not in _ARCHIVE_HOSTS:
+        raise Article2MdError(
+            "archive.is redirected to an address outside its supported domains"
+        )
+
+
+def _read_response_body(response, deadline, cancel_event=None):
+    """Read a bounded HTML response, stopping if the overall fetch budget expires."""
+    content_length = response.headers.get("Content-Length", "")
+    try:
+        if content_length and int(content_length) > _MAX_RESPONSE_BYTES:
+            raise Article2MdError("archive.is returned a page that is too large to read")
+    except ValueError:
+        pass
+
+    chunks = []
+    size = 0
+    for chunk in response.iter_content(chunk_size=_READ_CHUNK_BYTES):
+        _check_cancelled(cancel_event)
+        if time.monotonic() >= deadline:
+            raise Article2MdError("timed out while reading the archive.is page")
+        size += len(chunk)
+        if size > _MAX_RESPONSE_BYTES:
+            raise Article2MdError("archive.is returned a page that is too large to read")
+        chunks.append(chunk)
+    body = b"".join(chunks)
+    if not body:
+        raise Article2MdError("archive.is returned an empty HTTP 200 response")
+    return body
+
+
+def _request_host(url):
+    try:
+        return (urlsplit(url).hostname or "unknown host").lower()
+    except ValueError:
+        return "unknown host"
+
+
+def _request_log(url, status):
+    print(
+        f"[article2md] archive request host={_request_host(url)} status={status}",
+        file=sys.stderr,
+        flush=True,
     )
+
+
+def _fetch_archive_html(url, cancel_event=None):
+    """Fetch the newest public archive.is copy, validating every redirect."""
+    current = _archive_lookup_url(url)
+    deadline = time.monotonic() + _MAX_FETCH_SECONDS
+    headers = {
+        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+        "User-Agent": "web2md article reader",
+    }
+
+    for redirect_count in range(_MAX_REDIRECTS + 1):
+        _check_cancelled(cancel_event)
+        _validate_archive_address(current)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Article2MdError("timed out while contacting archive.is")
+
+        try:
+            response = requests.get(
+                current,
+                headers=headers,
+                timeout=(
+                    min(_CONNECT_TIMEOUT_SECONDS, remaining),
+                    min(_READ_TIMEOUT_SECONDS, remaining),
+                ),
+                allow_redirects=False,
+                stream=True,
+            )
+        except requests.Timeout as e:
+            _check_cancelled(cancel_event)
+            _request_log(current, "timeout")
+            raise Article2MdError("timed out while contacting archive.is") from e
+        except requests.RequestException as e:
+            _check_cancelled(cancel_event)
+            _request_log(current, "connection error")
+            raise Article2MdError("could not contact archive.is") from e
+
+        try:
+            _check_cancelled(cancel_event)
+            _request_log(current, response.status_code)
+            if response.status_code in _REDIRECT_CODES:
+                location = response.headers.get("Location")
+                if not location:
+                    raise Article2MdError(
+                        f"archive.is returned HTTP {response.status_code} without a redirect destination"
+                    )
+                if redirect_count == _MAX_REDIRECTS:
+                    raise Article2MdError("archive.is redirected too many times")
+                current = urljoin(current, location)
+                _validate_archive_address(current)
+                continue
+
+            if response.status_code != 200:
+                raise Article2MdError(
+                    f"archive.is returned HTTP {response.status_code}"
+                )
+            response_content_type = response.headers.get("Content-Type", "")
+            content_type = response_content_type.lower()
+            if content_type and "html" not in content_type:
+                raise Article2MdError("archive.is did not return an HTML article page")
+            try:
+                html = _read_response_body(response, deadline, cancel_event)
+            except requests.Timeout as e:
+                raise Article2MdError("timed out while reading the archive.is page") from e
+            except requests.RequestException as e:
+                raise Article2MdError("could not read the archive.is page") from e
+            _check_cancelled(cancel_event)
+            return html, current, deadline, response_content_type
+        finally:
+            response.close()
+
+    raise Article2MdError("archive.is could not resolve the article")
+
+
+def _check_cancelled(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise Article2MdError("article retrieval was cancelled")
+
+
+def _acquire_article_lock(cancel_event):
+    deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+    while True:
+        _check_cancelled(cancel_event)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if _ARTICLE_LOCK.acquire(timeout=min(0.1, remaining)):
+            return True
+
+
+def _terminate_extractor(process):
+    if process.poll() is not None:
+        return
+    try:
+        process.terminate()
+    except OSError:
+        return
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+            process.wait(timeout=1)
+        except OSError:
+            pass
+
+
+def _stop_active_extractors():
+    with _CALLS_LOCK:
+        events = list(_ACTIVE_CALLS)
+    for event in events:
+        event.set()
+    with _EXTRACTOR_LOCK:
+        processes = list(_ACTIVE_EXTRACTORS)
+    for process in processes:
+        _terminate_extractor(process)
+
+
+def stop_active_extractors():
+    """Cancel active article calls and stop their extractor children."""
+    _stop_active_extractors()
+
+
+atexit.register(stop_active_extractors)
+
+
+def _extract_archive_content(
+    html, archived_url, requested_url, cancel_event=None, *, content_type=None
+):
+    """Run the lean extractor entry point with a hard time budget."""
+    _check_cancelled(cancel_event)
+    header = json.dumps(
+        {
+            "archived_url": archived_url,
+            "requested_url": requested_url,
+            "html_length": len(html),
+            "content_type": content_type,
+        }
+    ).encode("utf-8") + b"\n"
+    extractor = Path(__file__).with_name("article2md_extract.py")
+    began = time.monotonic()
+    process = None
+    with tempfile.TemporaryFile() as input_file, tempfile.TemporaryFile() as output_file, tempfile.TemporaryFile() as error_file:
+        input_file.write(header)
+        input_file.write(html)
+        input_file.seek(0)
+        try:
+            process = subprocess.Popen(
+                [sys.executable, str(extractor)],
+                stdin=input_file,
+                stdout=output_file,
+                stderr=error_file,
+                close_fds=True,
+            )
+        except OSError as e:
+            raise Article2MdError("could not start the article extractor") from e
+
+        with _EXTRACTOR_LOCK:
+            _ACTIVE_EXTRACTORS.add(process)
+        try:
+            while process.poll() is None:
+                _check_cancelled(cancel_event)
+                remaining = _MAX_EXTRACTION_SECONDS - (time.monotonic() - began)
+                if remaining <= 0:
+                    raise Article2MdError(
+                        f"article extraction exceeded its {_MAX_EXTRACTION_SECONDS}-second time budget"
+                    )
+                wait_for = min(0.1, remaining)
+                if cancel_event is None:
+                    time.sleep(wait_for)
+                else:
+                    cancel_event.wait(wait_for)
+            _check_cancelled(cancel_event)
+            output_file.seek(0)
+            output = output_file.read(_MAX_RESPONSE_BYTES + 1_000_000)
+            error_file.seek(0)
+            stderr_text = error_file.read(100_000).decode("utf-8", errors="replace")
+            if process.returncode != 0:
+                _log_extractor_output(stderr_text)
+                raise Article2MdError(
+                    f"article extractor stopped without a result (exit {process.returncode})"
+                )
+            try:
+                result = json.loads(output.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                _log_extractor_output(stderr_text)
+                raise Article2MdError("article extractor returned an invalid result") from e
+            _log_extractor_output(result.get("stderr", ""))
+            if result.get("stdout_chars"):
+                print(
+                    f"[article2md] suppressed {result['stdout_chars']} extractor stdout characters",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        finally:
+            if process.poll() is None:
+                _terminate_extractor(process)
+            with _EXTRACTOR_LOCK:
+                _ACTIVE_EXTRACTORS.discard(process)
+
+    status = result.get("status")
+    if status == "missing":
+        raise Article2MdError(
+            "article extraction is unavailable; install dependencies from requirements.txt"
+        )
+    if status in {"human_check", "error_page", "parser_error"}:
+        if status == "parser_error":
+            print(
+                f"[article2md] extraction failed: {result.get('error_type', 'unknown')}",
+                file=sys.stderr,
+                flush=True,
+            )
+        raise Article2MdError(result.get("error", "archive response was not an article copy"))
+    if status != "ok":
+        raise Article2MdError("article extractor returned an invalid result")
+    return (
+        result.get("body"),
+        result.get("metadata", {}),
+        result.get("copy_date"),
+        result.get("metadata_verified", False),
+        result.get("archive_source_mismatch", False),
+    )
+
+
+def _log_extractor_output(stderr_text):
+    lines = stderr_text.splitlines()
+    if not lines:
+        return
+    print(
+        f"[article2md] extractor emitted {len(lines)} stderr lines",
+        file=sys.stderr,
+        flush=True,
+    )
+    # FastMCP captures stderr into the result log. Send raw diagnostics to the
+    # server window instead so tracebacks and local paths never reach clients.
+    detail_stream = getattr(sys.stderr, "_real", sys.stderr)
+    for line in lines[:50]:
+        print(
+            f"[article2md] extractor: {line[:500]}",
+            file=detail_stream,
+            flush=True,
+        )
+
+
+def _truncate_body_at_boundary(body, limit):
+    """Cut Markdown on a paragraph or line boundary and close an open fence."""
+    if len(body) <= limit:
+        return body
+    boundary = body.rfind("\n\n", 0, limit + 1)
+    if boundary < 0:
+        boundary = body.rfind("\n", 0, limit + 1)
+    if boundary < 0:
+        boundary = limit
+    truncated = body[:boundary].rstrip()
+
+    open_fence = None
+    for line in truncated.splitlines():
+        match = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
+        if not match:
+            continue
+        fence = match.group(1)
+        if open_fence is None:
+            open_fence = (fence[0], len(fence))
+        elif fence[0] == open_fence[0] and len(fence) >= open_fence[1]:
+            open_fence = None
+    if open_fence:
+        truncated += "\n\n" + open_fence[0] * open_fence[1]
+    return truncated
+
+
+def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
+    """Fetch and normalize one article through the selected archive vault.
+
+    Returns a dictionary with `title`, `body`, `url`, `author`, `site`,
+    `published`, and `notes`. `body` is Markdown with available links, tables,
+    formatting, image links, and captions. The image files themselves are not
+    downloaded. Metadata is returned only when the archived page identifies a
+    source URL on the submitted article's host. `url` is the archive copy URL;
+    the originally submitted URL is recorded in `notes`.
+
+    Only `archive.is` is implemented. The lookup uses its newest saved copy,
+    follows manually validated HTTPS redirects, accepts only its supported
+    hostnames, and enforces network, extraction, response, and result limits.
+    Article retrieval is serialized. `allow_local` is intended for local CLI
+    development; the MCP server always uses the public-address guard.
+
+    Raises `Article2MdError` for invalid URLs, unsupported vaults, archive
+    status/redirect/network failures, human-check or error pages, missing
+    article text, missing extraction support, and resource limits.
+    """
+    url = (url or "").strip()
+    cancel_event = _CANCEL_EVENT.get()
+    _check_cancelled(cancel_event)
+    validate_url(url, allow_local=allow_local)
+    vault = _normalise_vault(vault)
+    if vault != DEFAULT_VAULT:
+        # This branch becomes useful as additional providers are implemented.
+        raise Article2MdError(f"vault {vault!r} is not implemented yet")
+
+    if not _acquire_article_lock(cancel_event):
+        raise Article2MdError(
+            "another article request is running; this request could not acquire the article service"
+        )
+    try:
+        _check_cancelled(cancel_event)
+        html, archived_url, deadline, content_type = _fetch_archive_html(
+            url, cancel_event
+        )
+        if time.monotonic() >= deadline:
+            raise Article2MdError(
+                "archive.is fetch budget expired before article extraction could start"
+            )
+
+        (
+            body, metadata, copy_date, metadata_verified,
+            archive_source_mismatch,
+        ) = _extract_archive_content(
+            html, archived_url, url, cancel_event, content_type=content_type
+        )
+
+        body = (body or "").strip()
+        if not body:
+            raise Article2MdError(
+                "archive.is returned an HTTP 200 page, but no article text was found"
+            )
+
+        notes = [
+            "Vault used: archive.is.",
+            f"Original article URL: {url}",
+            f"Archive copy date: {copy_date or 'unknown'}.",
+            "Link and image URLs are extracted from the archived HTML; the archive copy URL is used to resolve relative destinations.",
+        ]
+        if not metadata_verified:
+            notes.append(
+                "Article metadata was omitted because the archived page did not identify a source URL on the submitted host."
+            )
+        if archive_source_mismatch:
+            notes.append(
+                "The archive copy address identifies a source page different from the submitted URL."
+            )
+        if len(body) > _MAX_BODY_CHARS:
+            body = _truncate_body_at_boundary(body, _MAX_BODY_CHARS)
+            notes.append(
+                "The article text was truncated at a Markdown boundary to fit the tool result size limit."
+            )
+
+        return {
+            "title": metadata["title"],
+            "body": body,
+            "url": archived_url,
+            "author": metadata["author"],
+            "site": metadata["site"],
+            "published": metadata["published"],
+            "notes": notes,
+        }
+    finally:
+        _ARTICLE_LOCK.release()
 
 
 def to_md(article, requested_url=None):
@@ -202,10 +625,57 @@ def to_md(article, requested_url=None):
     return title, "\n".join(out)
 
 
-def build_markdown(url, allow_local=False):
-    """Validate, fetch, and return (title, markdown)."""
-    validate_url(url, allow_local=allow_local)
-    return to_md(fetch_article(url), requested_url=url)
+def build_markdown(url, allow_local=False, vault=DEFAULT_VAULT, *, cancel_event=None):
+    """Validate, fetch through `vault`, and return (title, markdown)."""
+    token = _CANCEL_EVENT.set(cancel_event)
+    if cancel_event is not None:
+        with _CALLS_LOCK:
+            _ACTIVE_CALLS.add(cancel_event)
+    try:
+        _check_cancelled(cancel_event)
+        validate_url(url, allow_local=allow_local)
+        vault = _normalise_vault(vault)
+        article = fetch_article(url, vault, allow_local=allow_local)
+        return to_md(article, requested_url=url)
+    finally:
+        _CANCEL_EVENT.reset(token)
+        if cancel_event is not None:
+            with _CALLS_LOCK:
+                _ACTIVE_CALLS.discard(cancel_event)
+
+
+def trim_markdown_to_limit(markdown, max_chars):
+    """Trim only the article body so the complete Markdown fits `max_chars`.
+
+    The title, article address, byline, recorded timestamp, and retrieval notes
+    are retained. If even those fields exceed the limit, raise a user-facing
+    error instead of returning a malformed document.
+    """
+    if len(markdown) <= max_chars:
+        return markdown
+    recorded = markdown.find("*Recorded: ")
+    body_start = markdown.find("\n\n", recorded)
+    notes_start = markdown.rfind("\n\n---\n## Retrieval Notes", body_start)
+    if recorded < 0 or body_start < 0 or notes_start < 0:
+        raise Article2MdError("article metadata exceeds the tool result size limit")
+    body_start += 2
+    body = markdown[body_start:notes_start].rstrip()
+    prefix = markdown[:body_start]
+    notes = markdown[notes_start:].rstrip()
+    truncation_note = (
+        "- Article text was further truncated at a Markdown boundary so the full "
+        "tool response fits the result-size limit."
+    )
+    notes += "\n" + truncation_note
+
+    available = max_chars - len(prefix) - len(notes) - 2
+    if available < 0:
+        raise Article2MdError("article metadata exceeds the tool result size limit")
+    shortened = _truncate_body_at_boundary(body, min(available, len(body)))
+    result = prefix + shortened + "\n\n" + notes
+    if len(result) > max_chars:
+        raise Article2MdError("article metadata exceeds the tool result size limit")
+    return result
 
 
 def slugify(title):
@@ -216,8 +686,7 @@ def slugify(title):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Convert an article page to Markdown "
-                    "(scaffold: the fetch is not implemented yet).",
+        description="Fetch an article through a public archive and convert it to Markdown.",
         epilog='example: python article2md.py "https://example.com/news/a-story" -o ~/notes',
     )
     parser.add_argument("url", help="article URL (http or https)")
@@ -226,6 +695,12 @@ def parse_args():
         "--output-dir",
         default=".",
         help="directory to save the .md file (default: current directory)",
+    )
+    parser.add_argument(
+        "--vault",
+        default=DEFAULT_VAULT,
+        choices=SUPPORTED_VAULTS,
+        help="archive provider (default: archive.is; other vaults are planned)",
     )
     return parser.parse_args()
 
@@ -238,7 +713,7 @@ def main():
         sys.exit(f"error: output directory does not exist: {output_dir}")
 
     try:
-        title, md = build_markdown(args.url)
+        title, md = build_markdown(args.url, vault=args.vault)
     except Article2MdError as e:
         sys.exit(f"error: {e}")
 
