@@ -31,6 +31,18 @@ _XML_ENCODING_RE = re.compile(
     re.IGNORECASE,
 )
 _ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
+# A picture's mark: an address on a host that cannot exist (RFC 2606).
+_PICTURE_MARK = "https://picture.invalid/{}.jpg"
+_PICTURE_MARK_RE = re.compile(
+    r"!\[\]\(https://picture\.invalid/(\d+)\.jpg\)(?:[ \t]+$)?", re.MULTILINE
+)
+_PICTURE_FILE_RE = re.compile(
+    r"\S\.(?:avif|bmp|gif|hei[cf]|jpe?g|png|webp)\b", re.IGNORECASE
+)
+_PLACEHOLDER_PICTURE_RE = re.compile(
+    r"/(?:blank|dummy|spacer|placeholder|pixel|1x1|transparent)\.\w+$",
+    re.IGNORECASE,
+)
 
 
 def _page_signals(tree):
@@ -388,401 +400,158 @@ def _parse_html_tree(html, content_type, lxml_html):
     return lxml_html.fromstring(decoded.encode("utf-8"), parser=parser)
 
 
-def _markdown_destination(url):
-    # Parentheses are escaped so plain Markdown links remain unambiguous.
-    return quote(url, safe=":/?#[]@!$&'*+,;=%-._~")
+def _picture_address(image, archived_url):
+    """The one address to give for a picture, or None when it has none.
 
+    Lazy loading and responsive markup leave several addresses on one picture.
+    The first that names a picture file wins, then the first of any kind. A
+    placeholder such as blank.gif never does.
+    """
+    values = [
+        image.get(name)
+        for name in ("data-src", "data-lazy-src", "data-original", "src")
+    ]
+    values += [
+        value for name, value in image.attrib.items()
+        if name.startswith("data-src") and "srcset" not in name
+    ]
+    holders = [image] + [
+        source
+        for picture in image.iterancestors("picture")
+        for source in picture.iter("source")
+    ]
+    # A srcset address ends at the first space, and may itself hold commas.
+    values += [
+        value.split()[0].rstrip(",")
+        for holder in holders
+        for name, value in holder.attrib.items()
+        if "srcset" in name and value.strip()
+    ]
 
-def _article_image_root(tree):
-    roots = tree.xpath(
-        "//*[@itemprop='articleBody'] | //article | //main"
-    )
-    if not roots:
-        return None
-    return max(roots, key=lambda element: len(" ".join(element.itertext())))
-
-
-def _inside_element(element, root):
-    return root is not None and (
-        element == root or any(ancestor == root for ancestor in element.iterancestors())
-    )
-
-
-def _srcset_urls(value):
-    urls = []
-    for candidate in (value or "").split(","):
-        candidate = candidate.strip()
-        if candidate:
-            urls.append(candidate.split()[0])
-    return urls
-
-
-def _image_groups(root, archived_url, article_root=None):
-    """Collect document images grouped with their figure captions."""
-    groups = []
-    group_by_figure = {}
-    preferred_attributes = (
-        "data-src", "data-lazy-src", "data-original", "data-original-src",
-        "data-actualsrc", "src",
-    )
-
-    def image_addresses(image):
-        values = []
-        attributes = image.attrib
-        for name in preferred_attributes:
-            value = attributes.get(name)
-            if value:
-                values.extend(_srcset_urls(value) if "srcset" in name else [value])
-        # Include responsive and lazy-loading attributes that vary by site,
-        # such as data-src-large and data-srcset.
-        for name, value in attributes.items():
-            lowered = name.lower()
-            if lowered in preferred_attributes:
-                continue
-            if lowered.startswith(
-                ("data-src", "data-original", "data-actualsrc", "data-lazy")
-            ):
-                values.extend(_srcset_urls(value) if "srcset" in lowered else [value])
-            elif lowered == "srcset":
-                values.extend(_srcset_urls(value))
-
-        picture = image.xpath("ancestor::picture[1]")
-        if picture:
-            for source in picture[0].xpath("./source"):
-                for name, value in source.attrib.items():
-                    lowered = name.lower()
-                    if lowered == "srcset" or lowered.endswith("srcset"):
-                        values.extend(_srcset_urls(value))
-                    elif lowered == "src" or lowered.startswith(
-                        ("data-src", "data-original", "data-actualsrc", "data-lazy")
-                    ):
-                        values.append(value)
-
-        destinations = []
-        for value in values:
-            if not value or value.strip().startswith("data:"):
-                continue
-            try:
-                destination = urljoin(archived_url, value.strip())
-                if urlsplit(destination).scheme not in {"http", "https"}:
-                    continue
-            except ValueError:
-                continue
-            destination = _markdown_destination(destination)
-            if destination not in destinations:
-                destinations.append(destination)
-        return destinations
-
-    for image in root.iter("img"):
-        destinations = image_addresses(image)
-        if not destinations:
+    addresses = []
+    for value in values:
+        if not value or not value.strip():
             continue
-        figure = image.xpath("ancestor::figure[1]")
-        key = figure[0] if figure else image
-        group = group_by_figure.get(key)
-        if group is None:
-            captions = figure[0].xpath(".//figcaption") if figure else []
-            caption = (
-                " ".join(" ".join(captions[0].itertext()).split())
-                if captions else None
-            )
-            group = {
-                "pictures": [],
-                "caption": caption,
-                "in_article_region": False,
-            }
-            group_by_figure[key] = group
-            groups.append(group)
-        if _inside_element(image, article_root):
-            group["in_article_region"] = True
-
-        picture = {
-            "destinations": destinations,
-            "link": f"[image]({destinations[0]})",
-        }
-        group["pictures"].append(picture)
-    return [group for group in groups if group["pictures"]]
-
-
-def _document_images(tree, archived_url):
-    """Collect all page images, marking which may be restored if omitted."""
-    return _image_groups(tree, archived_url, _article_image_root(tree))
-
-
-def _find_markdown_close_paren(text, start):
-    depth = 0
-    quote_char = None
-    index = start
-    while index < len(text):
-        char = text[index]
-        if char == "\\":
-            index += 2
-            continue
-        if quote_char:
-            if char == quote_char:
-                quote_char = None
-        elif char in {"'", '"'}:
-            quote_char = char
-        elif char == "(":
-            depth += 1
-        elif char == ")":
-            if depth == 0:
-                return index
-            depth -= 1
-        index += 1
-    return None
-
-
-def _parse_markdown_image(text, start):
-    """Return the destination and end offset for one balanced Markdown image."""
-    index = start + 2
-    label_depth = 1
-    while index < len(text):
-        char = text[index]
-        if char == "\\":
-            index += 2
-            continue
-        if char == "[":
-            label_depth += 1
-        elif char == "]":
-            label_depth -= 1
-            if label_depth == 0:
-                break
-        index += 1
-    if index >= len(text) or index + 1 >= len(text) or text[index + 1] != "(":
-        return None
-
-    index += 2
-    while index < len(text) and text[index].isspace():
-        index += 1
-    if index >= len(text):
-        return None
-
-    if text[index] == "<":
-        destination_start = index + 1
-        index = destination_start
-        while index < len(text):
-            if text[index] == "\\":
-                index += 2
-                continue
-            if text[index] == ">":
-                destination = text[destination_start:index]
-                index += 1
-                while index < len(text) and text[index].isspace():
-                    index += 1
-                if index < len(text) and text[index] == ")":
-                    return destination, index + 1
-                closing = _find_markdown_close_paren(text, index)
-                return (destination, closing + 1) if closing is not None else None
-            index += 1
-        return None
-
-    destination_start = index
-    depth = 0
-    while index < len(text):
-        char = text[index]
-        if char == "\\":
-            index += 2
-            continue
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            if depth == 0:
-                return text[destination_start:index], index + 1
-            depth -= 1
-        elif char.isspace() and depth == 0:
-            destination = text[destination_start:index]
-            while index < len(text) and text[index].isspace():
-                index += 1
-            if index < len(text) and text[index] == ")":
-                return destination, index + 1
-            closing = _find_markdown_close_paren(text, index)
-            return (destination, closing + 1) if closing is not None else None
-        index += 1
-    return None
-
-
-def _is_escaped(text, index):
-    backslashes = 0
-    index -= 1
-    while index >= 0 and text[index] == "\\":
-        backslashes += 1
-        index -= 1
-    return backslashes % 2 == 1
-
-
-def _resolve_markdown_image_links(body, archived_url, image_destinations):
-    """Normalize known images and collapse duplicate address variants."""
-    output = []
-    cursor = 0
-    search_from = 0
-    seen_pictures = set()
-    seen_destinations = {}
-    while True:
-        start = body.find("![", search_from)
-        if start < 0:
-            break
-        search_from = start + 2
-        escaped = _is_escaped(body, start)
-        parsed = _parse_markdown_image(body, start)
-        if not parsed:
-            continue
-        raw_url, end = parsed
         try:
-            parts = urlsplit(raw_url)
-            if parts.scheme in {"http", "https"}:
-                destination = raw_url
-            elif parts.scheme:
-                continue
-            else:
-                destination = urljoin(archived_url, raw_url)
-                if urlsplit(destination).scheme not in {"http", "https"}:
-                    continue
+            address = urljoin(archived_url, value.strip())
+            parts = urlsplit(address)
         except ValueError:
             continue
-        normalized_destination = _markdown_destination(destination)
-        picture_key = image_destinations.get(normalized_destination)
-        if picture_key is not None:
-            token_start = start - 1 if escaped else start
-            output.append(body[cursor:token_start])
-            if picture_key not in seen_pictures:
-                output.append(f"[image]({normalized_destination})")
-                seen_pictures.add(picture_key)
-                seen_destinations[picture_key] = normalized_destination
-        else:
-            if escaped:
-                continue
-            output.append(body[cursor:start])
-            # Trafilatura can join a prose exclamation mark directly to a
-            # normal link, making it look like Markdown image syntax. Keep the
-            # bang visible and turn the remainder back into an ordinary link.
-            output.append("\\" + body[start:end])
-        if picture_key is not None or not escaped:
-            cursor = end
-        search_from = end
-    output.append(body[cursor:])
-    return "".join(output), seen_destinations
-
-
-def _preserve_article_images(body, tree, archived_url):
-    """Normalize page images, retain kept captions, and restore article images."""
-    groups = _document_images(tree, archived_url)
-    destination_to_picture = {}
-    for group_index, group in enumerate(groups):
-        for picture_index, picture in enumerate(group["pictures"]):
-            for destination in picture["destinations"]:
-                destination_to_picture.setdefault(
-                    destination, (group_index, picture_index)
-                )
-    body, seen_destinations = _resolve_markdown_image_links(
-        body, archived_url, destination_to_picture
+        if (
+            parts.scheme in {"http", "https"}
+            and not _PLACEHOLDER_PICTURE_RE.search(parts.path)
+        ):
+            addresses.append(address)
+    if not addresses:
+        return None
+    address = next(
+        (address for address in addresses if _PICTURE_FILE_RE.search(address)),
+        addresses[0],
     )
-    blocks = [
-        {"text": block}
-        for block in re.split(r"\n[ \t]*\n", body.strip())
-        if block.strip()
-    ]
+    # Parentheses are escaped so that a plain Markdown link stays unambiguous.
+    return quote(address, safe=":/?#[]@!$&'*+,;=%-._~")
 
-    def present_link(picture):
-        return next(
-            (
-                f"[image]({destination})"
-                for destination in picture["destinations"]
-                if any(
-                    f"[image]({destination})" in block["text"]
-                    for block in blocks
-                )
-            ),
-            None,
+
+def _mark_pictures(tree, archived_url):
+    """Give each picture a numbered mark for an address; return the real ones.
+
+    A marked picture is still a picture to the extractor, which decides whether
+    and where it belongs in the text. Pictures without an address, and those
+    one pixel wide or high, are taken out.
+    """
+    addresses = []
+    for image in list(tree.iter("img")):
+        unseen = any(
+            re.fullmatch(r"[01](?:px)?", (image.get(side) or "").strip())
+            for side in ("width", "height")
         )
+        address = None if unseen else _picture_address(image, archived_url)
+        if address is None:
+            if image.getparent() is not None:
+                image.drop_tree()
+            continue
+        if address not in addresses:
+            addresses.append(address)
+        image.attrib.clear()
+        image.set("src", _PICTURE_MARK.format(addresses.index(address)))
+    return addresses
 
-    group_links = {}
-    for group_index, group in enumerate(groups):
-        links = []
-        for picture_index, picture in enumerate(group["pictures"]):
-            seen = seen_destinations.get((group_index, picture_index))
-            link = f"[image]({seen})" if seen else present_link(picture)
-            if link:
-                links.append(link)
-            elif group["in_article_region"]:
-                links.append(picture["link"])
-        group_links[group_index] = tuple(links)
 
-    # Keep captions for pictures the extractor retained anywhere on the page.
-    # Only article-region figures may add picture links that the extractor lost.
-    groups_to_preserve = [
-        (group_index, group)
-        for group_index, group in enumerate(groups)
-        if group_links[group_index]
-    ]
+def _keep_captions(tree):
+    """Make each picture's caption a paragraph at the end of its figure.
 
-    # Associate existing duplicate captions with figures in document order.
-    # New captions are not candidates for a later figure with the same text.
-    original_caption_blocks = {}
-    for _, group in groups_to_preserve:
-        caption = group["caption"]
-        if caption and caption not in original_caption_blocks:
-            original_caption_blocks[caption] = [
-                block for block in blocks
-                if " ".join(block["text"].split()) == caption
-            ]
-    caption_offsets = {}
+    The extractor drops a <figcaption> that is not marked up as a paragraph. The
+    words are the publisher's, copied as they stand.
+    """
+    for caption in list(tree.iter("figcaption")):
+        figure = next(caption.iterancestors("figure"), None)
+        if figure is None or figure.find(".//img") is None:
+            continue
+        words = " ".join(" ".join(caption.xpath(".//text()")).split())
+        caption.drop_tree()
+        if words:
+            paragraph = figure.makeelement("p")
+            paragraph.text = re.sub(r" (?=[,.)](?:\s|$))", "", words)
+            figure.append(paragraph)
 
-    def block_position(block):
-        return next(
-            (index for index, candidate in enumerate(blocks) if candidate is block),
-            None,
-        )
 
-    for group_index, group in groups_to_preserve:
-        caption = group["caption"]
-        links = group_links[group_index]
+def _keep_wordless_galleries(tree):
+    """Turn a list that holds only figures into plain blocks.
 
-        caption_block = None
-        if caption:
-            offset = caption_offsets.get(caption, 0)
-            candidates = original_caption_blocks.get(caption, [])
-            if offset < len(candidates):
-                caption_block = candidates[offset]
-            else:
-                caption_block = {"text": caption}
-            caption_offsets[caption] = offset + 1
+    The extractor drops a list without words, which is how some galleries are
+    built.
+    """
+    for items in list(tree.iter("ul", "ol")):
+        if (
+            items.find(".//figure//img") is not None
+            and not items.text_content().strip()
+        ):
+            for element in list(items.iter("ul", "ol", "li")):
+                element.tag = "div"
 
-        missing = [
-            link for link in links
-            if not any(link in block["text"] for block in blocks)
-        ]
 
-        caption_index = block_position(caption_block) if caption_block else None
-        if caption_index is not None:
-            blocks.pop(caption_index)
+def _part_exclamation_marks(tree):
+    """Put a space between "!" and a link or picture that touches it.
 
-        existing_image_indices = [
-            index for index, block in enumerate(blocks)
-            if any(link in block["text"] for link in links)
-        ]
-        if missing:
-            insert_at = (
-                max(existing_image_indices) + 1
-                if existing_image_indices else
-                min(caption_index, len(blocks)) if caption_index is not None else
-                len(blocks)
-            )
-            for link in missing:
-                blocks.insert(insert_at, {"text": link})
-                insert_at += 1
+    Joined, the two are Markdown's sign for an embedded picture.
+    """
+    from lxml import etree  # _extract() has already reported it if missing
 
-        if caption_block is not None:
-            image_indices = [
-                index for index, block in enumerate(blocks)
-                if any(link in block["text"] for link in links)
-            ]
-            if image_indices:
-                blocks.insert(max(image_indices) + 1, caption_block)
-            elif block_position(caption_block) is None:
-                blocks.append(caption_block)
+    last = ""
+    for event, element in etree.iterwalk(tree, events=("start", "end", "comment")):
+        if event == "start":
+            if element.tag in {"a", "img"} and last == "!":
+                before, parent = element.getprevious(), element.getparent()
+                if before is not None:
+                    before.tail = (before.tail or "") + " "
+                elif parent is not None:
+                    parent.text = (parent.text or "") + " "
+            words = element.text
+        else:
+            words = element.tail
+        if words:
+            last = words[-1]
 
-    return "\n\n".join(block["text"] for block in blocks)
+
+def _prepare_page(tree, archived_url):
+    """Settle pictures and captions in the page, before the extractor reads it.
+
+    Nothing has to be recognised in the finished Markdown afterwards, except the
+    marks set here. Returns the pictures' real addresses by number, for
+    _write_picture_links().
+    """
+    addresses = _mark_pictures(tree, archived_url)
+    _keep_captions(tree)
+    _keep_wordless_galleries(tree)
+    _part_exclamation_marks(tree)
+    return addresses
+
+
+def _write_picture_links(body, addresses):
+    """Replace each mark with a plain link, the form the Reddit side uses."""
+    return _PICTURE_MARK_RE.sub(
+        lambda match: f"[image]({addresses[int(match.group(1))]})", body
+    )
 
 
 def _extract(html, archived_url, requested_url, content_type=None):
@@ -810,6 +579,8 @@ def _extract(html, archived_url, requested_url, content_type=None):
     status, message = _archive_error(title, sample, challenge_markup)
     if status:
         return {"status": status, "error": message}
+
+    picture_addresses = _prepare_page(tree, archived_url)
 
     stdout_capture, stderr_capture = io.StringIO(), io.StringIO()
     with warnings.catch_warnings(), contextlib.redirect_stdout(
@@ -846,7 +617,7 @@ def _extract(html, archived_url, requested_url, content_type=None):
             }
 
     if body:
-        body = _preserve_article_images(body, tree, archived_url)
+        body = _write_picture_links(body, picture_addresses)
     article_metadata, metadata_verified = _metadata(
         metadata, requested_url, archived_url
     )
