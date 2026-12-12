@@ -213,8 +213,12 @@ def _metadata(metadata, requested_url, archived_url=None):
             "published": None,
         }, False
     site = _plain(getattr(metadata, "sitename", None))
-    if site and site.lower() in _ARCHIVE_HOSTS:
-        site = None
+    if not site or site.lower() in _ARCHIVE_HOSTS:
+        # The archive puts its own name where the publication's was. The
+        # publisher's host is then the best name there is.
+        site = next(
+            (host for host in sources if host and host not in _ARCHIVE_HOSTS), None
+        )
     return {
         "title": _plain(getattr(metadata, "title", None)),
         "author": _plain(getattr(metadata, "author", None)),

@@ -438,9 +438,10 @@ a picture it leaves out is not listed.
 
 Article metadata is kept when the page names a source on the submitted host, or
 when the copy's own address carries one. The second covers a link copied from a
-phone, whose page names the publisher's main site. Archive names are omitted
-from the article's site field. If the address in the copy identifies a
-different page from the submitted URL, Retrieval Notes say so. The published
+phone, whose page names the publisher's main site. The archive puts its own name
+where the publication's was, so the publisher's host stands in for it. If the
+address in the copy identifies a different page from the submitted URL,
+Retrieval Notes say so. The published
 date comes only from explicit article metadata, never a date found in the
 archive banner or other page text, and never the copy's own time of saving. Raw
 extractor stderr stays in the server window; the client processing log reports

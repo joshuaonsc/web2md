@@ -28,8 +28,8 @@ behavior is described in `README.md`.
   (including Open Graph, microdata, and JSON-LD), never from the archive banner
   or other page text, and never the copy's own time of saving. Metadata is
   returned when its source URL is on the submitted host, or when the copy's own
-  address carries a URL on that host. Archive host names are omitted from the
-  article's site field.
+  address carries a URL on that host. Where the page gives the archive's name as
+  the site, the publisher's host stands in for it.
 - Return the archive copy URL in the document header. Retrieval notes preserve
   the original requested URL, vault name, archive-copy date (or `unknown`), a
   note when the embedded source address identifies a different page than the

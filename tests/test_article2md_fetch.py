@@ -431,7 +431,7 @@ def test_metadata_is_kept_only_when_archive_names_the_submitted_source_host():
     assert wrapper_fields == {"title": None, "author": None, "site": None, "published": None}
 
 
-def test_archive_snapshot_address_verifies_metadata_and_filters_archive_site():
+def test_the_publisher_s_host_stands_in_where_the_archive_put_its_own_name():
     snapshot = (
         "https://archive.is/20261208221930/"
         "https://news.example.com/2026/a-story"
@@ -446,7 +446,7 @@ def test_archive_snapshot_address_verifies_metadata_and_filters_archive_site():
 
     assert verified is True
     assert fields == {
-        "title": "A Story", "author": "A. Writer", "site": None,
+        "title": "A Story", "author": "A. Writer", "site": "news.example.com",
         "published": None,
     }
 
@@ -464,7 +464,14 @@ def test_the_copy_address_is_enough_when_the_page_names_the_main_site():
 
     assert verified is True
     assert fields["title"] == "A Story"
+    assert fields["site"] == "Example News"
     assert article2md_extract._metadata(metadata, asked, ARCHIVE_COPY)[1] is False
+
+    metadata.sitename = None
+    fields, _ = article2md_extract._metadata(
+        metadata, asked, f"https://archive.is/20261208221930/{asked}"
+    )
+    assert fields["site"] == "news.example.com"  # the main site, not the amp. host
 
 
 def test_archive_snapshot_on_another_host_does_not_verify_metadata():
@@ -559,7 +566,7 @@ def test_published_date_comes_only_from_article_metadata(
 
 @pytest.mark.parametrize(
     "site_name, expected_site",
-    [("Example News", "Example News"), ("archive.is", None)],
+    [("Example News", "Example News"), ("archive.is", "news.example.com")],
 )
 def test_real_extractor_keeps_metadata_with_archive_canonical_url(
         site_name, expected_site):
