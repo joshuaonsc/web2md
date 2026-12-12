@@ -3,10 +3,11 @@
 These notes describe version 1.0 and what version 2 has added to it so far
 (5.16).
 
-web2md turns web pages into Markdown for a language model to read. It has one
-working converter, `reddit2md`, which turns a Reddit thread into a single
-Markdown document, and it serves that converter to Claude as an MCP tool. This
-document records why it is built the way it is. The README says how to use it.
+web2md turns web pages into Markdown for a language model to read. Its Reddit
+converter, `reddit2md`, turns a thread into one Markdown document; its article
+converter, `article2md`, reads a saved article through a public archive. Both
+are available as MCP tools. This document records why the project is built the
+way it is. The README says how to use it.
 
 ## 1. What it is for
 
@@ -61,9 +62,11 @@ Cloudflare tunnel --> server.py   FastMCP over streamable HTTP, port 3000
 | --- | --- |
 | `reddit2md_playwright.py` | The browser backend: load, expand, extract, follow continuation pages, report coverage. |
 | `reddit2md.py` | Command line, the shared Markdown converter, and the legacy JSON backend. |
-| `server.py` | The MCP server and its one tool. |
+| `server.py` | The MCP server and its Reddit and article tools. |
 | `web2md_project_instructions.txt` | What the reading model is told: how to call the tool and how to read its output. |
-| `article2md.py` | Scaffold for a second converter. Its fetch is a placeholder and its tool is not offered. |
+| `article2md.py` | Article command line, Markdown layout, URL validation, and archive fetcher. |
+| `article2md_extract.py` | Lean child entry point that inspects archive pages and runs Trafilatura. |
+| `article2md_limits.py` | Shared network, extraction, and response limits for article retrieval. |
 | `start-web2md.sh` | Starts the server and the tunnel on macOS. |
 | `tests/` | The test suite (section 6). |
 
@@ -409,9 +412,95 @@ public name.
 
 Commits: [`6fa49c9`][6fa49c9].
 
+### 5.17 Article pages
+
+`article_to_markdown(url, vault="archive.is")` retrieves an article through a
+public archive and converts the saved page to Markdown. The default is
+`archive.is`; it is also the only implemented vault. The tool schema lists the
+supported value, and an unsupported or failing vault returns an error without
+switching providers. Other vaults remain future work.
+
+The fetcher looks up [archive.is]'s newest saved copy and does not submit a new
+snapshot. It disables automatic redirects, validates each redirect against the
+archive service's supported HTTPS hosts, accepts only HTTP 200 as the final
+response, and caps the HTML page. Requests run one at a time; callers that
+cannot acquire the article lock receive a busy error. Network, extraction, and
+result-size limits live in `article2md_limits.py`; their timing is described
+once in the MCP tool description. Article results are trimmed as needed so the
+Markdown, notes, processing log, and size line fit the configured result cap.
+
+The isolated `article2md_extract.py` child parses the response once, checks for
+archive error or human-check pages, prepares the page, then gives the parsed
+tree to Trafilatura for Markdown, links, formatting, tables, pictures and
+metadata ([documentation][Trafilatura documentation]). It selects encoding in
+browser order: byte-order mark, response `Content-Type` charset, document
+declaration, then UTF-8-first detection. Python decodes with the selected
+codec, a byte that does not fit becoming one replacement character, then the
+child re-encodes as UTF-8 for lxml. It removes an XML declaration after decoding
+so a stale charset label cannot override the selected encoding.
+
+Pictures are settled in the page before Trafilatura reads it. Each `<img>` gets
+one numbered mark for an address and stays a picture to Trafilatura, which
+decides whether and where it belongs in the text. Afterwards each mark is
+replaced by a plain `[image](url)` link, as in the Reddit converter. A picture
+with several addresses gets the first that names a picture file, resolved
+against the archive copy. A caption is copied word for word, as the paragraph
+after its figure's last picture. Picture files are not downloaded, opened or
+described. An exclamation mark that touches a link or a picture is parted from
+it by a space, because joined they are Markdown's sign for an embedded picture.
+
+The version before this one looked for pictures in the finished Markdown, put
+back the ones Trafilatura had left out, and matched captions by their words. It
+took about 400 lines and was the most frequent source of review findings. On
+nineteen public pages, read straight from their publishers, it listed 152
+pictures and this one lists 83. Of the 69 that went, 66 were portraits, badges,
+thumbnails of other stories and doubles. The other three were lead pictures
+that stand outside the block of text Trafilatura picks, and that is the cost:
+a picture it leaves out is not listed.
+
+Article metadata is kept when the page names a source on the submitted host, or
+when the copy's own address carries one. The second covers a link copied from a
+phone, whose page names the publisher's main site. The archive puts its own name
+where the publication's was, so the publisher's host stands in for it. If the
+address in the copy identifies a different page from the submitted URL,
+Retrieval Notes say so. The published
+date comes only from explicit article metadata, never a date found in the
+archive banner or other page text, and never the copy's own time of saving. Raw
+extractor stderr stays in the server window; the client processing log reports
+its line count without returning local paths.
+
+Retrieval notes preserve the submitted URL and identify archive.is. The
+archive-copy date comes from a valid fourteen-digit timestamp in the final
+archive address when present; otherwise, a visible saved/archived banner may
+provide it. Address timestamps have no inferred time zone. Without either
+source, the date is reported as unknown. Link and image destinations follow
+the archived HTML and may point to the original site or the archive. Long
+article text is cut at a Markdown boundary and an open code fence is closed.
+
+The first owner trial (2026-12-12) returned 6,607 characters in 5.7 seconds
+and exposed image-address aliases, archive-canonical metadata, and a timestamp
+in the final archive address. The saved page markup was not included in the
+review, so offline fixtures use the markup examples provided there.
+
+The fetcher reads the response in 1 KiB chunks, checking its network deadline
+and cancellation between chunks. A single blocking read may still extend the
+network budget by the configured read timeout.
+
+Trafilatura 2.4.0 is the extractor used for validation; dependencies allow
+`>=2.4,<3`. The project requires Python
+3.10+ for both the command line and server. The dependency is declared in both
+`requirements.txt` and `pyproject.toml`; importing the MCP server does not
+require Trafilatura, so an unavailable extractor becomes an article-tool error
+rather than preventing the Reddit tool from starting.
+
+Commits: [`0ac62e6`][0ac62e6], [`86ecc93`][86ecc93],
+[`7d8e3e2`][7d8e3e2], [`8f5fbcf`][8f5fbcf], [`f8c2d59`][f8c2d59],
+[`c0bcb7f`][c0bcb7f], [`b6e7614`][b6e7614], [`5035fdc`][5035fdc], [`613e2e1`][613e2e1],
+[`eb72226`][eb72226].
+
 ## 6. Testing
 
-There are about 500 tests and none of them reaches the network.
+There are over 600 tests and none of them reaches the network.
 
 - **Plain unit tests** for the Coverage Notes, the tree, the command line, the
   server's contract and the launcher.
@@ -464,7 +553,9 @@ Live pages are loaded sparingly and one at a time.
   attention when they change. The fake-Reddit tests document what it relies on.
 - **One shared token.** Whoever holds it can call the server. There are no
   separate users, and nothing records who called (5.16).
-- **article2md** is a scaffold only.
+- **Article archives.** `article2md` currently uses archive.is only. Other
+  vaults are listed as follow-up work in section 5.17. It links to embedded
+  images rather than downloading them.
 
 ## 9. What I would change
 
@@ -489,6 +580,19 @@ Live pages are loaded sparingly and one at a time.
 ## 11. Not yet decided
 
 - What to do with a result larger than the client's limit (5.14).
+
+[archive.is]: https://archive.is/
+[Trafilatura documentation]: https://trafilatura.readthedocs.io/en/latest/corefunctions.html
+[0ac62e6]: https://github.com/joshuaonsc/web2md/commit/0ac62e6
+[86ecc93]: https://github.com/joshuaonsc/web2md/commit/86ecc93
+[7d8e3e2]: https://github.com/joshuaonsc/web2md/commit/7d8e3e2
+[8f5fbcf]: https://github.com/joshuaonsc/web2md/commit/8f5fbcf
+[f8c2d59]: https://github.com/joshuaonsc/web2md/commit/f8c2d59
+[c0bcb7f]: https://github.com/joshuaonsc/web2md/commit/c0bcb7f
+[b6e7614]: https://github.com/joshuaonsc/web2md/commit/b6e7614
+[5035fdc]: https://github.com/joshuaonsc/web2md/commit/5035fdc
+[613e2e1]: https://github.com/joshuaonsc/web2md/commit/613e2e1
+[eb72226]: https://github.com/joshuaonsc/web2md/commit/eb72226
 
 [3c44279]: https://github.com/joshuaonsc/web2md/commit/3c44279e1ac44b27d53e7d15f5b3ae9fd9f12b71
 [06cafda]: https://github.com/joshuaonsc/web2md/commit/06cafdad01765d1de37cb99e101ee4315cf6d5c8
