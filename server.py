@@ -131,6 +131,9 @@ try:
     _HOST, _PORT, _TOKEN = _read_settings(os.environ)
 except SettingsError as error:
     sys.exit(f"error: {error}")
+# The browser and the article worker are started later and inherit this
+# environment. Both handle pages from outside, and neither needs the token.
+os.environ.pop("WEB2MD_TOKEN", None)
 
 mcp = FastMCP(
     "web2md", host=_HOST, port=_PORT,

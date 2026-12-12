@@ -418,6 +418,10 @@ machine only" and makes a public address take a token. With a token the rule
 is switched off, because the token decides and the server need not be told its
 public name.
 
+The server takes the token out of its environment once it has read it. The
+browser and the article process inherit that environment, and both handle pages
+from outside.
+
 Commits: [`6fa49c9`][6fa49c9].
 
 ### 5.17 An article is read from one named vault

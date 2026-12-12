@@ -177,6 +177,19 @@ def test_the_server_does_not_start_on_a_setting_it_refuses():
     assert "hunter2" not in proc.stderr
 
 
+def test_what_the_server_starts_does_not_inherit_the_token():
+    # The browser and the article worker are started this way, after the import.
+    child = "import os; print('WEB2MD_TOKEN' in os.environ)"
+    proc = subprocess.run(
+        [sys.executable, "-c", (
+            "import subprocess, sys, server\n"
+            "print(server._TOKEN == sys.argv[1], flush=True)\n"
+            "subprocess.run([sys.executable, '-c', sys.argv[2]])\n"
+        ), TOKEN, child], cwd=REPO, capture_output=True, text=True,
+        env={"PATH": "/usr/bin:/bin", "WEB2MD_TOKEN": TOKEN}, timeout=120)
+    assert proc.stdout.split() == ["True", "False"], proc.stderr
+
+
 @pytest.mark.parametrize("host, token, said", [
     ("127.0.0.1", TOKEN, "a token is set: only callers that present it are answered"),
     ("0.0.0.0", TOKEN, "a token is set: only callers that present it are answered"),
