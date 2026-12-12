@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ HTML = (
 )
 BODY = "First paragraph.\n\n[image](https://images.example/pic.jpg)\n\nValley at dawn."
 LOCAL_PATH = "/private/tmp/article2md-fixture/lib.py"
+_REAL_GETADDRINFO = socket.getaddrinfo
 
 
 @pytest.fixture(autouse=True)
@@ -38,10 +40,15 @@ def forbid_test_network(monkeypatch):
     def blocked(*args, **kwargs):
         raise AssertionError("article tests must not make network calls")
 
+    def guarded_getaddrinfo(host, *args, **kwargs):
+        if host == "localhost":
+            return _REAL_GETADDRINFO(host, *args, **kwargs)
+        return blocked(host, *args, **kwargs)
+
     monkeypatch.setattr(requests.sessions.Session, "request", blocked)
     monkeypatch.setattr(socket.socket, "connect", blocked)
     monkeypatch.setattr(socket.socket, "connect_ex", blocked)
-    monkeypatch.setattr(socket, "getaddrinfo", blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
 
 
 class FakeResponse:
@@ -493,6 +500,45 @@ def test_relative_and_absolute_image_links_are_resolved_and_deduplicated():
     assert "Valley." in result
 
 
+def test_image_parser_handles_parentheses_bracketed_alt_and_ordinary_image_links():
+    lxml_html = pytest.importorskip("lxml.html")
+    image_url = "https://img.example.test/valley_(dawn).jpg"
+    tree = lxml_html.fromstring(f"""
+      <article><figure><img src="{image_url}" alt="A valley [at dawn]">
+        <figcaption>The valley at dawn.</figcaption></figure></article>
+    """)
+    body = (
+        r"![A valley \[at dawn\]](<https://img.example.test/valley_(dawn).jpg>)"
+        "\n\n[Image](https://images.example/ordinary-link.jpg)"
+    )
+
+    result = article2md_extract._preserve_article_images(body, tree, ARCHIVE_COPY)
+
+    assert result.startswith(
+        "[image](https://img.example.test/valley_%28dawn%29.jpg)"
+        "\n\nThe valley at dawn."
+    )
+    assert "[Image](https://images.example/ordinary-link.jpg)" in result
+    assert result.count("[image](") == 1
+    assert "![" not in result
+
+
+def test_image_supplement_skips_pages_without_an_article_region():
+    lxml_html = pytest.importorskip("lxml.html")
+    tree = lxml_html.fromstring("""
+      <html><body>
+        <header><img src="/logo.png" alt="Site logo"></header>
+        <div class="analytics"><img src="https://tracker.example.test/p.gif?id=1"></div>
+        <footer><img src="/badge.png" alt="Award badge"></footer>
+      </body></html>
+    """)
+    body = "Text extracted from this page."
+
+    assert article2md_extract._preserve_article_images(
+        body, tree, ARCHIVE_COPY
+    ) == body
+
+
 def test_missing_image_with_credit_caption_does_not_split_a_sentence():
     lxml_html = pytest.importorskip("lxml.html")
     tree = lxml_html.fromstring("""
@@ -506,8 +552,8 @@ def test_missing_image_with_credit_caption_does_not_split_a_sentence():
     )
 
     assert result.startswith(sentence)
-    assert result.endswith("[image](https://images.example/valley.jpg)")
-    assert result.count("Reuters") == 1
+    assert result.endswith("[image](https://images.example/valley.jpg)\n\nReuters")
+    assert result.count("Reuters") == 2
 
 
 def test_missing_image_precedes_only_a_standalone_caption_paragraph():
@@ -576,9 +622,8 @@ def test_extractor_child_uses_fixture_html_without_importing_server(
     assert "fixture extractor stdout" not in err
 
 
-def test_real_trafilatura_fixture_preserves_article_image_caption_and_metadata():
-    pytest.importorskip("trafilatura")
-    page = f"""<!doctype html>
+def _real_article_fixture(article_html):
+    return f"""<!doctype html>
     <html><head>
       <title>A Story</title>
       <link rel="canonical" href="{URL}">
@@ -589,26 +634,80 @@ def test_real_trafilatura_fixture_preserves_article_image_caption_and_metadata()
       <meta property="article:published_time" content="2026-01-02T00:00:00Z">
     </head><body>
       <div>Saved from {URL} on 2026-03-02 08:00:00 UTC</div>
-      <article><h1>A Story</h1>
-        <p>Fixture article with enough text to identify its main content.</p>
-        <figure><img src="https://images.example/pic.jpg" alt="The valley">
-          <figcaption>Valley at dawn.</figcaption>
-        </figure>
-        <p>A second fixture paragraph.</p>
-      </article>
+      <article><h1>A Story</h1>{article_html}</article>
     </body></html>""".encode("utf-8")
+
+
+def _real_trafilatura_extract(page):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        import trafilatura
+    from lxml import html as lxml_html
+
+    return trafilatura.extract(
+        lxml_html.fromstring(page),
+        url=ARCHIVE_COPY,
+        output_format="markdown",
+        include_comments=False,
+        include_tables=True,
+        include_images=True,
+        include_formatting=True,
+        include_links=True,
+    )
+
+
+def test_real_trafilatura_fixture_preserves_picture_and_caption_on_normal_path():
+    pytest.importorskip("trafilatura")
+    image_url = "https://images.example/pic_(dawn).jpg"
+    paragraph = " ".join([
+        "Fixture article text follows the valley rescue and the work of local responders.",
+    ] * 7)
+    article_html = (
+        "".join(f"<p>{paragraph} Paragraph {index}.</p>" for index in range(5))
+        + f'<figure><img src="{image_url}" alt="The valley [at dawn]">'
+        + "<figcaption>Valley at dawn.</figcaption></figure>"
+        + "".join(f"<p>{paragraph} Closing paragraph {index}.</p>" for index in range(5))
+    )
+    page = _real_article_fixture(article_html)
+    extracted_body = _real_trafilatura_extract(page)
+    assert extracted_body and "![" in extracted_body
+    assert "Valley at dawn." not in extracted_body
 
     result = article2md_extract._extract(page, ARCHIVE_COPY, URL)
 
     assert result["status"] == "ok"
-    assert "[image](https://images.example/pic.jpg)" in result["body"]
-    assert "Valley at dawn." in result["body"]
+    image_link = "[image](https://images.example/pic_%28dawn%29.jpg)"
+    assert result["body"].count(image_link) == 1
+    blocks = result["body"].split("\n\n")
+    image_position = blocks.index(image_link)
+    assert blocks[image_position + 1] == "Valley at dawn."
+    assert "![" not in result["body"]
     assert result["metadata"] == {
         "title": "A Story", "author": "A Writer", "site": "Example News",
         "published": "2026-01-02",
     }
     assert result["metadata_verified"] is True
     assert result["copy_date"] == "2026-03-02 08:00:00 UTC"
+
+
+def test_short_real_trafilatura_fixture_uses_the_image_supplement():
+    pytest.importorskip("trafilatura")
+    article_html = """<p>Fixture article with enough text to identify its main content.</p>
+      <figure><img src="https://images.example/pic.jpg" alt="The valley">
+        <figcaption>Valley at dawn.</figcaption></figure>
+      <p>A second fixture paragraph.</p>"""
+    page = _real_article_fixture(article_html)
+    extracted_body = _real_trafilatura_extract(page)
+    assert extracted_body and "![" not in extracted_body
+
+    result = article2md_extract._extract(page, ARCHIVE_COPY, URL)
+
+    assert result["status"] == "ok"
+    image_link = "[image](https://images.example/pic.jpg)"
+    assert result["body"].count(image_link) == 1
+    blocks = result["body"].split("\n\n")
+    image_position = blocks.index(image_link)
+    assert blocks[image_position + 1] == "Valley at dawn."
 
 
 def test_extractor_missing_dependency_is_a_clean_article_error(monkeypatch, tmp_path):

@@ -35,16 +35,20 @@ behavior is described in `README.md`.
 - Include the processing log and `[size]` line in the MCP result. Trim the
   article body at a Markdown boundary so the complete response stays below
   the configured result cap, closing an open code fence when needed.
-- Image files are not downloaded. Images use plain `[image](url)` links to
-  match the Reddit converter. Relative destinations are resolved against the
-  archive copy before deduplication; available captions stay in the body, and
-  missing images are placed before standalone caption paragraphs or appended
-  at the end when the caption is part of another paragraph.
+- Image files are not downloaded. Embedded image syntax becomes plain
+  `[image](url)` links to match the Reddit converter; ordinary article links
+  are left alone, and parentheses in image destinations are escaped. Relative
+  destinations are resolved against the archive copy before deduplication.
+  Captions are retained as their own paragraphs after image links. A restored
+  image is placed before an existing standalone caption or appended with its
+  caption when no standalone caption is present. If the page has no `article`,
+  `main`, or `articleBody` region, the supplement adds no page-chrome images.
 - Read the archive response in 1 KiB chunks so the network deadline and
   cancellation are checked between chunks. Raw extractor stderr is written to
   the server window; the client log reports its line count without exposing
   local paths.
-- Trafilatura is constrained to `>=2.4,<3`, and the project requires Python
+- Trafilatura 2.4.0 is the version validated for this implementation, and the
+  dependency range is `>=2.4,<3`. The project requires Python
   3.10+ for the command line and server. The dependency is declared in
   `requirements.txt` and `pyproject.toml`.
 

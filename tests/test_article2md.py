@@ -19,6 +19,7 @@ SCRIPT = REPO / "article2md.py"
 PUBLIC = "1.1.1.1"
 URL = "https://news.example.com/2026/a-story"
 NUMERIC_URL = f"https://{PUBLIC}/a-story"
+_REAL_GETADDRINFO = socket.getaddrinfo
 ARTICLE = {
     "title": "A Story",
     "body": "First paragraph.\n\nSecond paragraph.",
@@ -37,10 +38,15 @@ def forbid_article_test_network(monkeypatch):
     def blocked(*args, **kwargs):
         raise AssertionError("article tests must not make network calls")
 
+    def guarded_getaddrinfo(host, *args, **kwargs):
+        if host == "localhost":
+            return _REAL_GETADDRINFO(host, *args, **kwargs)
+        return blocked(host, *args, **kwargs)
+
     monkeypatch.setattr(article2md.requests.sessions.Session, "request", blocked)
     monkeypatch.setattr(socket.socket, "connect", blocked)
     monkeypatch.setattr(socket.socket, "connect_ex", blocked)
-    monkeypatch.setattr(socket, "getaddrinfo", blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
 
 
 def _points_to(monkeypatch, *addresses):
@@ -124,9 +130,7 @@ def test_a_name_with_no_addresses_is_refused(monkeypatch):
     # Look-alike spellings a browser would turn into 127.0.0.1.
     "http://１２７.０.０.１/", "http://127。0。0。1/",
 ])
-def test_local_addresses_are_refused(url, monkeypatch):
-    if "localhost" in url:
-        _points_to(monkeypatch, "127.0.0.1")
+def test_local_addresses_are_refused_without_stubbing_anything(url):
     with pytest.raises(article2md.Article2MdError, match="public internet address"):
         article2md.validate_url(url)
 

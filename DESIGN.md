@@ -412,16 +412,20 @@ archive error or human-check pages, then gives the parsed tree to Trafilatura
 for Markdown, links, formatting, tables, available images, captions, and
 metadata ([documentation][Trafilatura documentation]). It supplements image
 links and captions from the article-like HTML region when Markdown output
-drops a figure. Image destinations are plain `[image](url)` links, consistent
-with the Reddit converter; captions are retained, and image files are not
+drops a figure. Embedded image syntax is rewritten as a plain `[image](url)`
+link, consistent with the Reddit converter; ordinary article links are left
+alone, and parentheses in image destinations are escaped. Image files are not
 downloaded. Relative image destinations are resolved against the archive copy
-before deduplication. A missing image is placed before its caption only when
-that caption is a standalone paragraph; otherwise the image link is appended
-to the article. Article metadata is kept only when its source URL matches the
-submitted host; wrapper metadata is omitted. The published date comes only
-from explicit article metadata, never a date found in the archive banner or
-other page text. Raw extractor stderr stays in the server window; the client
-processing log reports its line count without returning local paths.
+before deduplication. Captions are retained as their own paragraphs after the
+image. A restored image is placed before an existing standalone caption, or
+appended with its caption when no standalone caption is present. If no
+`article`, `main`, or `articleBody` region is found, the supplement adds no
+images from page chrome. Article metadata is kept only when its source URL
+matches the submitted host; wrapper metadata is omitted. The published date
+comes only from explicit article metadata, never a date found in the archive
+banner or other page text. Raw extractor stderr stays in the server window;
+the client processing log reports its line count without returning local
+paths.
 Retrieval notes preserve the
 submitted URL, identify archive.is, and state the archive-copy date only when
 the visible page includes a saved/archived-from banner with a date. Otherwise
@@ -433,17 +437,19 @@ The fetcher reads the response in 1 KiB chunks, checking its network deadline
 and cancellation between chunks. A single blocking read may still extend the
 network budget by the configured read timeout.
 
-Trafilatura is constrained to `>=2.4,<3`, and the project requires Python
+Trafilatura 2.4.0 is the extractor used for validation; dependencies allow
+`>=2.4,<3`. The project requires Python
 3.10+ for both the command line and server. The dependency is declared in both
 `requirements.txt` and `pyproject.toml`; importing the MCP server does not
 require Trafilatura, so an unavailable extractor becomes an article-tool error
 rather than preventing the Reddit tool from starting.
 
-Commits: [`0ac62e6`][0ac62e6], [`86ecc93`][86ecc93].
+Commits: [`0ac62e6`][0ac62e6], [`86ecc93`][86ecc93],
+[`7d8e3e2`][7d8e3e2].
 
 ## 6. Testing
 
-There are about 500 tests and none of them reaches the network.
+There are over 600 tests and none of them reaches the network.
 
 - **Plain unit tests** for the Coverage Notes, the tree, the command line, the
   server's contract and the launcher.
@@ -533,6 +539,7 @@ Live pages are loaded sparingly and one at a time.
 [Trafilatura documentation]: https://trafilatura.readthedocs.io/en/latest/corefunctions.html
 [0ac62e6]: https://github.com/joshuaonsc/web2md/commit/0ac62e6
 [86ecc93]: https://github.com/joshuaonsc/web2md/commit/86ecc93
+[7d8e3e2]: https://github.com/joshuaonsc/web2md/commit/7d8e3e2
 
 [3c44279]: https://github.com/joshuaonsc/web2md/commit/3c44279e1ac44b27d53e7d15f5b3ae9fd9f12b71
 [06cafda]: https://github.com/joshuaonsc/web2md/commit/06cafdad01765d1de37cb99e101ee4315cf6d5c8

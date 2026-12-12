@@ -180,11 +180,9 @@ def _article_images(tree, archived_url):
     roots = tree.xpath(
         "//*[@itemprop='articleBody'] | //article | //main"
     )
-    if roots:
-        root = max(roots, key=lambda element: len(" ".join(element.itertext())))
-    else:
-        body = tree.xpath("//body")
-        root = body[0] if body else tree
+    if not roots:
+        return []
+    root = max(roots, key=lambda element: len(" ".join(element.itertext())))
 
     images = []
     seen = set()
@@ -222,29 +220,142 @@ def _article_images(tree, archived_url):
     return images
 
 
-_MARKDOWN_IMAGE_RE = re.compile(
-    r"(?P<label>!\[[^\]]*\]|\[image\])"
-    r"\((?P<target><[^>]*>|[^)]*)\)",
-    re.IGNORECASE,
-)
+def _find_markdown_close_paren(text, start):
+    depth = 0
+    quote_char = None
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if quote_char:
+            if char == quote_char:
+                quote_char = None
+        elif char in {"'", '"'}:
+            quote_char = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            if depth == 0:
+                return index
+            depth -= 1
+        index += 1
+    return None
+
+
+def _parse_markdown_image(text, start):
+    """Return the destination and end offset for one balanced Markdown image."""
+    index = start + 2
+    label_depth = 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "[":
+            label_depth += 1
+        elif char == "]":
+            label_depth -= 1
+            if label_depth == 0:
+                break
+        index += 1
+    if index >= len(text) or index + 1 >= len(text) or text[index + 1] != "(":
+        return None
+
+    index += 2
+    while index < len(text) and text[index].isspace():
+        index += 1
+    if index >= len(text):
+        return None
+
+    if text[index] == "<":
+        destination_start = index + 1
+        index = destination_start
+        while index < len(text):
+            if text[index] == "\\":
+                index += 2
+                continue
+            if text[index] == ">":
+                destination = text[destination_start:index]
+                index += 1
+                while index < len(text) and text[index].isspace():
+                    index += 1
+                if index < len(text) and text[index] == ")":
+                    return destination, index + 1
+                closing = _find_markdown_close_paren(text, index)
+                return (destination, closing + 1) if closing is not None else None
+            index += 1
+        return None
+
+    destination_start = index
+    depth = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth == 0:
+                return text[destination_start:index], index + 1
+            depth -= 1
+        elif char.isspace() and depth == 0:
+            destination = text[destination_start:index]
+            while index < len(text) and text[index].isspace():
+                index += 1
+            if index < len(text) and text[index] == ")":
+                return destination, index + 1
+            closing = _find_markdown_close_paren(text, index)
+            return (destination, closing + 1) if closing is not None else None
+        index += 1
+    return None
+
+
+def _is_escaped(text, index):
+    backslashes = 0
+    index -= 1
+    while index >= 0 and text[index] == "\\":
+        backslashes += 1
+        index -= 1
+    return backslashes % 2 == 1
 
 
 def _resolve_markdown_image_links(body, archived_url):
-    def replace(match):
-        target = match.group("target").strip()
-        raw_url = target[1:-1] if target.startswith("<") and target.endswith(">") else target
-        parts = urlsplit(raw_url)
-        if parts.scheme in {"http", "https"}:
-            destination = raw_url
-        elif parts.scheme:
-            return match.group(0)
-        else:
-            destination = urljoin(archived_url, raw_url)
-            if urlsplit(destination).scheme not in {"http", "https"}:
-                return match.group(0)
-        return f"[image]({_markdown_destination(destination)})"
-
-    return _MARKDOWN_IMAGE_RE.sub(replace, body)
+    """Resolve and rewrite embedded image tokens, leaving ordinary links alone."""
+    output = []
+    cursor = 0
+    search_from = 0
+    while True:
+        start = body.find("![", search_from)
+        if start < 0:
+            break
+        search_from = start + 2
+        if _is_escaped(body, start):
+            continue
+        parsed = _parse_markdown_image(body, start)
+        if not parsed:
+            continue
+        raw_url, end = parsed
+        try:
+            parts = urlsplit(raw_url)
+            if parts.scheme in {"http", "https"}:
+                destination = raw_url
+            elif parts.scheme:
+                continue
+            else:
+                destination = urljoin(archived_url, raw_url)
+                if urlsplit(destination).scheme not in {"http", "https"}:
+                    continue
+        except ValueError:
+            continue
+        output.append(body[cursor:start])
+        output.append(f"[image]({_markdown_destination(destination)})")
+        cursor = end
+        search_from = end
+    output.append(body[cursor:])
+    return "".join(output)
 
 
 def _insert_image_before_caption_paragraph(body, image_link, caption):
@@ -256,21 +367,41 @@ def _insert_image_before_caption_paragraph(body, image_link, caption):
     return body, False
 
 
+def _caption_paragraph_index(body, caption):
+    blocks = re.split(r"(\n[ \t]*\n)", body)
+    for index in range(0, len(blocks), 2):
+        if " ".join(blocks[index].split()) == caption:
+            return index
+    return None
+
+
+def _insert_caption_after_image_paragraph(body, image_link, caption):
+    blocks = re.split(r"(\n[ \t]*\n)", body)
+    for index in range(0, len(blocks), 2):
+        if image_link in blocks[index]:
+            blocks[index] = blocks[index].rstrip() + "\n\n" + caption
+            return "".join(blocks)
+    return body.rstrip() + "\n\n" + caption
+
+
 def _preserve_article_images(body, tree, archived_url):
-    """Add image links when Markdown extraction drops an article figure."""
+    """Normalize extracted images and retain each article figure's caption."""
     body = _resolve_markdown_image_links(body, archived_url)
     additions = []
     for destination, markdown, caption in _article_images(tree, archived_url):
-        if destination in body:
+        if markdown in body:
+            if caption and _caption_paragraph_index(body, caption) is None:
+                body = _insert_caption_after_image_paragraph(body, markdown, caption)
             continue
-        if caption:
+        caption_index = _caption_paragraph_index(body, caption) if caption else None
+        if caption_index is not None:
             body, inserted = _insert_image_before_caption_paragraph(
                 body, markdown, caption
             )
             if inserted:
                 continue
         addition = markdown
-        if caption and caption not in body:
+        if caption:
             addition += f"\n\n{caption}"
         additions.append(addition)
     if additions:
