@@ -149,7 +149,7 @@ Leave `WEB2MD_TUNNEL` empty to start the server alone. Opening Terminal windows 
 
 ### Project instructions for Claude
 
-[`web2md_project_instructions.txt`](web2md_project_instructions.txt) is the text of the instructions for a Claude project that summarises Reddit threads through this server: how to call the tool, how to read the Coverage Notes, and how to triage failures. Add the server to Claude as a custom connector, create a project, and paste the file into the project's instructions.
+[`web2md_project_instructions.txt`](web2md_project_instructions.txt) is the text of the instructions for a Claude project that summarises Reddit threads and articles through this server: how to call each tool, how to read the notes that come with a result, and how to triage failures. Add the server to Claude as a custom connector, create a project, and paste the file into the project's instructions.
 
 These instructions were last edited on the date in their first line. Advice on writing project instructions changes over time, so they may no longer be the best-performing version: check the date, and adapt them if practice has moved on.
 

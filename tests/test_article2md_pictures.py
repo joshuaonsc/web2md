@@ -6,6 +6,7 @@ pictures that belong to the page and not to the article are not listed.
 """
 
 import re
+import socket
 
 import pytest
 
@@ -24,6 +25,15 @@ FIRST, SECOND, THIRD = (
     "extractor which looks for prose takes it for article text and keeps it."
     for nth in ("first", "second", "third")
 )
+
+
+@pytest.fixture(autouse=True)
+def forbid_test_network(monkeypatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError("article tests must not make network calls")
+
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", blocked)
 
 
 def _page(middle="", *, top="", after="", region="article"):

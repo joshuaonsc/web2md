@@ -2,7 +2,7 @@
 
 The first supported vault is archive.is. The MCP tool and CLI accept a vault
 choice so additional providers can be added without changing the article
-result format. See article2md-integration-notes.md for the current scope.
+result format. DESIGN.md, 5.17 to 5.20, says why it is built the way it is.
 
 Usage: python article2md.py URL [-o DIR] [--vault archive.is]
 """
