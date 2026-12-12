@@ -412,14 +412,26 @@ archive error or human-check pages, then gives the parsed tree to Trafilatura
 for Markdown, links, formatting, tables, available images, captions, and
 metadata ([documentation][Trafilatura documentation]). It supplements image
 links and captions from the article-like HTML region when Markdown output
-drops a figure. Article metadata is kept only when its source URL matches the
-submitted host; wrapper metadata is omitted. Image files are not downloaded.
+drops a figure. Image destinations are plain `[image](url)` links, consistent
+with the Reddit converter; captions are retained, and image files are not
+downloaded. Relative image destinations are resolved against the archive copy
+before deduplication. A missing image is placed before its caption only when
+that caption is a standalone paragraph; otherwise the image link is appended
+to the article. Article metadata is kept only when its source URL matches the
+submitted host; wrapper metadata is omitted. The published date comes only
+from explicit article metadata, never a date found in the archive banner or
+other page text. Raw extractor stderr stays in the server window; the client
+processing log reports its line count without returning local paths.
 Retrieval notes preserve the
 submitted URL, identify archive.is, and state the archive-copy date only when
 the visible page includes a saved/archived-from banner with a date. Otherwise
 the date is reported as unknown. Link and image destinations follow the
 archived HTML and may point to the original site or the archive. Long article
 text is cut at a Markdown boundary and an open code fence is closed.
+
+The fetcher reads the response in 1 KiB chunks, checking its network deadline
+and cancellation between chunks. A single blocking read may still extend the
+network budget by the configured read timeout.
 
 Trafilatura is constrained to 1.x because the repository supports Python 3.9
 and the current 2.x release requires Python 3.10 or newer. The dependency is

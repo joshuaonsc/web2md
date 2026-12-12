@@ -10,6 +10,8 @@ import io
 import json
 import re
 import sys
+import warnings
+from datetime import datetime
 from urllib.parse import quote, urljoin, urlsplit
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
 
@@ -65,9 +67,7 @@ def _archive_error(title, sample, challenge_markup):
         "human verification",
     )
     title_lower = title.lower()
-    if any(marker in title_lower for marker in human_check) or (
-        challenge_markup and any(marker in opening for marker in human_check)
-    ):
+    if challenge_markup and any(marker in opening for marker in human_check):
         return "human_check", "archive.is returned a human-check page instead of an article copy"
     if title_lower in {"404 not found", "not found", "archive error", "error"}:
         return "error_page", f"archive.is returned an error page (title: {title})"
@@ -100,8 +100,79 @@ def _metadata(metadata, requested_url):
         "title": _plain(getattr(metadata, "title", None)),
         "author": _plain(getattr(metadata, "author", None)),
         "site": _plain(getattr(metadata, "sitename", None)),
-        "published": _plain(getattr(metadata, "date", None)),
+        "published": None,
     }, True
+
+
+def _normalise_publication_date(value):
+    value = _plain(value)
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.date().isoformat()
+    except ValueError:
+        match = re.search(r"(?<!\d)(20\d{2}[-/.]\d{1,2}[-/.]\d{1,2})(?!\d)", value)
+        if not match:
+            return None
+        try:
+            parsed = datetime.strptime(
+                match.group(1).replace("/", "-").replace(".", "-"),
+                "%Y-%m-%d",
+            )
+        except ValueError:
+            return None
+        return parsed.date().isoformat()
+
+
+def _json_ld_publication_dates(value):
+    if isinstance(value, dict):
+        if value.get("datePublished"):
+            yield value["datePublished"]
+        for nested in value.values():
+            yield from _json_ld_publication_dates(nested)
+    elif isinstance(value, list):
+        for nested in value:
+            yield from _json_ld_publication_dates(nested)
+
+
+def _article_published_date(tree):
+    """Use explicit publication metadata, never dates found in page prose."""
+    candidates = []
+    published_keys = {
+        "article:published_time", "og:published_time", "datepublished",
+        "date_published", "pubdate", "publishdate", "dc.date.issued",
+    }
+    for element in tree.xpath("//meta"):
+        key = (element.get("property") or element.get("name") or "").strip().lower()
+        if key in published_keys:
+            candidates.append(element.get("content"))
+    for element in tree.xpath("//*[@itemprop]"):
+        itemprops = element.get("itemprop", "").lower().split()
+        if "datepublished" in itemprops:
+            candidates.append(
+                element.get("content") or element.get("datetime")
+                or " ".join(element.itertext())
+            )
+    for script in tree.xpath(
+        "//script[translate(@type, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
+        "'abcdefghijklmnopqrstuvwxyz')='application/ld+json']"
+    ):
+        try:
+            data = json.loads(script.text or "")
+        except (TypeError, ValueError):
+            continue
+        candidates.extend(_json_ld_publication_dates(data))
+    return next(
+        (normalised for candidate in candidates
+         if (normalised := _normalise_publication_date(candidate))),
+        None,
+    )
+
+
+def _markdown_destination(url):
+    # Parentheses are escaped so plain Markdown links remain unambiguous.
+    return quote(url, safe=":/?#[]@!$&'*+,;=%-._~")
 
 
 def _article_images(tree, archived_url):
@@ -140,10 +211,8 @@ def _article_images(tree, archived_url):
             continue
         seen.add(destination)
 
-        alt = image.get("alt") or image.get("title") or ""
-        alt = re.sub(r"([\\\[\]])", r"\\\1", " ".join(alt.split()))
-        destination = quote(destination, safe=":/?#[]@!$&'()*+,;=%-._~")
-        markdown = f"![{alt}](<{destination}>)"
+        destination = _markdown_destination(destination)
+        markdown = f"[image]({destination})"
         captions = image.xpath("ancestor::figure[1]//figcaption")
         caption = (
             " ".join(" ".join(captions[0].itertext()).split())
@@ -153,16 +222,57 @@ def _article_images(tree, archived_url):
     return images
 
 
+_MARKDOWN_IMAGE_RE = re.compile(
+    r"(?P<label>!\[[^\]]*\]|\[image\])"
+    r"\((?P<target><[^>]*>|[^)]*)\)",
+    re.IGNORECASE,
+)
+
+
+def _resolve_markdown_image_links(body, archived_url):
+    def replace(match):
+        target = match.group("target").strip()
+        raw_url = target[1:-1] if target.startswith("<") and target.endswith(">") else target
+        parts = urlsplit(raw_url)
+        if parts.scheme in {"http", "https"}:
+            destination = raw_url
+        elif parts.scheme:
+            return match.group(0)
+        else:
+            destination = urljoin(archived_url, raw_url)
+            if urlsplit(destination).scheme not in {"http", "https"}:
+                return match.group(0)
+        return f"[image]({_markdown_destination(destination)})"
+
+    return _MARKDOWN_IMAGE_RE.sub(replace, body)
+
+
+def _insert_image_before_caption_paragraph(body, image_link, caption):
+    blocks = re.split(r"(\n[ \t]*\n)", body)
+    for index in range(0, len(blocks), 2):
+        if " ".join(blocks[index].split()) == caption:
+            blocks[index] = image_link + "\n\n" + blocks[index]
+            return "".join(blocks), True
+    return body, False
+
+
 def _preserve_article_images(body, tree, archived_url):
     """Add image links when Markdown extraction drops an article figure."""
+    body = _resolve_markdown_image_links(body, archived_url)
     additions = []
     for destination, markdown, caption in _article_images(tree, archived_url):
         if destination in body:
             continue
-        if caption and caption in body:
-            body = body.replace(caption, f"{markdown}\n\n{caption}", 1)
-        else:
-            additions.append(markdown + (f"\n\n{caption}" if caption else ""))
+        if caption:
+            body, inserted = _insert_image_before_caption_paragraph(
+                body, markdown, caption
+            )
+            if inserted:
+                continue
+        addition = markdown
+        if caption and caption not in body:
+            addition += f"\n\n{caption}"
+        additions.append(addition)
     if additions:
         body = body.rstrip() + "\n\n" + "\n\n".join(additions)
     return body
@@ -170,15 +280,17 @@ def _preserve_article_images(body, tree, archived_url):
 
 def _extract(html, archived_url, requested_url):
     try:
+        from lxml import etree
         from lxml import html as lxml_html
-        tree = lxml_html.fromstring(html)
     except ImportError:
         return {
             "status": "missing",
             "stderr": "",
             "stdout_chars": 0,
         }
-    except (ValueError, AssertionError, TypeError) as e:
+    try:
+        tree = lxml_html.fromstring(html)
+    except (etree.LxmlError, ValueError, AssertionError, TypeError) as e:
         return {
             "status": "parser_error",
             "error_type": type(e).__name__,
@@ -190,16 +302,17 @@ def _extract(html, archived_url, requested_url):
         return {"status": status, "error": message}
 
     stdout_capture, stderr_capture = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(stdout_capture), contextlib.redirect_stderr(
-        stderr_capture
-    ):
+    with warnings.catch_warnings(), contextlib.redirect_stdout(
+        stdout_capture
+    ), contextlib.redirect_stderr(stderr_capture):
+        warnings.simplefilter("ignore")
         try:
             import trafilatura
         except ImportError:
             return {
-                "status": "missing",
                 "stderr": stderr_capture.getvalue(),
                 "stdout_chars": len(stdout_capture.getvalue()),
+                "status": "missing",
             }
         try:
             body = trafilatura.extract(
@@ -213,7 +326,7 @@ def _extract(html, archived_url, requested_url):
                 include_links=True,
             )
             metadata = trafilatura.extract_metadata(tree, default_url=archived_url)
-        except (ValueError, TypeError, UnicodeError) as e:
+        except (ValueError, TypeError, UnicodeError, etree.LxmlError) as e:
             return {
                 "status": "parser_error",
                 "error_type": type(e).__name__,
@@ -225,6 +338,8 @@ def _extract(html, archived_url, requested_url):
     if body:
         body = _preserve_article_images(body, tree, archived_url)
     article_metadata, metadata_verified = _metadata(metadata, requested_url)
+    if metadata_verified:
+        article_metadata["published"] = _article_published_date(tree)
     return {
         "status": "ok",
         "body": body,

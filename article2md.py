@@ -39,6 +39,7 @@ _MAX_REDIRECTS = _limits.MAX_REDIRECTS
 _MAX_FETCH_SECONDS = _limits.MAX_FETCH_SECONDS
 _CONNECT_TIMEOUT_SECONDS = _limits.CONNECT_TIMEOUT_SECONDS
 _READ_TIMEOUT_SECONDS = _limits.READ_TIMEOUT_SECONDS
+_READ_CHUNK_BYTES = _limits.READ_CHUNK_BYTES
 _LOCK_WAIT_SECONDS = _limits.LOCK_WAIT_SECONDS
 _MAX_EXTRACTION_SECONDS = _limits.MAX_EXTRACTION_SECONDS
 _MAX_RESPONSE_BYTES = _limits.MAX_ARCHIVE_HTML_BYTES
@@ -204,7 +205,7 @@ def _read_response_body(response, deadline, cancel_event=None):
 
     chunks = []
     size = 0
-    for chunk in response.iter_content(chunk_size=64 * 1024):
+    for chunk in response.iter_content(chunk_size=_READ_CHUNK_BYTES):
         _check_cancelled(cancel_event)
         if time.monotonic() >= deadline:
             raise Article2MdError("timed out while reading the archive.is page")
@@ -452,8 +453,23 @@ def _extract_archive_content(html, archived_url, requested_url, cancel_event=Non
 
 
 def _log_extractor_output(stderr_text):
-    for line in stderr_text.splitlines()[:50]:
-        print(f"[article2md] extractor: {line[:500]}", file=sys.stderr, flush=True)
+    lines = stderr_text.splitlines()
+    if not lines:
+        return
+    print(
+        f"[article2md] extractor emitted {len(lines)} stderr lines",
+        file=sys.stderr,
+        flush=True,
+    )
+    # FastMCP captures stderr into the result log. Send raw diagnostics to the
+    # server window instead so tracebacks and local paths never reach clients.
+    detail_stream = getattr(sys.stderr, "_real", sys.stderr)
+    for line in lines[:50]:
+        print(
+            f"[article2md] extractor: {line[:500]}",
+            file=detail_stream,
+            flush=True,
+        )
 
 
 def _truncate_body_at_boundary(body, limit):

@@ -32,6 +32,17 @@ placeholder = pytest.mark.skipif(
     article2md.IMPLEMENTED, reason="fetch_article has been written")
 
 
+@pytest.fixture(autouse=True)
+def forbid_article_test_network(monkeypatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError("article tests must not make network calls")
+
+    monkeypatch.setattr(article2md.requests.sessions.Session, "request", blocked)
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(socket.socket, "connect_ex", blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", blocked)
+
+
 def _points_to(monkeypatch, *addresses):
     monkeypatch.setattr(article2md, "_resolve", lambda host: set(addresses))
 
@@ -113,7 +124,9 @@ def test_a_name_with_no_addresses_is_refused(monkeypatch):
     # Look-alike spellings a browser would turn into 127.0.0.1.
     "http://１２７.０.０.１/", "http://127。0。0。1/",
 ])
-def test_local_addresses_are_refused_without_stubbing_anything(url):
+def test_local_addresses_are_refused(url, monkeypatch):
+    if "localhost" in url:
+        _points_to(monkeypatch, "127.0.0.1")
     with pytest.raises(article2md.Article2MdError, match="public internet address"):
         article2md.validate_url(url)
 
@@ -425,6 +438,32 @@ def test_server_failure_is_flagged_and_written_to_the_window_log(monkeypatch, ca
     assert "article_to_markdown started: news.example.com" in err
     assert "article_to_markdown failed after" in err
     assert "news.example.com, archive.is returned HTTP 503" in err
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_extractor_diagnostics_keep_local_paths_out_of_client_results(
+        monkeypatch, capsys, fails):
+    local_path = "/private/tmp/article2md-fixture/lib.py"
+
+    def build(url, **kwargs):
+        article2md._log_extractor_output(
+            f"Traceback (most recent call last):\n  File \"{local_path}\", line 1"
+        )
+        if fails:
+            raise article2md.Article2MdError("could not inspect the archive.is response")
+        return "A Story", "# A Story\n\nA fixture article."
+
+    monkeypatch.setattr(article2md, "build_markdown", build)
+    result = _call(URL)
+    text = result.content[0].text
+
+    assert result.isError is fails
+    assert "extractor emitted 2 stderr lines" in text
+    assert local_path not in text
+    assert "Traceback" not in text
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert local_path in err
 
 
 def test_server_trims_to_the_configured_result_cap(monkeypatch):

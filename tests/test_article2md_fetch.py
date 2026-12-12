@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -21,12 +22,26 @@ import article2md_extract
 URL = "https://news.example.com/2026/a-story"
 ARCHIVE_COPY = "https://archive.ph/abc123"
 HTML = (
-    b"<!doctype html><html><head><title>A Story</title></head><body>"
+    b"<!doctype html><html><head><title>A Story</title>"
+    b"<meta property='article:published_time' content='2026-01-02T00:00:00Z'>"
+    b"</head><body>"
     b"Saved from https://news.example.com/2026/a-story on "
     b"2026-03-02 08:00:00 UTC"
     b"<article><p>Fixture story.</p></article></body></html>"
 )
-BODY = "First paragraph.\n\n![The valley](https://images.example/pic.jpg)\n\nValley at dawn."
+BODY = "First paragraph.\n\n[image](https://images.example/pic.jpg)\n\nValley at dawn."
+LOCAL_PATH = "/private/tmp/article2md-fixture/lib.py"
+
+
+@pytest.fixture(autouse=True)
+def forbid_test_network(monkeypatch):
+    def blocked(*args, **kwargs):
+        raise AssertionError("article tests must not make network calls")
+
+    monkeypatch.setattr(requests.sessions.Session, "request", blocked)
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(socket.socket, "connect_ex", blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", blocked)
 
 
 class FakeResponse:
@@ -37,7 +52,7 @@ class FakeResponse:
         self.closed = False
 
     def iter_content(self, chunk_size):
-        assert chunk_size == 64 * 1024
+        assert chunk_size == article2md._READ_CHUNK_BYTES
         for chunk in self.chunks:
             if isinstance(chunk, BaseException):
                 raise chunk
@@ -80,7 +95,7 @@ def _queue_responses(monkeypatch, *responses):
 def _install_fake_trafilatura(monkeypatch, tmp_path, *, source_url=URL, body=BODY, delay=0):
     module = tmp_path / "trafilatura.py"
     module.write_text(
-        "import json, os, sys, time\n"
+        "import json, os, sys, time, warnings\n"
         "from types import SimpleNamespace\n"
         f"SOURCE_URL = {source_url!r}\n"
         f"BODY = {body!r}\n"
@@ -89,7 +104,8 @@ def _install_fake_trafilatura(monkeypatch, tmp_path, *, source_url=URL, body=BOD
         "    with open(os.environ['ARTICLE_EXTRACT_CALLS'], 'w') as out:\n"
         "        json.dump({'parsed_tree': hasattr(html, 'xpath'), 'kwargs': kwargs}, out)\n"
         "    print('fixture extractor stdout')\n"
-        "    print('fixture extractor diagnostic', file=sys.stderr)\n"
+        f"    print({(LOCAL_PATH + ':1: fixture extractor diagnostic')!r}, file=sys.stderr)\n"
+        "    warnings.warn('fixture warning from ' + __file__, UserWarning)\n"
         "    if DELAY:\n"
         "        time.sleep(DELAY)\n"
         "    return BODY\n"
@@ -281,6 +297,41 @@ def test_network_deadline_is_checked_while_reading(monkeypatch):
     assert response.closed
 
 
+def test_slow_stream_checks_network_deadline_and_cancellation_between_small_chunks(
+        monkeypatch):
+    _archive_validation(monkeypatch)
+
+    class SlowResponse(FakeResponse):
+        def iter_content(self, chunk_size):
+            assert chunk_size == article2md._READ_CHUNK_BYTES
+            for _ in range(20):
+                time.sleep(0.05)
+                yield b"x" * chunk_size
+
+    monkeypatch.setattr(article2md, "_MAX_FETCH_SECONDS", 0.13)
+    response = SlowResponse(200, {"Content-Type": "text/html"})
+    _queue_responses(monkeypatch, response)
+    began = time.monotonic()
+    with pytest.raises(article2md.Article2MdError, match="timed out while reading"):
+        article2md._fetch_archive_html(URL)
+    assert 0.1 <= time.monotonic() - began < 0.6
+    assert response.closed
+
+    event = threading.Event()
+    response = SlowResponse(200, {"Content-Type": "text/html"})
+    _queue_responses(monkeypatch, response)
+    timer = threading.Timer(0.08, event.set)
+    began = time.monotonic()
+    try:
+        timer.start()
+        with pytest.raises(article2md.Article2MdError, match="cancelled"):
+            article2md._fetch_archive_html(URL, event)
+        assert time.monotonic() - began < 0.5
+    finally:
+        timer.cancel()
+    assert response.closed
+
+
 def test_cancelled_fetch_stops_before_request_and_during_body_read(monkeypatch):
     _archive_validation(monkeypatch)
     event = threading.Event()
@@ -297,7 +348,7 @@ def test_cancelled_fetch_stops_before_request_and_during_body_read(monkeypatch):
     )
 
     def cancel_then_yield(*, chunk_size):
-        assert chunk_size == 64 * 1024
+        assert chunk_size == article2md._READ_CHUNK_BYTES
         event.set()
         yield b"fixture"
 
@@ -337,7 +388,7 @@ def test_metadata_is_kept_only_when_archive_names_the_submitted_source_host():
     assert verified is True
     assert fields == {
         "title": "A Story", "author": "A. Writer", "site": "Example News",
-        "published": "2026-01-02",
+        "published": None,
     }
 
     wrapper_fields, wrapper_verified = article2md_extract._metadata(
@@ -356,10 +407,61 @@ def test_archive_copy_date_requires_a_saved_from_banner_not_a_publication_date()
     ) is None
 
 
+@pytest.mark.parametrize(
+    "copy_banner, article_date, expected_published, expected_copy_date",
+    [
+        (None, None, None, None),
+        (
+            "Saved from https://news.example.com/2026/a-story on 2026-11-30 12:00:00 UTC",
+            None,
+            None,
+            "2026-11-30 12:00:00 UTC",
+        ),
+        (
+            "Saved from https://news.example.com/2026/a-story on 2026-10-05 08:00:00 UTC",
+            None,
+            None,
+            "2026-10-05 08:00:00 UTC",
+        ),
+        (
+            "Saved from https://news.example.com/2026/a-story on 2026-11-30 12:00:00 UTC",
+            "2026-09-01T00:00:00Z",
+            "2026-09-01",
+            "2026-11-30 12:00:00 UTC",
+        ),
+    ],
+)
+def test_published_date_comes_only_from_article_metadata(
+        copy_banner, article_date, expected_published, expected_copy_date):
+    pytest.importorskip("trafilatura")
+    article_date_meta = (
+        f'<meta property="article:published_time" content="{article_date}">'
+        if article_date else ""
+    )
+    banner = f"<div>{copy_banner}</div>" if copy_banner else ""
+    page = f"""<!doctype html><html><head>
+      <title>A Story</title><link rel="canonical" href="{URL}">
+      <meta property="og:url" content="{URL}">
+      {article_date_meta}
+    </head><body>{banner}<article><h1>A Story</h1>
+      <p>This fixture contains enough article text to exercise metadata extraction without a live request.</p>
+    </article></body></html>""".encode("utf-8")
+
+    result = article2md_extract._extract(page, ARCHIVE_COPY, URL)
+
+    assert result["status"] == "ok"
+    assert result["metadata_verified"] is True
+    assert result["metadata"]["published"] == expected_published
+    assert result["copy_date"] == expected_copy_date
+
+
 def test_archive_wrapper_checks_cover_captcha_error_and_non_error_article_pages():
     assert article2md_extract._archive_error(
         "Checking your browser", "", False
-    )[0] == "human_check"
+    ) == (None, None)
+    assert article2md_extract._archive_error(
+        "Are you a robot? A made-up story about machines", "", False
+    ) == (None, None)
     assert article2md_extract._archive_error(
         "Archive", "Please verify you are human", True
     )[0] == "human_check"
@@ -367,6 +469,61 @@ def test_archive_wrapper_checks_cover_captcha_error_and_non_error_article_pages(
     assert article2md_extract._archive_error(
         "A Story", "The article text asks: are you a robot?", False
     ) == (None, None)
+
+
+def test_relative_and_absolute_image_links_are_resolved_and_deduplicated():
+    lxml_html = pytest.importorskip("lxml.html")
+    tree = lxml_html.fromstring("""
+      <article>
+        <figure><img src="/pic.jpg" alt="A valley"><figcaption>Valley.</figcaption></figure>
+        <figure><img src="https://images.example/absolute.jpg"></figure>
+      </article>
+    """)
+    body = (
+        "![A valley](/pic.jpg)\n\n"
+        "[image](https://images.example/absolute.jpg)\n\nValley."
+    )
+
+    result = article2md_extract._preserve_article_images(body, tree, ARCHIVE_COPY)
+
+    assert result.count("[image](") == 2
+    assert result.count("[image](https://archive.ph/pic.jpg)") == 1
+    assert result.count("[image](https://images.example/absolute.jpg)") == 1
+    assert "![" not in result
+    assert "Valley." in result
+
+
+def test_missing_image_with_credit_caption_does_not_split_a_sentence():
+    lxml_html = pytest.importorskip("lxml.html")
+    tree = lxml_html.fromstring("""
+      <article><figure><img src="https://images.example/valley.jpg" alt="A valley">
+        <figcaption>Reuters</figcaption></figure></article>
+    """)
+    sentence = "Officials told Reuters on Monday that the valley would stay closed."
+
+    result = article2md_extract._preserve_article_images(
+        sentence, tree, ARCHIVE_COPY
+    )
+
+    assert result.startswith(sentence)
+    assert result.endswith("[image](https://images.example/valley.jpg)")
+    assert result.count("Reuters") == 1
+
+
+def test_missing_image_precedes_only_a_standalone_caption_paragraph():
+    lxml_html = pytest.importorskip("lxml.html")
+    tree = lxml_html.fromstring("""
+      <article><figure><img src="https://images.example/valley.jpg">
+        <figcaption>Reuters</figcaption></figure></article>
+    """)
+    body = "Lead paragraph.\n\nReuters\n\nClosing paragraph."
+
+    result = article2md_extract._preserve_article_images(body, tree, ARCHIVE_COPY)
+
+    assert result == (
+        "Lead paragraph.\n\n[image](https://images.example/valley.jpg)"
+        "\n\nReuters\n\nClosing paragraph."
+    )
 
 
 @pytest.mark.parametrize("html, reason", [
@@ -413,7 +570,9 @@ def test_extractor_child_uses_fixture_html_without_importing_server(
     assert extraction_call["kwargs"]["include_images"] is True
     out, err = capsys.readouterr()
     assert out == ""
-    assert "suppressed" in err and "fixture extractor diagnostic" in err
+    assert "emitted 1 stderr lines" in err
+    assert "suppressed" in err
+    assert "fixture extractor diagnostic" in err
     assert "fixture extractor stdout" not in err
 
 
@@ -442,7 +601,7 @@ def test_real_trafilatura_fixture_preserves_article_image_caption_and_metadata()
     result = article2md_extract._extract(page, ARCHIVE_COPY, URL)
 
     assert result["status"] == "ok"
-    assert "![The valley](<https://images.example/pic.jpg>)" in result["body"]
+    assert "[image](https://images.example/pic.jpg)" in result["body"]
     assert "Valley at dawn." in result["body"]
     assert result["metadata"] == {
         "title": "A Story", "author": "A Writer", "site": "Example News",
@@ -456,6 +615,13 @@ def test_extractor_missing_dependency_is_a_clean_article_error(monkeypatch, tmp_
     _block_trafilatura(monkeypatch, tmp_path)
     with pytest.raises(article2md.Article2MdError, match="install dependencies"):
         article2md._extract_archive_content(HTML, ARCHIVE_COPY, URL)
+
+
+def test_blank_archive_page_is_reported_as_a_clean_parser_error():
+    pytest.importorskip("lxml")
+    with pytest.raises(article2md.Article2MdError, match="could not inspect") as error:
+        article2md._extract_archive_content(b"  \n<!-- blank -->", ARCHIVE_COPY, URL)
+    assert "Traceback" not in str(error.value)
 
 
 def test_importing_mcp_server_does_not_import_trafilatura(tmp_path):
@@ -532,7 +698,7 @@ def test_end_to_end_fetch_returns_fixture_article_notes_and_image_links(
             "Link and image URLs are extracted from the archived HTML; the archive copy URL is used to resolve relative destinations.",
         ],
     }
-    assert "![The valley]" in article["body"]
+    assert "[image](https://images.example/pic.jpg)" in article["body"]
     assert all(urlsplit(url).hostname in article2md._ARCHIVE_HOSTS for url, _ in calls)
     assert response.closed
 
@@ -568,6 +734,15 @@ def test_fetch_body_truncation_is_bounded_and_explained(monkeypatch, tmp_path):
 
     assert len(article["body"]) <= 30
     assert any("truncated at a Markdown boundary" in note for note in article["notes"])
+
+
+def test_body_truncation_closes_an_open_code_fence():
+    body = "Intro.\n\n```python\nprint('one')\n\nprint('two')\nprint('three')\n```"
+    cut = article2md._truncate_body_at_boundary(body, body.index("print('two')") + 5)
+
+    assert "```python" in cut
+    assert cut.endswith("```")
+    assert cut.count("```") == 2
 
 
 def test_result_trimming_uses_the_last_retrieval_notes_marker():
@@ -619,4 +794,18 @@ def test_lock_wait_can_be_cancelled(monkeypatch):
         assert time.monotonic() - began < 1
     finally:
         timer.cancel()
+        article2md._ARTICLE_LOCK.release()
+
+
+def test_second_article_call_fails_after_waiting_for_the_lock(monkeypatch):
+    monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
+    monkeypatch.setattr(article2md, "_LOCK_WAIT_SECONDS", 0.06)
+    assert article2md._ARTICLE_LOCK.acquire(blocking=False)
+    began = time.monotonic()
+    try:
+        with pytest.raises(article2md.Article2MdError, match="another article request"):
+            article2md.fetch_article(URL)
+        elapsed = time.monotonic() - began
+        assert 0.04 <= elapsed < 0.5
+    finally:
         article2md._ARTICLE_LOCK.release()

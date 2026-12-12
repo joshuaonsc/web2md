@@ -24,6 +24,10 @@ behavior is described in `README.md`.
   busy error.
 - Import Trafilatura only during extraction. A missing dependency or unusable
   article response becomes an `Article2MdError` and a flagged MCP tool error.
+- Published dates come only from explicit metadata in the article HTML
+  (including Open Graph, microdata, and JSON-LD), never from the archive banner
+  or other page text. Metadata is still returned only when the page identifies
+  a source URL on the submitted host.
 - Return the archive copy URL in the document header. Retrieval notes preserve
   the original requested URL, vault name, archive-copy date (or `unknown`),
   link/image destinations (which may point to the original site or archive),
@@ -31,8 +35,15 @@ behavior is described in `README.md`.
 - Include the processing log and `[size]` line in the MCP result. Trim the
   article body at a Markdown boundary so the complete response stays below
   the configured result cap, closing an open code fence when needed.
-- Image files are not downloaded. Image links and available captions stay in
-  the Markdown body.
+- Image files are not downloaded. Images use plain `[image](url)` links to
+  match the Reddit converter. Relative destinations are resolved against the
+  archive copy before deduplication; available captions stay in the body, and
+  missing images are placed before standalone caption paragraphs or appended
+  at the end when the caption is part of another paragraph.
+- Read the archive response in 1 KiB chunks so the network deadline and
+  cancellation are checked between chunks. Raw extractor stderr is written to
+  the server window; the client log reports its line count without exposing
+  local paths.
 - Trafilatura remains constrained to `>=1.12.2,<2` to retain Python 3.9
   support; the dependency is declared in `requirements.txt` and
   `pyproject.toml`.
