@@ -3,13 +3,12 @@ name = "web2md"
 version = "1.0"
 description = "Web pages to Markdown for archiving or LLM ingestion, as command-line converters and an MCP server. Converters include reddit2md for Reddit threads and article2md for archived articles."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { file = "LICENSE" }
 dependencies = [
     "playwright>=1.40",
     "requests>=2.31",
-    # Trafilatura 2.x requires Python 3.10; web2md still supports Python 3.9.
-    "trafilatura>=1.12.2,<2",
+    "trafilatura>=2.4,<3",
 ]
 
 [project.optional-dependencies]

@@ -22,7 +22,7 @@ web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **a
 
 ## Requirements
 
-- Python 3.9+ for the command line; 3.10+ for the MCP server (the minimum for the `mcp` package)
+- Python 3.10+ for the command line and MCP server
 - `playwright` (Reddit's default backend), `requests`, and `trafilatura` (article extraction)
 - For the MCP server, version 1 of the `mcp` SDK (`mcp>=1.27,<2`, as `requirements-server.txt` has it). Version 2 renamed the modules `server.py` imports, so the server does not start on it yet.
 

@@ -44,9 +44,9 @@ behavior is described in `README.md`.
   cancellation are checked between chunks. Raw extractor stderr is written to
   the server window; the client log reports its line count without exposing
   local paths.
-- Trafilatura remains constrained to `>=1.12.2,<2` to retain Python 3.9
-  support; the dependency is declared in `requirements.txt` and
-  `pyproject.toml`.
+- Trafilatura is constrained to `>=2.4,<3`, and the project requires Python
+  3.10+ for the command line and server. The dependency is declared in
+  `requirements.txt` and `pyproject.toml`.
 
 ## Follow-up
 

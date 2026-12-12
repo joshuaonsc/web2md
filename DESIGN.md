@@ -433,11 +433,11 @@ The fetcher reads the response in 1 KiB chunks, checking its network deadline
 and cancellation between chunks. A single blocking read may still extend the
 network budget by the configured read timeout.
 
-Trafilatura is constrained to 1.x because the repository supports Python 3.9
-and the current 2.x release requires Python 3.10 or newer. The dependency is
-declared in both `requirements.txt` and `pyproject.toml`; importing the MCP
-server does not require Trafilatura, so an unavailable extractor becomes an
-article-tool error rather than preventing the Reddit tool from starting.
+Trafilatura is constrained to `>=2.4,<3`, and the project requires Python
+3.10+ for both the command line and server. The dependency is declared in both
+`requirements.txt` and `pyproject.toml`; importing the MCP server does not
+require Trafilatura, so an unavailable extractor becomes an article-tool error
+rather than preventing the Reddit tool from starting.
 
 Commits: [`0ac62e6`][0ac62e6], [`86ecc93`][86ecc93].
 
