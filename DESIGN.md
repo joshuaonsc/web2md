@@ -1,7 +1,7 @@
 # web2md: design notes
 
-These notes describe version 1.0 and what has been added to it since (5.16 to
-5.20).
+These notes describe version 2.0. Decisions 5.16 to 5.20 came with it; the rest
+are from version 1.0.
 
 web2md turns web pages into Markdown for a language model to read. Its Reddit
 converter, `reddit2md`, turns a thread into one Markdown document. Its article

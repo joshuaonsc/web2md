@@ -1,6 +1,6 @@
 [project]
 name = "web2md"
-version = "1.0"
+version = "2.0"
 description = "Web pages to Markdown for archiving or LLM ingestion, as command-line converters and an MCP server. Converters include reddit2md for Reddit threads and article2md for archived articles."
 readme = "README.md"
 requires-python = ">=3.10"
