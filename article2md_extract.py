@@ -363,15 +363,16 @@ def _detected_html_charset(html):
 def _parse_html_tree(html, content_type, lxml_html):
     # Match browser precedence: BOM, HTTP charset, document declaration,
     # followed by UTF-8-first detection. Decode with Python's codec registry
-    # and re-encode so lxml only needs to understand UTF-8. A stale XML
-    # declaration must not override the encoding we selected above.
+    # and re-encode so lxml only needs to understand UTF-8. A byte that does
+    # not fit costs one character, as in a browser, and not the article. A stale
+    # XML declaration must not override the encoding we selected above.
     encoding = (
         _bom_html_charset(html)
         or _response_charset(content_type)
         or _document_html_charset(html)
         or _detected_html_charset(html)
     )
-    decoded = html.decode(encoding)
+    decoded = html.decode(encoding, errors="replace")
     decoded = re.sub(
         r"^\ufeff?\s*<\?xml\b.*?\?>",
         "",

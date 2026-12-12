@@ -982,16 +982,22 @@ def test_worker_decodes_legacy_charsets_before_lxml_parsing(
     assert verified is True
 
 
-def test_worker_reports_undecodable_page_as_parser_error_without_traceback():
-    pytest.importorskip("lxml")
-    page = b"<html><meta charset='utf-8'><body><article>bad: \xff</article></body></html>"
+@pytest.mark.parametrize("content_type", ["text/html; charset=utf-8", None])
+def test_an_undecodable_byte_costs_one_character_and_not_the_article(content_type):
+    pytest.importorskip("trafilatura")
+    sentence = "The café stayed open all week, said the made-up owner of the place. " * 5
+    page = f"""<!doctype html><html><head><meta charset="utf-8"><title>A Story</title>
+      <link rel="canonical" href="{URL}"></head><body><article><h1>A Story</h1>
+      <p>{sentence}</p><p>It@s a second paragraph. {sentence}</p>
+    </article></body></html>""".encode("utf-8").replace(b"It@s", b"It\x92s")
 
-    with pytest.raises(article2md.Article2MdError, match="could not inspect") as error:
-        article2md._extract_archive_content(
-            page, ARCHIVE_COPY, URL, content_type="text/html; charset=utf-8"
-        )
+    body, metadata, *_ = article2md._extract_archive_content(
+        page, ARCHIVE_COPY, URL, content_type=content_type
+    )
 
-    assert "Traceback" not in str(error.value)
+    assert "The café stayed open all week" in body
+    assert "It\ufffds a second paragraph." in body
+    assert metadata["title"] == "A Story"
 
 
 def test_real_trafilatura_fixture_preserves_picture_and_caption_on_normal_path():
