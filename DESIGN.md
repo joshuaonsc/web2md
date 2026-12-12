@@ -412,13 +412,17 @@ archive error or human-check pages, then gives the parsed tree to Trafilatura
 for Markdown, links, formatting, tables, available images, captions, and
 metadata ([documentation][Trafilatura documentation]). It selects encoding in
 browser order: byte-order mark, response `Content-Type` charset, document
-declaration, then UTF-8-first detection. It passes the original bytes and
-selected encoding to lxml, which also handles XML declarations. It discovers
-picture addresses and figure captions across the whole page so retained
-pictures are normalized and keep their captions wherever they sit. It restores
-images dropped by Markdown extraction only from the article-like HTML region.
-Embedded image syntax becomes a plain `[image](url)` link only when its
-destination matches a picture in the page; ordinary article links stay links.
+declaration, then UTF-8-first detection. Python decodes with the selected
+codec, then the child re-encodes as UTF-8 for lxml. It removes an XML
+declaration after decoding so a stale charset label cannot override the
+selected encoding. It discovers every image source address, including
+responsive `srcset` entries, lazy-loading attributes, and `<picture>` sources,
+alongside figure captions across the whole page. A Markdown image token that
+matches any address for a picture is normalized in place to a plain
+`[image](url)` link using that same address; aliases for one picture are
+collapsed so the picture is not restored twice. It restores images dropped by
+Markdown extraction only from the article-like HTML region. Ordinary article
+links stay links.
 A prose exclamation mark joined to an ordinary link is escaped so the visible
 mark and clickable link are preserved. Parentheses in image destinations are
 escaped. Image files are not downloaded. Relative image destinations are
@@ -427,18 +431,27 @@ per figure as their own paragraphs after that figure's last image, including
 when caption text repeats. A restored image is placed before its standalone
 caption when available, or appended with its caption otherwise. If no
 `article`, `main`, or `articleBody` region is found, the supplement adds no
-images from page chrome. Article metadata is kept only when its source URL
-matches the submitted host; wrapper metadata is omitted. The published date
-comes only from explicit article metadata, never a date found in the archive
-banner or other page text. Raw extractor stderr stays in the server window;
-the client processing log reports its line count without returning local
-paths.
-Retrieval notes preserve the
-submitted URL, identify archive.is, and state the archive-copy date only when
-the visible page includes a saved/archived-from banner with a date. Otherwise
-the date is reported as unknown. Link and image destinations follow the
-archived HTML and may point to the original site or the archive. Long article
-text is cut at a Markdown boundary and an open code fence is closed.
+images from page chrome. Article metadata is kept when its source URL matches
+the submitted host, or when a timestamped final archive address embeds a URL
+on that host and the metadata URL points at the archive. Archive names are
+omitted from the article's site field. If the embedded URL identifies a
+different page from the submitted URL, Retrieval Notes say so. The published
+date comes only from explicit article metadata, never a date found in the
+archive banner or other page text. Raw extractor stderr stays in the server
+window; the client processing log reports its line count without returning
+local paths.
+Retrieval notes preserve the submitted URL and identify archive.is. The
+archive-copy date comes from a valid fourteen-digit timestamp in the final
+archive address when present; otherwise, a visible saved/archived banner may
+provide it. Address timestamps have no inferred time zone. Without either
+source, the date is reported as unknown. Link and image destinations follow
+the archived HTML and may point to the original site or the archive. Long
+article text is cut at a Markdown boundary and an open code fence is closed.
+
+The first owner trial (2026-12-12) returned 6,607 characters in 5.7 seconds
+and exposed image-address aliases, archive-canonical metadata, and a timestamp
+in the final archive address. The saved page markup was not included in the
+review, so offline fixtures use the markup examples provided there.
 
 The fetcher reads the response in 1 KiB chunks, checking its network deadline
 and cancellation between chunks. A single blocking read may still extend the
@@ -453,7 +466,7 @@ rather than preventing the Reddit tool from starting.
 
 Commits: [`0ac62e6`][0ac62e6], [`86ecc93`][86ecc93],
 [`7d8e3e2`][7d8e3e2], [`8f5fbcf`][8f5fbcf], [`f8c2d59`][f8c2d59],
-[`c0bcb7f`][c0bcb7f].
+[`c0bcb7f`][c0bcb7f], [`b6e7614`][b6e7614].
 
 ## 6. Testing
 
@@ -551,6 +564,7 @@ Live pages are loaded sparingly and one at a time.
 [8f5fbcf]: https://github.com/joshuaonsc/web2md/commit/8f5fbcf
 [f8c2d59]: https://github.com/joshuaonsc/web2md/commit/f8c2d59
 [c0bcb7f]: https://github.com/joshuaonsc/web2md/commit/c0bcb7f
+[b6e7614]: https://github.com/joshuaonsc/web2md/commit/b6e7614
 
 [3c44279]: https://github.com/joshuaonsc/web2md/commit/3c44279e1ac44b27d53e7d15f5b3ae9fd9f12b71
 [06cafda]: https://github.com/joshuaonsc/web2md/commit/06cafdad01765d1de37cb99e101ee4315cf6d5c8
