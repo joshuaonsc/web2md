@@ -162,9 +162,11 @@ def _same_page(first_url, second_url):
 def _copy_date(sample, archived_url=None):
     timestamp = _archive_timestamp(archived_url)
     if timestamp:
+        # The 14 digits in a copy's address are its time of saving in UTC; the
+        # copy's banner gives the same time, marked UTC.
         try:
             return datetime.strptime(timestamp, "%Y%m%d%H%M%S").strftime(
-                "%Y-%m-%d %H:%M:%S"
+                "%Y-%m-%d %H:%M:%S UTC"
             )
         except ValueError:
             # An invalid archive timestamp is not a date. Do not substitute a

@@ -446,7 +446,8 @@ publisher's were. The first trial came back as "Untitled article", with no
 author and no date, because the tool drops details it cannot tie to the address
 that was asked for and the page named the archive as its source. The copy's
 address holds what was missing: the time of saving, and the address the copy
-was made from. It now ties the details to the article and dates the copy.
+was made from. It now ties the details to the article and dates the copy. The
+time in the address is UTC, and since trial 9 the result says so.
 
 Two fields needed more care. Where the page gives the archive's name as the
 publication, the publisher's host stands in for it. A publication date is given
@@ -545,7 +546,7 @@ Live pages are loaded sparingly and one at a time.
 | 6, 2026-12-09 | 177 comments and an open poll | 173 captured, complete, 88 seconds; the poll read as open, with its options, the votes so far and its closing time | Nothing | |
 | 7, 2026-12-12 | An article | 6,607 characters in 6 seconds | No title, author or date; the copy's date unknown; the one picture listed twice (5.18, 5.20) | See trial 8 |
 | 8, 2026-12-12 | The same article | 6,458 characters in 3 seconds; title, author and the copy's date given, the picture listed once | No publication named | The publisher's host stands in for it (5.18) |
-| 9, 2026-12-12 | The same article, through the connector with its token | 6,471 characters; the publisher's host given as the publication | Nothing | |
+| 9, 2026-12-12 | The same article, through the connector with its token | 6,471 characters; the publisher's host given as the publication | The copy's time given without its time zone | The time from the copy's address is marked UTC (5.18) |
 
 ## 8. Limits
 

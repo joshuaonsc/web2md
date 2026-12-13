@@ -506,7 +506,7 @@ def test_archive_copy_date_prefers_snapshot_timestamp_and_uses_banner_as_fallbac
     )
     assert article2md_extract._copy_date(
         "archived 8 Dec 2026 22:19:30 UTC", timestamped
-    ) == "2026-12-08 22:19:30"
+    ) == "2026-12-08 22:19:30 UTC"
     assert article2md_extract._copy_date(
         "archived 8 Dec 2026 22:19:30 UTC", ARCHIVE_COPY
     ) == "2026-12-08 22:19:30 UTC"
@@ -594,7 +594,7 @@ def test_real_extractor_keeps_metadata_with_archive_canonical_url(
         "title": "A Story", "author": "A Writer", "site": expected_site,
         "published": "2026-10-07",
     }
-    assert result["copy_date"] == "2026-12-08 22:19:30"
+    assert result["copy_date"] == "2026-12-08 22:19:30 UTC"
 
 
 def test_archive_wrapper_checks_cover_captcha_error_and_non_error_article_pages():
@@ -1021,7 +1021,7 @@ def test_end_to_end_fetch_notes_when_archive_address_identifies_a_different_page
 
     assert article["title"] == "A Story"
     assert article["site"] == "Example News"
-    assert "Archive copy date: 2026-12-08 22:19:30." in article["notes"]
+    assert "Archive copy date: 2026-12-08 22:19:30 UTC." in article["notes"]
     assert any(
         "different from the submitted URL" in note for note in article["notes"]
     ), article["notes"]
