@@ -488,6 +488,12 @@ count reaches the result, because a traceback is full of local paths.
 A page is read in the encoding a browser would choose. A byte that does not fit
 costs one character, where it used to cost the article.
 
+Trafilatura keeps some of what a publisher puts inside the article's own
+markup. In trial 12 the text ended with the site's list of three other
+stories, headed "Related". A list of nothing but links under that heading, at
+the end of the text, is now left out. Other headings stay until a trial shows
+them.
+
 Commits: [`f1f7c34`][f1f7c34], [`86ecc93`][86ecc93], [`c0bcb7f`][c0bcb7f],
 [`5035fdc`][5035fdc].
 

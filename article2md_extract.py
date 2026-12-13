@@ -93,6 +93,17 @@ _PICTURE_WORDS = {
 _PICTURE_FILE_NAME_RE = re.compile(
     r"\S+\.(?:avif|bmp|gif|hei[cf]|jpe?g|png|svg|webp)", re.IGNORECASE
 )
+# A link or picture link in the extractor's Markdown. Its address may hold one
+# pair of round brackets.
+_MARKDOWN_LINK = r"!?\[(?:[^\[\]\\]|\\.)*\]\((?:[^()\s]|\([^()\s]*\))*\)"
+_MARKDOWN_LINK_RE = re.compile(_MARKDOWN_LINK)
+# A line with nothing but links on it, in a list or not.
+_LINKS_ONLY_LINE_RE = re.compile(
+    rf"^\s*(?:(?:[-*+]|\d+[.)])\s*)?(?:{_MARKDOWN_LINK}[\s|·•,/]*)*$"
+)
+# The heading of a list of links to other stories at the end of the text, as
+# _comparable() gives it. One wording so far, from trial 12.
+_RELATED_HEADINGS = {"related"}
 _MAX_DESCRIPTION_CHARS = 300
 # Captioned pictures named in the Retrieval Notes as left out of the text.
 _MAX_LEFT_OUT_LISTED = 5
@@ -791,6 +802,26 @@ def _drop_repeated_headline(body, title):
     return body
 
 
+def _drop_closing_related_links(body):
+    """Take out a list of links headed "Related" that closes the text.
+
+    Some publishers put links to their other stories at the end of the
+    article's own markup, where the extractor keeps them. The list goes only
+    when nothing but links follows its heading, and when text stays above it.
+    """
+    lines = body.split("\n")
+    for index in range(len(lines) - 1, -1, -1):
+        if _comparable(lines[index].lstrip("#")) in _RELATED_HEADINGS:
+            before = "\n".join(lines[:index]).rstrip()
+            after = "\n".join(lines[index + 1:])
+            if before.strip() and _MARKDOWN_LINK_RE.search(after):
+                return before
+            return body
+        if not _LINKS_ONLY_LINE_RE.match(lines[index]):
+            return body
+    return body
+
+
 def _extract(html, archived_url, requested_url, content_type=None):
     try:
         from lxml import etree
@@ -863,6 +894,7 @@ def _extract(html, archived_url, requested_url, content_type=None):
         # also when the result's header shows it.
         body = _write_picture_links(body, pictures, article_metadata["title"])
         body = _drop_repeated_headline(body, article_metadata["title"])
+        body = _drop_closing_related_links(body)
     if metadata_verified:
         article_metadata["published"] = _article_published_date(
             tree, archived_url
