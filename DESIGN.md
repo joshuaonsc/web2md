@@ -439,7 +439,8 @@ page or a human-check page is reported as what it is, and nothing is retried.
 In trial 10 archive.is answered with Cloudflare's "One more step" check page,
 and the tool passed it on as the article. A check page is now also known by
 its wording alone, two of its phrases on a short page, because a saved copy
-can lack the check's markup.
+can lack the check's markup. Cloudflare's pages saying a visitor was blocked
+are known the same way and fail as error pages; no trial has met one yet.
 
 Commits: [`74a29e5`][74a29e5], [`0ac62e6`][0ac62e6].
 

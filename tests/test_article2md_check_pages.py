@@ -1,9 +1,10 @@
-"""A page that asks for a human check is reported as one, never as the article.
+"""A check page or a block page is reported as what it is, never as the article.
 
-Every page here is made up. archive.is can answer with a check page, and a copy
-it saved can itself be one, kept without the check's scripts and forms. Either
-way the call fails as a human-check page. Only the phrases the tool looks for
-are the check pages' own words.
+Every page here is made up. archive.is can answer with a page that asks for a
+human check, and a copy it saved can itself be one, kept without the check's
+scripts and forms. Either way the call fails as a human-check page. A page
+saying the visitor was blocked fails as an error page. Only the phrases the
+tool looks for are those pages' own words.
 """
 
 import socket
@@ -17,6 +18,10 @@ import article2md_extract
 URL = "https://news.example.com/2026/a-story"
 COPY = "https://archive.ph/20260829231657/https://news.example.com/2026/a-story"
 MESSAGE = "archive.is returned a human-check page instead of an article copy"
+BLOCKED = (
+    "archive.is returned an error page instead of an article copy: "
+    "a page saying access was blocked"
+)
 # The archive's own bar above a saved page.
 BANNER = (
     '<div id="HEADER"><a href="https://archive.ph/">archive.today</a> webpage '
@@ -139,11 +144,107 @@ def test_the_call_fails_with_the_human_check_reason():
         )
 
 
-def test_the_phrases_are_lower_case_and_none_holds_another():
-    phrases = article2md_extract._HUMAN_CHECK_PHRASES
+RESTRICTED = "Access denied | news.example.com used Cloudflare to restrict access"
+SAVED_BLOCK_PAGES = {
+    "blocked-page": _page(
+        "Attention Required! | Cloudflare",
+        "<h1>Sorry, you have been blocked</h1>"
+        "<h2>You are unable to access news.example.com</h2>"
+        "<h2>Why have I been blocked?</h2>"
+        "<p>This website is using a security service to protect itself from "
+        "online attacks.</p>"
+        "<h2>What can I do to resolve this?</h2>"
+        "<p>Write to the site's owner.</p>",
+    ),
+    "access-denied": _page(
+        RESTRICTED,
+        "<h1>Error 1020</h1><h2>Access denied</h2><h2>What happened?</h2>"
+        "<p>This website is using a security service to protect itself from "
+        "online attacks.</p>",
+    ),
+    "rate-limited": _page(
+        RESTRICTED,
+        "<h1>Error 1015</h1><h2>You are being rate limited</h2>"
+        "<p>The owner of this website (news.example.com) has banned you "
+        "temporarily from accessing this website.</p>",
+    ),
+    "address-banned": _page(
+        RESTRICTED,
+        "<h1>Error 1006</h1><h2>Access denied</h2>"
+        "<p>The owner of this website (news.example.com) has banned your IP "
+        "address (192.0.2.1).</p>",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "page", SAVED_BLOCK_PAGES.values(), ids=SAVED_BLOCK_PAGES.keys()
+)
+def test_a_saved_block_page_is_reported_as_an_error_page(page):
+    assert article2md_extract._extract(page, COPY, URL, "text/html; charset=utf-8") == {
+        "status": "error_page", "error": BLOCKED,
+    }
+
+
+def test_one_block_phrase_is_not_enough():
+    page = _page(
+        "A Story",
+        "<h1>Why have I been blocked?</h1><p>A made-up columnist answers a "
+        "reader who was blocked by a friend.</p>",
+    )
+
+    assert _verdict(page) == (None, None)
+
+
+def test_a_long_article_that_quotes_a_block_page_comes_through():
+    pytest.importorskip("trafilatura")
+    paragraph = (
+        "<p>This made-up paragraph adds enough ordinary words to the story "
+        "that the page runs far past the length of any block page.</p>"
+    )
+    page = _page(
+        "What a blocked reader sees",
+        "<article><h1>What a blocked reader sees</h1>"
+        "<p>The page said \"Sorry, you have been blocked\" and asked \"Why have "
+        "I been blocked?\"</p>" + paragraph * 40 + "</article>",
+    )
+
+    result = article2md_extract._extract(page, COPY, URL, "text/html; charset=utf-8")
+
+    assert result["status"] == "ok"
+    assert "Why have I been blocked?" in result["body"]
+
+
+def test_the_call_fails_with_the_error_page_reason():
+    with pytest.raises(article2md.Article2MdError, match="error page"):
+        article2md._extract_archive_content(
+            SAVED_BLOCK_PAGES["blocked-page"], COPY, URL
+        )
+
+
+@pytest.mark.parametrize("phrases", [
+    article2md_extract._HUMAN_CHECK_PHRASES,
+    article2md_extract._BLOCK_PAGE_PHRASES,
+], ids=["check-pages", "block-pages"])
+def test_the_phrases_are_lower_case_and_none_holds_another(phrases):
     assert all(phrase == phrase.lower() for phrase in phrases)
     assert not [
         (inner, outer)
         for inner in phrases for outer in phrases
         if inner != outer and inner in outer
     ]
+
+
+def test_the_two_lists_share_no_phrase():
+    assert not set(article2md_extract._HUMAN_CHECK_PHRASES) & set(
+        article2md_extract._BLOCK_PAGE_PHRASES
+    )
+
+
+def test_the_title_both_cloudflare_pages_share_counts_for_neither():
+    # Cloudflare's check page and its block page have the same title, so the
+    # title cannot tell them apart.
+    assert "attention required! | cloudflare" not in (
+        article2md_extract._HUMAN_CHECK_PHRASES
+        + article2md_extract._BLOCK_PAGE_PHRASES
+    )

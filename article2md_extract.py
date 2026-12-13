@@ -44,11 +44,23 @@ _HUMAN_CHECK_PHRASES = (
     "why do i have to complete a captcha",
     "completing the captcha proves you are a human",
     "what can i do to prevent this in the future",
-    "attention required! | cloudflare",
     "checking if the site connection is secure",
     "needs to review the security of your connection",
     "enable javascript and cookies to continue",
     "ddos protection by cloudflare",
+)
+# The wording of Cloudflare's pages that say a visitor was blocked. Their
+# title, "Attention Required! | Cloudflare", is also its check page's, so it
+# counts for neither. Lower case, and no phrase holds another.
+_BLOCK_PAGE_PHRASES = (
+    "sorry, you have been blocked",
+    "you are unable to access",
+    "why have i been blocked?",
+    "what can i do to resolve this?",
+    "using a security service to protect itself",
+    "used cloudflare to restrict access",
+    "has banned you",
+    "you are being rate limited",
 )
 # A picture's mark: an address on a host that cannot exist (RFC 2606).
 _PICTURE_MARK = "https://picture.invalid/{}.jpg"
@@ -124,7 +136,8 @@ def _archive_error(title, sample, challenge_markup):
     A human-check page is known by its wording: one phrase near the top of a
     page that carries a check's markup, or two phrases anywhere on a short
     page. The second case is for a saved copy, which can itself be a check
-    page whose markup is gone.
+    page whose markup is gone. A page saying the visitor was blocked has no
+    markup to go by, so two of its phrases on a short page mark it.
     """
     opening = f"{title} {sample[:1200]}".lower()
     whole = f"{title} {sample}".lower()
@@ -137,6 +150,12 @@ def _archive_error(title, sample, challenge_markup):
         and sum(phrase in whole for phrase in _HUMAN_CHECK_PHRASES) >= 2
     ):
         return "human_check", "archive.is returned a human-check page instead of an article copy"
+    if short_page and sum(phrase in whole for phrase in _BLOCK_PAGE_PHRASES) >= 2:
+        return (
+            "error_page",
+            "archive.is returned an error page instead of an article copy: "
+            "a page saying access was blocked",
+        )
     title_lower = title.lower()
     if title_lower in {"404 not found", "not found", "archive error", "error"}:
         return "error_page", f"archive.is returned an error page (title: {title})"
