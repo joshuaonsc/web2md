@@ -134,7 +134,12 @@ What follows from them:
 
 When the server starts it writes one line saying which of these applies.
 
-To use a token with Claude, add the connector with a request header: choose the header name `authorization` and enter `Bearer <your token>` as its value. Claude sends the value exactly as entered. A connector's authentication cannot be edited afterwards, so a connector that was added without the header has to be removed and added again.
+To use a token with Claude, add the connector and give it the token in the form its dialog offers:
+
+- **Sign-in method: API key.** Enter the token alone and send it as `Authorization: Bearer`. Claude adds the word `Bearer` itself.
+- **Request headers.** Use the header name `authorization` and the value `Bearer <your token>`. Claude sends the value exactly as entered.
+
+A connector's authentication cannot be edited afterwards, so a connector that was added without the token has to be removed and added again. Another client, such as one for a local model or another provider, can send the token in any of the headers listed above.
 
 ### Launcher (macOS)
 
