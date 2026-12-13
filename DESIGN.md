@@ -455,10 +455,15 @@ was made from. It now ties the details to the article and dates the copy. The
 time in the address is UTC, and since trial 9 the result says so.
 
 Two fields needed more care. Where the page gives the archive's name as the
-publication, the publisher's host stands in for it. A publication date is given
-only when the article's own metadata has one, and never when it is the copy's
-time of saving: during review, a made-up page showed the day a copy was saved
-coming out as the day the article was published.
+publication, the publisher's host stands in for it. A publication date comes
+from the article's own metadata, and never from the copy's time of saving:
+during review, a made-up page showed the day a copy was saved coming out as the
+day the article was published. A copy from archive.is keeps none of that
+metadata, so trials 11 and 12 came back without a date. The date printed under
+the headline survives in the copy as a `<time>` tag, and the first one in the
+`<article>` that holds the headline now gives the date. A tag in a sidebar, a
+story card or a link to another page is passed over, and so is one labelled
+as an update.
 
 The copy's links lead through the archive's own redirect,
 `https://archive.is/o/<code>/<destination>`. The archive writes `https://` in
@@ -568,6 +573,8 @@ Live pages are loaded sparingly and one at a time.
 | 8, 2026-12-12 | The same article | 6,458 characters in 3 seconds; title, author and the copy's date given, the picture listed once | No publication named | The publisher's host stands in for it (5.18) |
 | 9, 2026-12-12 | The same article, through the connector with its token | 6,471 characters; the publisher's host given as the publication | The copy's time given without its time zone | The time from the copy's address is marked UTC (5.18) |
 | 10, 2026-12-13 | Another article | Cloudflare's "One more step" check page, returned as the article (1,022 characters) | The check page was not recognised | The call fails as a human-check page (5.17) |
+| 11, 2026-12-13 | A third article | 15,266 characters in 5 seconds; title, author, publication and the copy's time given | No publication date: the copy keeps none of the publisher's metadata | The date printed under the headline is read (5.18) |
+| 12, 2026-12-13 | A fourth article, from the same site | 23,783 characters in 4 seconds; the same details given | Links through the archive's redirect, one with its `http://` gone; the site's "Related" list at the end of the text; no publication date | Links go to their destinations and the list is left out (5.18, 5.19) |
 
 ## 8. Limits
 

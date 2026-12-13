@@ -101,6 +101,10 @@ _MARKDOWN_LINK_RE = re.compile(_MARKDOWN_LINK)
 _LINKS_ONLY_LINE_RE = re.compile(
     rf"^\s*(?:(?:[-*+]|\d+[.)])\s*)?(?:{_MARKDOWN_LINK}[\s|·•,/]*)*$"
 )
+# A <time> inside one of these, within the article, belongs to something else
+# on the page: a sidebar, a menu, a picture, a quoted post or a story card.
+_ELSEWHERE_TAGS = {"aside", "nav", "figure", "blockquote", "article"}
+_UPDATE_LABEL_RE = re.compile(r"\b(?:updated|modified)\b", re.IGNORECASE)
 # The heading of a list of links to other stories at the end of the text, as
 # _comparable() gives it. One wording so far, from trial 12.
 _RELATED_HEADINGS = {"related"}
@@ -377,11 +381,64 @@ def _json_ld_publication_dates(value):
             yield from _json_ld_publication_dates(nested)
 
 
-def _article_published_date(tree, archived_url=None):
-    """Use explicit publication metadata, never dates found in page prose.
+def _belongs_elsewhere(stamp, article, own_addresses):
+    """Whether a <time> in the article belongs to something else on the page.
 
-    A time that is the copy's own time of saving, to the second, describes the
-    copy and not the article, and is passed over.
+    That is a story card nested in the article, a sidebar, a menu, a figure, a
+    quotation, or a link to another page. A link to the article itself is how
+    some sites print the date.
+    """
+    for ancestor in stamp.iterancestors():
+        if ancestor is article:
+            return False
+        if ancestor.tag in _ELSEWHERE_TAGS:
+            return True
+        if ancestor.tag == "a" and not any(
+            _same_page(ancestor.get("href") or "", own) for own in own_addresses
+        ):
+            return True
+    return False
+
+
+def _printed_publication_date(tree, saved_at, own_addresses):
+    """The date printed with the headline, read from the article's <time> tag.
+
+    For a page whose metadata gives no date: an archive.is copy keeps the
+    article's markup and drops the publisher's metadata tags and scripts. The
+    first <time> with a date in the <article> that holds the headline counts,
+    unless it belongs to something else on the page, is labelled as an update,
+    or is the copy's own time of saving.
+    """
+    article = next(
+        (found for heading in tree.iter("h1")
+         if (found := next(heading.iterancestors("article"), None)) is not None),
+        None,
+    )
+    if article is None:
+        return None
+    for stamp in article.iter("time"):
+        value = (stamp.get("datetime") or "").strip()
+        if (
+            not value
+            or _belongs_elsewhere(stamp, article, own_addresses)
+            or (saved_at and re.sub(r"\D", "", value)[:14] == saved_at)
+        ):
+            continue
+        label = " ".join(stamp.xpath("preceding::text()[normalize-space()][1]"))
+        if _UPDATE_LABEL_RE.search(f"{label} {stamp.text_content()}"):
+            continue
+        published = _normalise_publication_date(value)
+        if published:
+            return published
+    return None
+
+
+def _article_published_date(tree, archived_url=None, requested_url=None):
+    """The publication date from the article's metadata, or else from its byline.
+
+    Never a date found in the page's prose. A time that is the copy's own time
+    of saving, to the second, describes the copy and not the article, and is
+    passed over.
     """
     saved_at = _archive_timestamp(archived_url)
     candidates = []
@@ -409,12 +466,19 @@ def _article_published_date(tree, archived_url=None):
         except (TypeError, ValueError):
             continue
         candidates.extend(_json_ld_publication_dates(data))
-    return next(
+    published = next(
         (normalised for candidate in candidates
          if not (saved_at and re.sub(r"\D", "", str(candidate))[:14] == saved_at)
          and (normalised := _normalise_publication_date(candidate))),
         None,
     )
+    if published:
+        return published
+    own_addresses = [
+        address for address in (requested_url, _archive_source_url(archived_url))
+        if address
+    ]
+    return _printed_publication_date(tree, saved_at, own_addresses)
 
 
 def _bom_html_charset(html):
@@ -897,7 +961,7 @@ def _extract(html, archived_url, requested_url, content_type=None):
         body = _drop_closing_related_links(body)
     if metadata_verified:
         article_metadata["published"] = _article_published_date(
-            tree, archived_url
+            tree, archived_url, requested_url
         )
     archive_source = _archive_source_url(archived_url)
     return {

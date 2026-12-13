@@ -540,7 +540,7 @@ def test_archive_copy_date_prefers_snapshot_timestamp_and_uses_banner_as_fallbac
         ),
     ],
 )
-def test_published_date_comes_only_from_article_metadata(
+def test_published_date_never_comes_from_the_copy_s_banner(
         copy_banner, article_date, expected_published, expected_copy_date):
     pytest.importorskip("trafilatura")
     article_date_meta = (
