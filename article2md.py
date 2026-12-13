@@ -454,7 +454,19 @@ def _extract_archive_content(
         result.get("copy_date"),
         result.get("metadata_verified", False),
         result.get("archive_source_mismatch", False),
+        _extraction_notes(result),
     )
+
+
+def _extraction_notes(result):
+    """The extractor's lines for the Retrieval Notes, or none if malformed.
+
+    They name the captioned pictures the text left out.
+    """
+    notes = result.get("notes")
+    if isinstance(notes, list) and all(isinstance(note, str) for note in notes):
+        return notes
+    return []
 
 
 def _log_extractor_output(stderr_text):
@@ -548,7 +560,7 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
 
         (
             body, metadata, copy_date, metadata_verified,
-            archive_source_mismatch,
+            archive_source_mismatch, extraction_notes,
         ) = _extract_archive_content(
             html, archived_url, url, cancel_event, content_type=content_type
         )
@@ -564,6 +576,7 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
             f"Original article URL: {url}",
             f"Archive copy date: {copy_date or 'unknown'}.",
             "Link and image URLs are extracted from the archived HTML; the archive copy URL is used to resolve relative destinations.",
+            *extraction_notes,
         ]
         if not metadata_verified:
             notes.append(

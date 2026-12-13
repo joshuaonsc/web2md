@@ -456,8 +456,8 @@ time of saving: during review, a made-up page showed the day a copy was saved
 coming out as the day the article was published.
 
 There is no completeness phrase (5.1). The program that picks the main text out
-of a page cannot say what it left behind, and the reading model is told not to
-call an article complete.
+of a page cannot say what text it left behind, and the reading model is told
+not to call an article complete.
 
 Commits: [`b6e7614`][b6e7614], [`613e2e1`][613e2e1], [`5cbe042`][5cbe042].
 
@@ -496,8 +496,11 @@ about 400 lines and was the most frequent source of review findings. On
 nineteen public article pages, read straight from their publishers, it listed
 152 pictures and the new one lists 83. Of the 69 that went, 66 were portraits,
 badges, thumbnails of other stories and doubles. The other three were lead
-pictures that stand outside the block of text Trafilatura picks, and that is
-the cost: a picture it leaves out is not listed.
+pictures that stand outside the block of text Trafilatura picks. A picture
+left out that way is now named in the Retrieval Notes when it has a caption,
+with the caption and its address. Five are named at most, and any more are
+counted. Pictures without a caption are passed over, because most of what is
+left out is portraits, badges and thumbnails of other stories.
 
 Commits: [`eb72226`][eb72226].
 
@@ -564,9 +567,9 @@ Live pages are loaded sparingly and one at a time.
 - **One shared token.** Whoever holds it can call the server. There are no
   separate users, and nothing records who called (5.16).
 - **Articles** come from one archive. If it has no copy, or answers with an
-  error or a human-check page, the tool says so and stops (5.17). What was left
-  out of an article is not known (5.18), and a lead picture that stands apart
-  from the text is not listed (5.20).
+  error or a human-check page, the tool says so and stops (5.17). What text was
+  left out of an article is not known (5.18), and a picture that stands apart
+  from the text is named only when it has a caption (5.20).
 
 ## 9. What I would change
 

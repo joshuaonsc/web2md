@@ -191,7 +191,7 @@ def test_fetch_passes_response_content_type_to_the_extractor(monkeypatch):
         observed["content_type"] = content_type
         return "Fixture story.", {
             "title": None, "author": None, "site": None, "published": None,
-        }, None, False, False
+        }, None, False, False, []
 
     monkeypatch.setattr(article2md, "_extract_archive_content", extract)
 
@@ -639,8 +639,8 @@ def test_extractor_child_uses_fixture_html_without_importing_server(
     )
     monkeypatch.setenv("ARTICLE_SERVER_IMPORT_MARKER", str(server_import_marker))
 
-    body, fields, copy_date, verified, source_mismatch = article2md._extract_archive_content(
-        HTML, ARCHIVE_COPY, URL
+    body, fields, copy_date, verified, source_mismatch, notes = (
+        article2md._extract_archive_content(HTML, ARCHIVE_COPY, URL)
     )
 
     assert body == BODY
@@ -651,6 +651,7 @@ def test_extractor_child_uses_fixture_html_without_importing_server(
     assert copy_date == "2026-03-02 08:00:00 UTC"
     assert verified is True
     assert source_mismatch is False
+    assert notes == []
     assert not server_import_marker.exists()
     extraction_call = json.loads(calls_file.read_text(encoding="utf-8"))
     assert extraction_call["parsed_tree"] is True
@@ -797,7 +798,7 @@ def test_worker_decodes_legacy_charsets_before_lxml_parsing(
     </head><body><article><h1>Encoding fixture</h1><p>{paragraph}</p></article></body></html>
     """).encode(codec)
 
-    body, metadata, _, verified, _ = article2md._extract_archive_content(
+    body, metadata, _, verified, *_ = article2md._extract_archive_content(
         page, ARCHIVE_COPY, URL, content_type=f"text/html; charset={label}"
     )
 

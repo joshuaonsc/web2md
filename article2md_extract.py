@@ -36,6 +36,7 @@ _PICTURE_MARK = "https://picture.invalid/{}.jpg"
 _PICTURE_MARK_RE = re.compile(
     r"!\[\]\(https://picture\.invalid/(\d+)\.jpg\)(?:[ \t]+$)?", re.MULTILINE
 )
+_PICTURE_MARK_ADDRESS_RE = re.compile(r"https://picture\.invalid/(\d+)\.jpg")
 _PICTURE_FILE_RE = re.compile(
     r"\S\.(?:avif|bmp|gif|hei[cf]|jpe?g|png|webp)\b", re.IGNORECASE
 )
@@ -52,6 +53,8 @@ _PICTURE_FILE_NAME_RE = re.compile(
     r"\S+\.(?:avif|bmp|gif|hei[cf]|jpe?g|png|svg|webp)", re.IGNORECASE
 )
 _MAX_DESCRIPTION_CHARS = 300
+# Captioned pictures named in the Retrieval Notes as left out of the text.
+_MAX_LEFT_OUT_LISTED = 5
 _COMPARABLE_CHARACTERS = str.maketrans(
     {"‘": "'", "’": "'", "“": '"', "”": '"',
      "–": "-", "—": "-"}
@@ -482,6 +485,14 @@ def _comparable(words):
     return " ".join(words.casefold().split()).strip(" .,:;!?")
 
 
+def _shortened(words):
+    """Words cut at a word when they run past _MAX_DESCRIPTION_CHARS."""
+    if len(words) <= _MAX_DESCRIPTION_CHARS:
+        return words
+    cut = words[:_MAX_DESCRIPTION_CHARS]
+    return (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(" ,;:") + "…"
+
+
 def _picture_description(alt, caption):
     """The publisher's description of a picture, its alt text, or None.
 
@@ -498,22 +509,29 @@ def _picture_description(alt, caption):
         or re.search(rf"(?<!\w){re.escape(plain)}(?!\w)", _comparable(caption))
     ):
         return None
-    if len(words) > _MAX_DESCRIPTION_CHARS:
-        cut = words[:_MAX_DESCRIPTION_CHARS]
-        words = (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(" ,;:") + "…"
-    return words
+    return _shortened(words)
+
+
+def _caption_words(caption):
+    """A <figcaption>'s words as a reader sees them.
+
+    Spaced once, and with no space before a comma, full stop or closing
+    bracket where a tag ended.
+    """
+    words = " ".join(" ".join(caption.xpath(".//text()")).split())
+    return re.sub(r" (?=[,.)](?:\s|$))", "", words)
 
 
 def _mark_pictures(tree, archived_url):
     """Give each picture a numbered mark for an address.
 
-    Returns the real address and the description of each, by number. A marked
-    picture is still a picture to the extractor, which decides whether and where
-    it belongs in the text. Pictures without an address, and those one pixel wide
-    or high, are taken out. A picture that appears twice keeps the first
-    description either copy has.
+    Returns the real address, the description and the caption of each, by
+    number. A marked picture is still a picture to the extractor, which decides
+    whether and where it belongs in the text. Pictures without an address, and
+    those one pixel wide or high, are taken out. A picture that appears twice
+    keeps the first description and the first caption either copy has.
     """
-    numbers, descriptions = {}, []
+    numbers, descriptions, captions = {}, [], []
     for image in list(tree.iter("img")):
         unseen = any(
             re.fullmatch(r"[01](?:px)?", (image.get(side) or "").strip())
@@ -527,17 +545,19 @@ def _mark_pictures(tree, archived_url):
         number = numbers.setdefault(address, len(numbers))
         figure = next(image.iterancestors("figure"), None)
         caption = (
-            " ".join(figure.xpath(".//figcaption//text()"))
+            " ".join(filter(None, map(_caption_words, figure.iter("figcaption"))))
             if figure is not None else ""
         )
         description = _picture_description(image.get("alt"), caption)
         if number == len(descriptions):
             descriptions.append(description)
-        elif descriptions[number] is None:
-            descriptions[number] = description
+            captions.append(caption)
+        else:
+            descriptions[number] = descriptions[number] or description
+            captions[number] = captions[number] or caption
         image.attrib.clear()
         image.set("src", _PICTURE_MARK.format(number))
-    return list(zip(numbers, descriptions))
+    return list(zip(numbers, descriptions, captions))
 
 
 def _keep_captions(tree):
@@ -550,11 +570,11 @@ def _keep_captions(tree):
         figure = next(caption.iterancestors("figure"), None)
         if figure is None or figure.find(".//img") is None:
             continue
-        words = " ".join(" ".join(caption.xpath(".//text()")).split())
+        words = _caption_words(caption)
         caption.drop_tree()
         if words:
             paragraph = figure.makeelement("p")
-            paragraph.text = re.sub(r" (?=[,.)](?:\s|$))", "", words)
+            paragraph.text = words
             figure.append(paragraph)
 
 
@@ -600,14 +620,43 @@ def _prepare_page(tree, archived_url):
     """Settle pictures and captions in the page, before the extractor reads it.
 
     Nothing has to be recognised in the finished Markdown afterwards, except the
-    marks set here. Returns each picture's real address and description by
-    number, for _write_picture_links().
+    marks set here. Returns each picture's real address, description and caption
+    by number, for _left_out_pictures() and _write_picture_links().
     """
     pictures = _mark_pictures(tree, archived_url)
     _keep_captions(tree)
     _keep_wordless_galleries(tree)
     _part_exclamation_marks(tree)
     return pictures
+
+
+def _left_out_pictures(body, pictures):
+    """Retrieval Notes lines naming the captioned pictures the text left out.
+
+    The extractor keeps the block of text it takes for the article, and a
+    picture outside that block is not in the result. A lead picture set apart
+    from the text is the usual case. Pictures without a caption are passed
+    over: most of what is left out is portraits, badges and thumbnails of other
+    stories. The body still holds the marks when this runs.
+    """
+    kept = {int(number) for number in _PICTURE_MARK_ADDRESS_RE.findall(body)}
+    left_out = [
+        (address, caption)
+        for number, (address, _description, caption) in enumerate(pictures)
+        if caption and number not in kept
+    ]
+    lines = [
+        f'Left out of the text: a captioned picture, "{_shortened(caption)}" '
+        f"({address})."
+        for address, caption in left_out[:_MAX_LEFT_OUT_LISTED]
+    ]
+    more = len(left_out) - _MAX_LEFT_OUT_LISTED
+    if more > 0:
+        lines.append(
+            f"Left out of the text: {more} more captioned "
+            f"picture{'s' if more > 1 else ''}, not listed."
+        )
+    return lines
 
 
 def _write_picture_links(body, pictures, title=None):
@@ -619,7 +668,7 @@ def _write_picture_links(body, pictures, title=None):
     headline = _comparable(title)
 
     def link(match):
-        address, description = pictures[int(match.group(1))]
+        address, description, _caption = pictures[int(match.group(1))]
         if not description or _comparable(description) == headline:
             return f"[image]({address})"
         words = re.sub(r"([\\\[\]])", r"\\\1", description)
@@ -716,7 +765,9 @@ def _extract(html, archived_url, requested_url, content_type=None):
     article_metadata, metadata_verified = _metadata(
         metadata, requested_url, archived_url
     )
+    notes = []
     if body:
+        notes = _left_out_pictures(body, pictures)
         # The title is None here unless it is tied to the article, which is
         # also when the result's header shows it.
         body = _write_picture_links(body, pictures, article_metadata["title"])
@@ -735,6 +786,7 @@ def _extract(html, archived_url, requested_url, content_type=None):
             archive_source and not _same_page(archive_source, requested_url)
         ),
         "copy_date": _copy_date(sample, archived_url),
+        "notes": notes,
         "stderr": stderr_capture.getvalue(),
         "stdout_chars": len(stdout_capture.getvalue()),
     }
