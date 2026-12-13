@@ -31,6 +31,25 @@ _XML_ENCODING_RE = re.compile(
     re.IGNORECASE,
 )
 _ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
+# The wording of pages that ask a visitor to prove they are human, Cloudflare's
+# among them. Lower case, and no phrase holds another.
+_HUMAN_CHECK_PHRASES = (
+    "verify you are human",
+    "verifying you are human",
+    "are you a robot",
+    "checking your browser",
+    "complete the captcha",
+    "human verification",
+    "complete the security check",
+    "why do i have to complete a captcha",
+    "completing the captcha proves you are a human",
+    "what can i do to prevent this in the future",
+    "attention required! | cloudflare",
+    "checking if the site connection is secure",
+    "needs to review the security of your connection",
+    "enable javascript and cookies to continue",
+    "ddos protection by cloudflare",
+)
 # A picture's mark: an address on a host that cannot exist (RFC 2606).
 _PICTURE_MARK = "https://picture.invalid/{}.jpg"
 _PICTURE_MARK_RE = re.compile(
@@ -100,17 +119,25 @@ def _host(url):
 
 
 def _archive_error(title, sample, challenge_markup):
+    """("human_check" or "error_page", message) when the page is no article.
+
+    A human-check page is known by its wording: one phrase near the top of a
+    page that carries a check's markup, or two phrases anywhere on a short
+    page. The second case is for a saved copy, which can itself be a check
+    page whose markup is gone.
+    """
     opening = f"{title} {sample[:1200]}".lower()
-    human_check = (
-        "verify you are human",
-        "are you a robot",
-        "checking your browser",
-        "complete the captcha",
-        "human verification",
-    )
-    title_lower = title.lower()
-    if challenge_markup and any(marker in opening for marker in human_check):
+    whole = f"{title} {sample}".lower()
+    short_page = len(sample) < _SAMPLE_CHARS
+    if (
+        challenge_markup
+        and any(phrase in opening for phrase in _HUMAN_CHECK_PHRASES)
+    ) or (
+        short_page
+        and sum(phrase in whole for phrase in _HUMAN_CHECK_PHRASES) >= 2
+    ):
         return "human_check", "archive.is returned a human-check page instead of an article copy"
+    title_lower = title.lower()
     if title_lower in {"404 not found", "not found", "archive error", "error"}:
         return "error_page", f"archive.is returned an error page (title: {title})"
     return None, None

@@ -436,6 +436,10 @@ address of the copy.
 Only the archive's own hosts are contacted, and each redirect is checked
 against them before it is followed. One article is fetched at a time. An error
 page or a human-check page is reported as what it is, and nothing is retried.
+In trial 10 archive.is answered with Cloudflare's "One more step" check page,
+and the tool passed it on as the article. A check page is now also known by
+its wording alone, two of its phrases on a short page, because a saved copy
+can lack the check's markup.
 
 Commits: [`74a29e5`][74a29e5], [`0ac62e6`][0ac62e6].
 
@@ -550,6 +554,7 @@ Live pages are loaded sparingly and one at a time.
 | 7, 2026-12-12 | An article | 6,607 characters in 6 seconds | No title, author or date; the copy's date unknown; the one picture listed twice (5.18, 5.20) | See trial 8 |
 | 8, 2026-12-12 | The same article | 6,458 characters in 3 seconds; title, author and the copy's date given, the picture listed once | No publication named | The publisher's host stands in for it (5.18) |
 | 9, 2026-12-12 | The same article, through the connector with its token | 6,471 characters; the publisher's host given as the publication | The copy's time given without its time zone | The time from the copy's address is marked UTC (5.18) |
+| 10, 2026-12-13 | Another article | Cloudflare's "One more step" check page, returned as the article (1,022 characters) | The check page was not recognised | The call fails as a human-check page (5.17) |
 
 ## 8. Limits
 
