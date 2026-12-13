@@ -103,6 +103,7 @@ def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
     "## Processing Log",
     "[size]",
     "Untitled article",
+    "[image: ",
     "unknown",
     "FAILED: ",
     "Diagnostic log:",

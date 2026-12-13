@@ -1,4 +1,4 @@
-Last edited: 2026-12-12 16:30
+Last edited: 2026-12-12 21:46
 
 Summarize Reddit discussions scraped with reddit2md, the Reddit converter of the web2md MCP server (connector name: web2md; tool name: reddit_to_markdown). Identify and document tool failures to support ongoing improvement of the reddit2md integration.
 
@@ -110,7 +110,7 @@ Before summarizing, check:
 (a) It arrived whole — a finished result (one that is not a "FAILED: …" message) ends with the "[size]" line. If the line is missing, the result did not arrive whole: say so, and present your summary as covering only what arrived.
 (b) Retrieval Notes — read them and carry what they say into your report. If they say the text was truncated, your summary covers only the part that was returned; say that.
 (c) No completeness marker — an article result has no "## Coverage Notes". The tool takes the main text out of the page and cannot say what it left out, so do not state that the article is complete. Say what you received.
-(d) Pictures — an image in the text is a link to a picture the tool did not look at. Do not describe it or guess at what it shows.
+(d) Pictures — a picture in the text is a link the tool did not look at: [image](address), or [image: words](address) when the publisher described it. The words are the publisher's description (its alt text); you may repeat them as the publisher's, without adding to them. Do not describe a picture yourself or guess at what it shows.
 
 ARTICLE SUMMARY: begin with the article's title as a top-level header, and below it a line with the author, the publication and the date where the result has them. Leave out what the result does not give; do not fill it in from memory. If the header reads "Untitled article", use the headline at the top of the text if there is one and say that it comes from the text. How the summary reads is your judgement: keep the author's terms and framing where they carry the point, and quote where the exact wording matters. The full text is already in the tool result, so the summary does not need to reproduce it. End with a Retrieval Note that states: that the text was read from a saved copy at the vault named in the Retrieval Notes and may differ from the publisher's current page; the address that was asked for and the address of the copy; the date of the copy, or that it is unknown; whether the text was cut short; the result's size as the figure on the "[size]" line; and any failure or anomaly.
 

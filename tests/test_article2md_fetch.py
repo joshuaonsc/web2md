@@ -846,7 +846,8 @@ def test_real_trafilatura_fixture_preserves_picture_and_caption_on_normal_path()
     result = article2md_extract._extract(page, ARCHIVE_COPY, URL)
 
     assert result["status"] == "ok"
-    image_link = "[image](https://images.example/pic_%28dawn%29.jpg)"
+    # The alt text is kept, with its square brackets escaped.
+    image_link = r"[image: The valley \[at dawn\]](https://images.example/pic_%28dawn%29.jpg)"
     assert result["body"].count(image_link) == 1
     blocks = result["body"].split("\n\n")
     image_position = blocks.index(image_link)
@@ -881,7 +882,7 @@ def test_real_trafilatura_kept_picture_outside_article_region_keeps_caption():
     result = article2md_extract._extract(page, ARCHIVE_COPY, URL)
 
     assert result["status"] == "ok"
-    image_link = "[image](https://images.example/valley.jpg)"
+    image_link = "[image: A valley](https://images.example/valley.jpg)"
     assert result["body"].count(image_link) == 1
     blocks = result["body"].split("\n\n")
     image_position = next(

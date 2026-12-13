@@ -43,6 +43,19 @@ _PLACEHOLDER_PICTURE_RE = re.compile(
     r"/(?:blank|dummy|spacer|placeholder|pixel|1x1|transparent)\.\w+$",
     re.IGNORECASE,
 )
+# Alt text that only says there is a picture, or names its file.
+_PICTURE_WORDS = {
+    "graphic", "illustration", "image", "img", "null", "photo", "photograph",
+    "pic", "picture", "placeholder", "thumbnail", "undefined", "untitled",
+}
+_PICTURE_FILE_NAME_RE = re.compile(
+    r"\S+\.(?:avif|bmp|gif|hei[cf]|jpe?g|png|svg|webp)", re.IGNORECASE
+)
+_MAX_DESCRIPTION_CHARS = 300
+_COMPARABLE_CHARACTERS = str.maketrans(
+    {"‘": "'", "’": "'", "“": '"', "”": '"',
+     "–": "-", "—": "-"}
+)
 
 
 def _page_signals(tree):
@@ -456,14 +469,49 @@ def _picture_address(image, archived_url):
     return quote(address, safe=":/?#[]@!$&'*+,;=%-._~")
 
 
-def _mark_pictures(tree, archived_url):
-    """Give each picture a numbered mark for an address; return the real ones.
+def _comparable(words):
+    """Words as a reader compares them.
 
-    A marked picture is still a picture to the extractor, which decides whether
-    and where it belongs in the text. Pictures without an address, and those
-    one pixel wide or high, are taken out.
+    Case, curly quotes, dashes, Markdown's emphasis marks, spacing and the
+    punctuation at either end make no difference.
     """
-    numbers = {}
+    words = (words or "").translate(_COMPARABLE_CHARACTERS)
+    words = re.sub(r"[*_`\\]", "", words)
+    return " ".join(words.casefold().split()).strip(" .,:;!?")
+
+
+def _picture_description(alt, caption):
+    """The publisher's description of a picture, its alt text, or None.
+
+    None when there is none, when it only says that there is a picture or names
+    the file, and when the picture's caption already says it. A long one is cut
+    at a word.
+    """
+    words = " ".join((alt or "").split())
+    plain = _comparable(words)
+    if (
+        not plain
+        or plain in _PICTURE_WORDS
+        or _PICTURE_FILE_NAME_RE.fullmatch(words)
+        or re.search(rf"(?<!\w){re.escape(plain)}(?!\w)", _comparable(caption))
+    ):
+        return None
+    if len(words) > _MAX_DESCRIPTION_CHARS:
+        cut = words[:_MAX_DESCRIPTION_CHARS]
+        words = (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(" ,;:") + "…"
+    return words
+
+
+def _mark_pictures(tree, archived_url):
+    """Give each picture a numbered mark for an address.
+
+    Returns the real address and the description of each, by number. A marked
+    picture is still a picture to the extractor, which decides whether and where
+    it belongs in the text. Pictures without an address, and those one pixel wide
+    or high, are taken out. A picture that appears twice keeps the first
+    description either copy has.
+    """
+    numbers, descriptions = {}, []
     for image in list(tree.iter("img")):
         unseen = any(
             re.fullmatch(r"[01](?:px)?", (image.get(side) or "").strip())
@@ -475,9 +523,19 @@ def _mark_pictures(tree, archived_url):
                 image.drop_tree()
             continue
         number = numbers.setdefault(address, len(numbers))
+        figure = next(image.iterancestors("figure"), None)
+        caption = (
+            " ".join(figure.xpath(".//figcaption//text()"))
+            if figure is not None else ""
+        )
+        description = _picture_description(image.get("alt"), caption)
+        if number == len(descriptions):
+            descriptions.append(description)
+        elif descriptions[number] is None:
+            descriptions[number] = description
         image.attrib.clear()
         image.set("src", _PICTURE_MARK.format(number))
-    return list(numbers)
+    return list(zip(numbers, descriptions))
 
 
 def _keep_captions(tree):
@@ -540,21 +598,55 @@ def _prepare_page(tree, archived_url):
     """Settle pictures and captions in the page, before the extractor reads it.
 
     Nothing has to be recognised in the finished Markdown afterwards, except the
-    marks set here. Returns the pictures' real addresses by number, for
-    _write_picture_links().
+    marks set here. Returns each picture's real address and description by
+    number, for _write_picture_links().
     """
-    addresses = _mark_pictures(tree, archived_url)
+    pictures = _mark_pictures(tree, archived_url)
     _keep_captions(tree)
     _keep_wordless_galleries(tree)
     _part_exclamation_marks(tree)
-    return addresses
+    return pictures
 
 
-def _write_picture_links(body, addresses):
-    """Replace each mark with a plain link, the form the Reddit side uses."""
-    return _PICTURE_MARK_RE.sub(
-        lambda match: f"[image]({addresses[int(match.group(1))]})", body
-    )
+def _write_picture_links(body, pictures, title=None):
+    """Replace each mark with a plain link, the form the Reddit side uses.
+
+    A picture the publisher described is written [image: description](address).
+    A description that only repeats the title is left out.
+    """
+    headline = _comparable(title)
+
+    def link(match):
+        address, description = pictures[int(match.group(1))]
+        if not description or _comparable(description) == headline:
+            return f"[image]({address})"
+        words = re.sub(r"([\\\[\]])", r"\\\1", description)
+        return f"[image: {words}]({address})"
+
+    return _PICTURE_MARK_RE.sub(link, body)
+
+
+def _drop_repeated_headline(body, title):
+    """Take the headline out of the top of the text when it repeats the title.
+
+    article2md.to_md() puts the title above the text, and the page's own
+    headline usually opens the text with the same words. A section name or a
+    date can stand above the headline, so the first three blocks are compared.
+    Without a title the headline stays: it is then the only one there is.
+    """
+    headline = _comparable(title)
+    if not headline:
+        return body
+    for count, block in enumerate(re.finditer(r"[^\n]+(?:\n[^\n]+)*", body)):
+        if count == 3:
+            break
+        if _comparable(block.group().lstrip("#")) == headline:
+            before = body[:block.start()].rstrip("\n")
+            after = body[block.end():].lstrip("\n")
+            if not after.strip():
+                return body
+            return f"{before}\n\n{after}" if before else after
+    return body
 
 
 def _extract(html, archived_url, requested_url, content_type=None):
@@ -583,7 +675,7 @@ def _extract(html, archived_url, requested_url, content_type=None):
     if status:
         return {"status": status, "error": message}
 
-    picture_addresses = _prepare_page(tree, archived_url)
+    pictures = _prepare_page(tree, archived_url)
 
     stdout_capture, stderr_capture = io.StringIO(), io.StringIO()
     with warnings.catch_warnings(), contextlib.redirect_stdout(
@@ -619,11 +711,14 @@ def _extract(html, archived_url, requested_url, content_type=None):
                 "stdout_chars": len(stdout_capture.getvalue()),
             }
 
-    if body:
-        body = _write_picture_links(body, picture_addresses)
     article_metadata, metadata_verified = _metadata(
         metadata, requested_url, archived_url
     )
+    if body:
+        # The title is None here unless it is tied to the article, which is
+        # also when the result's header shows it.
+        body = _write_picture_links(body, pictures, article_metadata["title"])
+        body = _drop_repeated_headline(body, article_metadata["title"])
     if metadata_verified:
         article_metadata["published"] = _article_published_date(
             tree, archived_url

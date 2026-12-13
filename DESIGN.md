@@ -483,9 +483,11 @@ Commits: [`f1f7c34`][f1f7c34], [`86ecc93`][86ecc93], [`c0bcb7f`][c0bcb7f],
 
 Each picture in the page first gets a numbered mark for an address. Trafilatura
 decides whether and where the picture belongs in the text, and each mark is then
-replaced by a plain `[image](url)` link, as in a thread (5.8). A caption is
-copied word for word and follows its figure's last picture. Nothing opens or
-describes a picture.
+replaced by a plain `[image](url)` link, as in a thread (5.8). When the
+publisher described the picture in its alt text, the link carries those words,
+`[image: words](url)`, unless they only say there is a picture, name its file, or
+repeat its caption or the title. A caption is copied word for word and follows
+its figure's last picture. Nothing in the tool opens a picture or describes one.
 
 The version before looked for pictures in the finished Markdown, put back the
 ones Trafilatura had left out, and matched captions by their words. It took
@@ -543,6 +545,7 @@ Live pages are loaded sparingly and one at a time.
 | 6, 2026-12-09 | 177 comments and an open poll | 173 captured, complete, 88 seconds; the poll read as open, with its options, the votes so far and its closing time | Nothing | |
 | 7, 2026-12-12 | An article | 6,607 characters in 6 seconds | No title, author or date; the copy's date unknown; the one picture listed twice (5.18, 5.20) | See trial 8 |
 | 8, 2026-12-12 | The same article | 6,458 characters in 3 seconds; title, author and the copy's date given, the picture listed once | No publication named | The publisher's host stands in for it (5.18) |
+| 9, 2026-12-12 | The same article, through the connector with its token | 6,471 characters; the publisher's host given as the publication | Nothing | |
 
 ## 8. Limits
 
