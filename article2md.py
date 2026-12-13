@@ -575,7 +575,7 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
             "Vault used: archive.is.",
             f"Original article URL: {url}",
             f"Archive copy date: {copy_date or 'unknown'}.",
-            "Link and image URLs are extracted from the archived HTML; the archive copy URL is used to resolve relative destinations.",
+            "Link and image URLs are extracted from the archived HTML; links the archive sends through its own redirect are given their destination, and the archive copy URL is used to resolve relative destinations.",
             *extraction_notes,
         ]
         if not metadata_verified:

@@ -31,6 +31,16 @@ _XML_ENCODING_RE = re.compile(
     re.IGNORECASE,
 )
 _ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
+# A copy's links go through the archive's own redirect:
+# https://archive.is/o/<the copy's code>/<destination>.
+_ARCHIVE_REDIRECT_RE = re.compile(
+    r"^https?://[^/?#]+/o/[A-Za-z0-9]+/(.+)$", re.IGNORECASE | re.DOTALL
+)
+_HOST_NAME_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+"
+    r"(?=[:/?#]|$)",
+    re.IGNORECASE,
+)
 # The wording of pages that ask a visitor to prove they are human, Cloudflare's
 # among them. Lower case, and no phrase holds another.
 _HUMAN_CHECK_PHRASES = (
@@ -194,6 +204,39 @@ def _archive_source_url(archived_url):
     except ValueError:
         return None
     return source_url if source_parts.hostname else None
+
+
+def _link_destination(href, archived_url):
+    """Where a link the archive sends through its redirect leads, or None.
+
+    In the redirect's address the archive keeps "https://" and leaves
+    "http://" out, so a destination without a scheme is an http one. It writes
+    a "#" as "%23", so that what follows reaches the archive's server. None for
+    any other link, and for a destination that is not a web address.
+    """
+    try:
+        address = urljoin(archived_url or "", (href or "").strip())
+    except ValueError:
+        return None
+    if _host(address) not in _ARCHIVE_HOSTS:
+        return None
+    match = _ARCHIVE_REDIRECT_RE.match(address)
+    if not match:
+        return None
+    destination = match.group(1).replace("%23", "#", 1)
+    if re.match(r"https?://[^/?#]", destination, re.IGNORECASE):
+        return destination
+    if _HOST_NAME_RE.match(destination):
+        return "http://" + destination
+    return None
+
+
+def _unwrap_archive_links(tree, archived_url):
+    """Give each link the archive sends through its redirect its destination."""
+    for link in tree.iter("a"):
+        destination = _link_destination(link.get("href"), archived_url)
+        if destination:
+            link.set("href", destination)
 
 
 def _same_page(first_url, second_url):
@@ -663,12 +706,14 @@ def _part_exclamation_marks(tree):
 
 
 def _prepare_page(tree, archived_url):
-    """Settle pictures and captions in the page, before the extractor reads it.
+    """Settle links, pictures and captions in the page, before the extractor reads it.
 
-    Nothing has to be recognised in the finished Markdown afterwards, except the
-    marks set here. Returns each picture's real address, description and caption
-    by number, for _left_out_pictures() and _write_picture_links().
+    Of the pictures, nothing has to be recognised in the finished Markdown
+    afterwards, except the marks set here. Returns each picture's real address,
+    description and caption by number, for _left_out_pictures() and
+    _write_picture_links().
     """
+    _unwrap_archive_links(tree, archived_url)
     pictures = _mark_pictures(tree, archived_url)
     _keep_captions(tree)
     _keep_wordless_galleries(tree)

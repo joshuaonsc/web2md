@@ -460,6 +460,12 @@ only when the article's own metadata has one, and never when it is the copy's
 time of saving: during review, a made-up page showed the day a copy was saved
 coming out as the day the article was published.
 
+The copy's links lead through the archive's own redirect,
+`https://archive.is/o/<code>/<destination>`. The archive writes `https://` in
+that address and leaves `http://` out, so in trial 12 one link came back with
+no scheme. Each such link is now given its destination, with `http://` put
+back where the archive left it out.
+
 There is no completeness phrase (5.1). The program that picks the main text out
 of a page cannot say what text it left behind, and the reading model is told
 not to call an article complete.

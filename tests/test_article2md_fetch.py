@@ -976,7 +976,7 @@ def test_end_to_end_fetch_returns_fixture_article_notes_and_image_links(
             "Vault used: archive.is.",
             f"Original article URL: {URL}",
             "Archive copy date: 2026-03-02 08:00:00 UTC.",
-            "Link and image URLs are extracted from the archived HTML; the archive copy URL is used to resolve relative destinations.",
+            "Link and image URLs are extracted from the archived HTML; links the archive sends through its own redirect are given their destination, and the archive copy URL is used to resolve relative destinations.",
         ],
     }
     assert "[image](https://images.example/pic.jpg)" in article["body"]
