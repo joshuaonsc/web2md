@@ -102,6 +102,10 @@ _PICTURE_FILE_NAME_RE = re.compile(
 # pair of round brackets.
 _MARKDOWN_LINK = r"!?\[(?:[^\[\]\\]|\\.)*\]\((?:[^()\s]|\([^()\s]*\))*\)"
 _MARKDOWN_LINK_RE = re.compile(_MARKDOWN_LINK)
+# The same link in parts: its words and its address.
+_MARKDOWN_LINK_PARTS_RE = re.compile(
+    r"!?\[((?:[^\[\]\\]|\\.)*)\]\(((?:[^()\s]|\([^()\s]*\))*)\)"
+)
 # A line with nothing but links on it, in a list or not.
 _LINKS_ONLY_LINE_RE = re.compile(
     rf"^\s*(?:(?:[-*+]|\d+[.)])\s*)?(?:{_MARKDOWN_LINK}[\s|·•,/]*)*$"
@@ -110,9 +114,6 @@ _LINKS_ONLY_LINE_RE = re.compile(
 # on the page: a sidebar, a menu, a picture, a quoted post or a story card.
 _ELSEWHERE_TAGS = {"aside", "nav", "figure", "blockquote", "article"}
 _UPDATE_LABEL_RE = re.compile(r"\b(?:updated|modified)\b", re.IGNORECASE)
-# The heading of a list of links to other stories at the end of the text, as
-# _comparable() gives it. One wording so far, from trial 12.
-_RELATED_HEADINGS = {"related"}
 # HTML's white space. A browser shows a run of it as one space, and a
 # non-breaking space is no part of a run.
 _WHITE_SPACE = " \t\n\r\f"
@@ -133,6 +134,22 @@ _INLINE_TAGS = {
 _SPACING_STYLE_RE = re.compile(
     r"(?:^|;)\s*(display|white-space)\s*:\s*([a-z-]+)", re.IGNORECASE
 )
+# A line that opens with a link or a picture, in a list or not.
+_LINK_LED_LINE_RE = re.compile(rf"^\s*(?:(?:[-*+]|\d+[.)])\s*)?{_MARKDOWN_LINK}")
+_HEADING_LINE_RE = re.compile(r"^#{1,6}\s")
+# A short line above a list of links reads as the list's label.
+_MAX_LABEL_CHARS = 60
+# A text that ends in more labelled lists of links than this is an article of
+# lists, and keeps them.
+_MAX_CLOSING_LINK_LISTS = 2
+# Below this much text in <p> tags the extractor reads a page's <div>s as its
+# paragraphs: three times Trafilatura's MIN_EXTRACTED_SIZE.
+_PARAGRAPH_TEXT_SWITCH = 750
+# The words between the names in a byline.
+_BYLINE_JOINERS = {",", "and", ", and", "&"}
+_MAX_BYLINE_CHARS = 120
+# A byline holds little besides its names: "By", a comma, "and".
+_BYLINE_SPARE_CHARS = 30
 _MAX_DESCRIPTION_CHARS = 300
 # Captioned pictures named in the Retrieval Notes as left out of the text.
 _MAX_LEFT_OUT_LISTED = 5
@@ -349,7 +366,20 @@ def _copy_date(sample, archived_url=None):
     return formatted
 
 
-def _metadata(metadata, requested_url, archived_url=None):
+def _whole_title(title, page_title):
+    """The page's own title, when the title that came out is a cut copy of it.
+
+    The archive writes the page's title into the copy's details, and cuts a
+    long one short with an ellipsis.
+    """
+    if title and page_title and title.endswith(("…", "...")):
+        stem = title.rstrip(".…").rstrip()
+        if stem and len(page_title) > len(stem) and page_title.startswith(stem):
+            return page_title
+    return title
+
+
+def _metadata(metadata, requested_url, archived_url=None, page_title=None):
     """The article's details, when they are tied to the address asked for.
 
     Either the page names a source on that host, or the copy's own address
@@ -376,7 +406,7 @@ def _metadata(metadata, requested_url, archived_url=None):
             (host for host in sources if host and host not in _ARCHIVE_HOSTS), None
         )
     return {
-        "title": _plain(getattr(metadata, "title", None)),
+        "title": _whole_title(_plain(getattr(metadata, "title", None)), page_title),
         "author": _plain(getattr(metadata, "author", None)),
         "site": site,
         "published": None,
@@ -434,6 +464,50 @@ def _belongs_elsewhere(stamp, article, own_addresses):
     return False
 
 
+def _headline_article(tree):
+    """The <article> that holds the page's headline, or None."""
+    return next(
+        (found for heading in tree.iter("h1")
+         if (found := next(heading.iterancestors("article"), None)) is not None),
+        None,
+    )
+
+
+def _byline_author(tree):
+    """The names linked after the word "By" in the article that holds the headline.
+
+    For a page whose details name no author: a copy from the archive keeps the
+    byline and drops the publisher's metadata. Only a short line counts, so
+    that a sentence which opens with "By" and a link is not taken for one.
+    """
+    article = _headline_article(tree)
+    if article is None:
+        return None
+    for link in article.iter("a"):
+        lead = link.xpath("preceding::text()[normalize-space()][1]")
+        line = link.getparent()
+        if (
+            not lead
+            or " ".join(lead[0].split()).rstrip(":") not in {"By", "BY"}
+            or line is None
+            or len(" ".join(line.text_content().split())) > _MAX_BYLINE_CHARS
+            or _belongs_elsewhere(link, article, ())
+        ):
+            continue
+        names, name = [], link
+        while name is not None and name.tag == "a":
+            words = " ".join(name.text_content().split())
+            if not words:
+                break
+            names.append(words)
+            if " ".join((name.tail or "").split()).casefold() not in _BYLINE_JOINERS:
+                break
+            name = name.getnext()
+        if names:
+            return ", ".join(names)
+    return None
+
+
 def _printed_publication_date(tree, saved_at, own_addresses):
     """The date printed with the headline, read from the article's <time> tag.
 
@@ -443,11 +517,7 @@ def _printed_publication_date(tree, saved_at, own_addresses):
     unless it belongs to something else on the page, is labelled as an update,
     or is the copy's own time of saving.
     """
-    article = next(
-        (found for heading in tree.iter("h1")
-         if (found := next(heading.iterancestors("article"), None)) is not None),
-        None,
-    )
+    article = _headline_article(tree)
     if article is None:
         return None
     for stamp in article.iter("time"):
@@ -720,15 +790,40 @@ def _caption_words(caption):
     return re.sub(r" (?=[,.)](?:\s|$))", "", words)
 
 
-def _drop_author_portraits(tree):
-    """Take out the pictures inside a link marked as the author's.
+def _is_author_link(link):
+    return "author" in (link.get("rel") or "").casefold().split()
 
-    A link with rel="author" goes to the author's page, so a picture inside it
-    is the author's portrait, which is part of the byline. A link left with no
-    words goes as well.
+
+def _byline_block(link):
+    """The largest block around an author's link that holds only the byline.
+
+    That is the names and a few words such as "By" and "and". None when the
+    words beside the name already run longer than that.
+    """
+    block = None
+    for ancestor in link.iterancestors():
+        if ancestor.tag in {"article", "main", "body", "html"}:
+            break
+        names = sum(
+            len(" ".join(name.text_content().split()))
+            for name in ancestor.iter("a") if _is_author_link(name)
+        )
+        words = len(" ".join(ancestor.text_content().split()))
+        if words - names > _BYLINE_SPARE_CHARS:
+            break
+        block = ancestor
+    return block
+
+
+def _drop_author_portraits(tree):
+    """Take out the author's portrait, which is part of the byline.
+
+    A link with rel="author" goes to the author's page. A picture inside it is
+    the portrait, and so is a picture that stands with it in a block holding
+    nothing but the byline. A link left with no words goes as well.
     """
     for link in list(tree.iter("a")):
-        if "author" not in (link.get("rel") or "").casefold().split():
+        if not _is_author_link(link):
             continue
         images = list(link.iter("img"))
         for image in images:
@@ -739,6 +834,36 @@ def _drop_author_portraits(tree):
             and link.getparent() is not None
         ):
             link.drop_tree()
+            continue
+        block = _byline_block(link)
+        if block is not None:
+            for image in list(block.iter("img")):
+                if next(image.iterancestors("figure"), None) is None:
+                    image.drop_tree()
+
+
+def _adopt_stray_captions(tree):
+    """Give a caption that stands beside its figure to that figure.
+
+    A <figcaption> belongs inside its <figure>. Where a page sets it after the
+    block that holds the figure, the two are joined here, so that the caption
+    follows its picture and is named with it.
+    """
+    for caption in list(tree.iter("figcaption")):
+        if next(caption.iterancestors("figure"), None) is not None:
+            continue
+        before = caption.getprevious()
+        while before is not None and not isinstance(before.tag, str):
+            before = before.getprevious()
+        if before is None:
+            continue
+        figures = [before] if before.tag == "figure" else list(before.iter("figure"))
+        if (
+            len(figures) == 1
+            and figures[0].find(".//img") is not None
+            and figures[0].find(".//figcaption") is None
+        ):
+            figures[0].append(caption)
 
 
 def _mark_pictures(tree, archived_url):
@@ -780,11 +905,19 @@ def _mark_pictures(tree, archived_url):
 
 
 def _keep_captions(tree):
-    """Make each picture's caption a paragraph at the end of its figure.
+    """Make each picture's caption a block of its own at the end of its figure.
 
-    The extractor drops a <figcaption> that is not marked up as a paragraph. The
-    words are the publisher's, copied as they stand.
+    The extractor drops a <figcaption> as it stands. The block is a paragraph
+    on a page that has paragraphs. On a page whose text stands in <div>s, as in
+    a copy from the archive, it is a <div>: the extractor reads <div>s as
+    paragraphs only while the page holds little text in <p> tags, and captions
+    made into paragraphs would be the only such text and end that. The words
+    are the publisher's, copied as they stand.
     """
+    own_paragraph_text = sum(
+        len(words) for paragraph in tree.iter("p") for words in paragraph.itertext()
+    )
+    tag = "p" if own_paragraph_text >= _PARAGRAPH_TEXT_SWITCH else "div"
     for caption in list(tree.iter("figcaption")):
         figure = next(caption.iterancestors("figure"), None)
         if figure is None or figure.find(".//img") is None:
@@ -792,9 +925,9 @@ def _keep_captions(tree):
         words = _caption_words(caption)
         caption.drop_tree()
         if words:
-            paragraph = figure.makeelement("p")
-            paragraph.text = words
-            figure.append(paragraph)
+            block = figure.makeelement(tag)
+            block.text = words
+            figure.append(block)
 
 
 def _keep_wordless_galleries(tree):
@@ -940,16 +1073,85 @@ def _collapse_white_space(tree):
         settle(element, "tail")
 
 
+def _drop_archive_panels(tree, archived_url):
+    """Leave the page the archive saved, without the archive's own panels.
+
+    A copy sets the saved page inside the archive's banner, its share panel and
+    a ruler. The extractor passes them over when the page holds an article and
+    falls back on them when it holds none. A frame the archive's browser could
+    not load holds that browser's error page, and goes too.
+    """
+    if _host(archived_url) not in _ARCHIVE_HOSTS:
+        return
+    content = next(iter(tree.xpath("//*[@id='SOLID']/*[@id='CONTENT']")), None)
+    if content is None or not tree.xpath("//*[@id='HEADER']"):
+        return
+    for child in list(content):
+        if isinstance(child.tag, str) and re.fullmatch(
+            r"(?:\d{1,3}%\s*)+", child.text_content().strip()
+        ):
+            content.remove(child)
+    kept = content
+    while kept.tag != "body" and kept.getparent() is not None:
+        parent = kept.getparent()
+        for sibling in list(parent):
+            if sibling is not kept:
+                parent.remove(sibling)
+        kept = parent
+    for frame in tree.xpath("//*[@id='main-frame-error']"):
+        if frame.getparent() is not None:
+            frame.drop_tree()
+
+
+def _adopt_headline_header(tree):
+    """Move the header that holds the headline into the article beside it.
+
+    Some pages set the headline, the line under it, the date and the lead
+    picture in a <header> next to the <article> that holds the text, inside one
+    <main>. The extractor reads the article element, and the date is looked
+    for where the headline is.
+    """
+    for heading in tree.iter("h1"):
+        if next(heading.iterancestors("article"), None) is not None:
+            return
+        header = next(heading.iterancestors("header"), None)
+        main = next(heading.iterancestors("main"), None)
+        if header is None or main is None:
+            continue
+        articles = list(main.iter("article"))
+        if len(articles) == 1 and any(main is above for above in header.iterancestors()):
+            articles[0].insert(0, header)
+        return
+
+
+def _drop_supporting_sections(tree):
+    """Take out what the page marks as standing beside its main content.
+
+    role="complementary" is the role of an <aside>, which the extractor leaves
+    out by its tag.
+    """
+    for element in tree.xpath("//*[@role]"):
+        if (
+            "complementary" in element.get("role").casefold().split()
+            and element.getparent() is not None
+        ):
+            element.drop_tree()
+
+
 def _prepare_page(tree, archived_url):
-    """Settle links, pictures and captions in the page, before the extractor reads it.
+    """Settle the page's structure, links, pictures and captions, before the extractor reads it.
 
     Of the pictures, nothing has to be recognised in the finished Markdown
     afterwards, except the marks set here. Returns each picture's real address,
     description and caption by number, for _left_out_pictures() and
     _write_picture_links().
     """
+    _drop_archive_panels(tree, archived_url)
     _unwrap_archive_links(tree, archived_url)
+    _adopt_headline_header(tree)
+    _drop_supporting_sections(tree)
     _drop_author_portraits(tree)
+    _adopt_stray_captions(tree)
     pictures = _mark_pictures(tree, archived_url)
     _keep_captions(tree)
     _keep_wordless_galleries(tree)
@@ -1028,24 +1230,125 @@ def _drop_repeated_headline(body, title):
     return body
 
 
-def _drop_closing_related_links(body):
-    """Take out a list of links headed "Related" that closes the text.
+def _closing_label(line):
+    """A heading's words, or a short line's that reads as a label, or None."""
+    words = line.strip()
+    if _HEADING_LINE_RE.match(words):
+        return re.sub(r"[*_`]", "", words.lstrip("#")).strip() or None
+    if (
+        words
+        and len(words) <= _MAX_LABEL_CHARS
+        and not _MARKDOWN_LINK_RE.search(words)
+        and not re.match(r"(?:[-*+>|]|\d+[.)])\s", words)
+        and words[-1] not in ".!?…\"”’)"
+    ):
+        return re.sub(r"[*_`]", "", words).strip() or None
+    return None
 
-    Some publishers put links to their other stories at the end of the
-    article's own markup, where the extractor keeps them. The list goes only
-    when nothing but links follows its heading, and when text stays above it.
+
+def _on_site(address, site):
+    """Whether an address is on a site, or on a part of it."""
+    host = _host(address)
+    return bool(host and site) and (
+        host == site or host.endswith("." + site) or site.endswith("." + host)
+    )
+
+
+def _closing_link_list(lines, site):
+    """Where a labelled list of links that closes the text begins, and what it is.
+
+    Every line of the list holds nothing but links and pictures. At least one
+    is a link, because a row of pictures alone can be the article's own, and
+    every link leads to the publisher's own site, as links to its other
+    stories do: a list of sources leads elsewhere.
     """
-    lines = body.split("\n")
+    index, links = len(lines), []
+    while index and _LINKS_ONLY_LINE_RE.match(lines[index - 1]):
+        index -= 1
+        links += [
+            address
+            for words, address in _MARKDOWN_LINK_PARTS_RE.findall(lines[index])
+            if words != "image" and not words.startswith("image: ")
+        ]
+    if not links or not index or not all(_on_site(link, site) for link in links):
+        return None
+    label = _closing_label(lines[index - 1])
+    if label is None:
+        return None
+    return index - 1, f'a list of links headed "{label}"'
+
+
+def _closing_related_section(lines):
+    """Where a closing section headed "Related ..." begins, and what it is.
+
+    After its heading come only further headings and lines that open with a
+    link or a picture, which is how a row of other stories reads.
+    """
     for index in range(len(lines) - 1, -1, -1):
-        if _comparable(lines[index].lstrip("#")) in _RELATED_HEADINGS:
-            before = "\n".join(lines[:index]).rstrip()
-            after = "\n".join(lines[index + 1:])
-            if before.strip() and _MARKDOWN_LINK_RE.search(after):
-                return before
-            return body
-        if not _LINKS_ONLY_LINE_RE.match(lines[index]):
-            return body
-    return body
+        if not _HEADING_LINE_RE.match(lines[index].strip()):
+            continue
+        heading = _closing_label(lines[index])
+        if not heading or not re.match(r"related\b", _comparable(heading)):
+            continue
+        rest = [line for line in lines[index + 1:] if line.strip()]
+        if rest and all(
+            _HEADING_LINE_RE.match(line.strip()) or _LINK_LED_LINE_RE.match(line)
+            for line in rest
+        ):
+            return index, f'a section headed "{heading}"'
+        return None
+    return None
+
+
+def _closing_author_note(lines, author):
+    """Where a closing paragraph that opens with the author's linked name begins."""
+    names = {
+        _comparable(name)
+        for name in re.split(r"\s*[;,]\s*|\s+and\s+", author or "") if name.strip()
+    }
+    index = len(lines)
+    while index and not lines[index - 1].strip():
+        index -= 1
+    if not index or not names:
+        return None
+    start = index - 1
+    while start and lines[start - 1].strip():
+        start -= 1
+    opening = re.match(r"\[((?:[^\[\]\\]|\\.)*)\]\(", lines[start].lstrip())
+    if opening and _comparable(opening.group(1)) in names:
+        return start, "a note about the author"
+    return None
+
+
+def _drop_closing_furniture(body, author=None, site=None):
+    """Take out what a page sets after its article, inside the article's own markup.
+
+    That is a note about the author, a list of links to the site's own pages
+    under a heading or a label, and a section headed "Related ...". Each goes
+    only from the very end of the text, and only while text stays above it. A
+    text that ends in more than two such lists of links is an article of lists
+    and is left whole. Returns the text and a line for the Retrieval Notes that
+    names what went, or None.
+    """
+    lines, gone, lists = body.split("\n"), [], 0
+    while True:
+        links = _closing_link_list(lines, site)
+        found = (
+            links
+            or _closing_author_note(lines, author)
+            or _closing_related_section(lines)
+        )
+        if not found or not any(line.strip() for line in lines[:found[0]]):
+            break
+        lines = lines[:found[0]]
+        gone.insert(0, found[1])
+        lists += bool(links)
+    if not gone or lists > _MAX_CLOSING_LINK_LISTS:
+        return body, None
+    return (
+        "\n".join(lines).rstrip(),
+        "Left out at the end of the text: " + "; ".join(gone) + ".",
+    )
 
 
 def _extract(html, archived_url, requested_url, content_type=None):
@@ -1074,6 +1377,7 @@ def _extract(html, archived_url, requested_url, content_type=None):
     if status:
         return {"status": status, "error": message}
 
+    page_title = " ".join(" ".join(tree.xpath("//head/title//text()")).split())
     pictures = _prepare_page(tree, archived_url)
 
     stdout_capture, stderr_capture = io.StringIO(), io.StringIO()
@@ -1111,8 +1415,10 @@ def _extract(html, archived_url, requested_url, content_type=None):
             }
 
     article_metadata, metadata_verified = _metadata(
-        metadata, requested_url, archived_url
+        metadata, requested_url, archived_url, page_title
     )
+    if metadata_verified and not article_metadata["author"]:
+        article_metadata["author"] = _byline_author(tree)
     notes = []
     if body:
         notes = _left_out_pictures(body, pictures)
@@ -1120,7 +1426,11 @@ def _extract(html, archived_url, requested_url, content_type=None):
         # also when the result's header shows it.
         body = _write_picture_links(body, pictures, article_metadata["title"])
         body = _drop_repeated_headline(body, article_metadata["title"])
-        body = _drop_closing_related_links(body)
+        body, closing = _drop_closing_furniture(
+            body, article_metadata["author"], _host(requested_url)
+        )
+        if closing:
+            notes.append(closing)
     if metadata_verified:
         article_metadata["published"] = _article_published_date(
             tree, archived_url, requested_url

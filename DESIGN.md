@@ -474,6 +474,14 @@ the headline survives in the copy as a `<time>` tag, and the first one in the
 story card or a link to another page is passed over, and so is one labelled
 as an update.
 
+The archive writes the page's title into the copy's details and cuts a long
+one short. The title of the page of trial 17 comes out ending in half of the
+publication's name and an ellipsis. A title cut that way is completed from the
+page's own title. A copy keeps the byline and drops the publisher's metadata, so trial 16
+came back without an author while the byline stood in its text. Where the
+details name no author, the names linked after the word "By" are read, in the
+article that holds the headline.
+
 The copy's links lead through the archive's own redirect,
 `https://archive.is/o/<code>/<destination>`. The archive writes `https://` in
 that address and leaves `http://` out, so in trial 12 one link came back with
@@ -502,11 +510,32 @@ count reaches the result, because a traceback is full of local paths.
 A page is read in the encoding a browser would choose. A byte that does not fit
 costs one character, where it used to cost the article.
 
+Trafilatura reads the saved page only. The archive's banner, its share panel
+and its ruler are taken out first, with any frame the archive's browser could
+not load. On a page with an article Trafilatura passed them over. On the page
+of trial 14, which had none, it fell back on them, and they came out as the
+text.
+
+Trafilatura reads the `<article>` element where a page has one. One site sets
+the headline, the line under it, the date and the lead picture in a `<header>`
+beside the article, inside one `<main>`. That header is moved into the article
+first, so the text opens as the page does and the date is found where the
+headline is (5.18).
+
 Trafilatura keeps some of what a publisher puts inside the article's own
 markup. In trial 12 the text ended with the site's list of three other
-stories, headed "Related". A list of nothing but links under that heading, at
-the end of the text, is now left out. Other headings stay until a trial shows
-them.
+stories, headed "Related". In trial 16 close to a third of the text was what
+the site sets after its article: a box of links under a label, a note about the author,
+a guide to earlier coverage and two rows of other stories. Three things are now
+taken from the end of the text, each from the very end only and only while text
+stays above it: a list of links to the site's own pages under a heading or a
+short label, a closing paragraph that opens with the author's linked name, and
+a section headed "Related" whose lines all open with a link or a picture. A
+list of sources leads to other sites and stays. A row of pictures alone stays,
+because it can be the article's own. A text that ends in more than two lists
+of links is an article of lists and is left whole. A block the page marks as
+supporting content (`role="complementary"`) is taken out before extraction, as
+an `<aside>` is. The Retrieval Notes name what went from the end.
 
 A copy's markup is indented, and Trafilatura keeps the line breaks and spaces
 it finds inside a line of text. In trial 13 the byline stood at the top of the
@@ -530,7 +559,19 @@ publisher described the picture in its alt text, the link carries those words,
 repeat its caption or the title. A caption is copied word for word and follows
 its figure's last picture. A picture inside a link marked as the author's
 (`rel="author"`) is the author's portrait from the byline, and it is taken out
-before any mark is set. Nothing in the tool opens a picture or describes one.
+before any mark is set. So is a picture that stands with such a link in a block
+holding nothing but the byline. Nothing in the tool opens a picture or
+describes one.
+
+A caption is written as a paragraph on a page that has paragraphs. In a copy
+from the archive the page's paragraphs are `<div>`s, and there the caption is a
+`<div>` too. Trafilatura reads `<div>`s as paragraphs only while a page holds
+less than 750 characters in `<p>` tags, and captions written as paragraphs were
+such a page's only `<p>` text. In trial 17 six captions took the page past that
+mark. Trafilatura's main pass then found almost nothing and a fallback pass
+supplied the text, without its pictures and without a paragraph that held a
+link. A caption set beside its figure, where it should be inside, is given to
+that figure first.
 
 The version before looked for pictures in the finished Markdown, put back the
 ones Trafilatura had left out, and matched captions by their words. It took
@@ -548,7 +589,7 @@ Commits: [`eb72226`][eb72226].
 
 ## 6. Testing
 
-There are over 700 tests and none of them reaches the network.
+There are over 1,100 tests and none of them reaches the network.
 
 - **Plain unit tests** for the Coverage Notes, the tree, the command line, the
   server's contract and the launcher.
@@ -596,6 +637,10 @@ Live pages are loaded sparingly and one at a time.
 | 11, 2026-12-13 | A third article | 15,266 characters in 5 seconds; title, author, publication and the copy's time given | No publication date: the copy keeps none of the publisher's metadata; the author's portrait in the text | The date printed under the headline is read (5.18) and the portrait is left out (5.20) |
 | 12, 2026-12-13 | A fourth article, from the same site | 23,783 characters in 4 seconds; the same details given | Links through the archive's redirect, one with its `http://` gone; the site's "Related" list at the end of the text; no publication date | Links go to their destinations and the list is left out (5.18, 5.19) |
 | 13, 2026-12-13 | The fourth article again | 22,966 characters; the date given, the links at their destinations, the "Related" list gone | The byline at the top of the text over three indented lines | Each run of spaces and line breaks in a line of text is written as one space (5.19) |
+| 14, 2026-12-14 | An article from another site | A bot-check page the archive had saved, returned as the article (1,730 characters) | The check's one line was not known; with no article in the page the archive's own panels came out as the text | The call fails as a human-check page (5.17), and the archive's panels are taken out of every copy (5.19) |
+| 15, 2026-12-14 | An article from the site of trial 10 | Failed: the archive answered 404 | The address still carried a sharing parameter that the reading model was not sure it could remove | The instructions name the parameter (5.11) |
+| 16, 2026-12-14 | An article from another site | 15,223 characters; title, date and pictures given | No author, though the byline stood in the text; close to a third of the text was what the site sets after its article | The author is read from the byline (5.18); what follows the article is left out and named (5.19) |
+| 17, 2026-12-14 | An article from another site | 13,471 characters; five pictures named as left out, a paragraph missing, no date | Captions written as paragraphs sent Trafilatura to its fallback pass; the headline, the date and the lead picture stood in a header beside the article; the archive had cut the title short | Captions follow the page's own markup (5.20); the header is read with the article (5.19); the title is completed (5.18) |
 
 ## 8. Limits
 
@@ -613,9 +658,12 @@ Live pages are loaded sparingly and one at a time.
 - **One shared token.** Whoever holds it can call the server. There are no
   separate users, and nothing records who called (5.16).
 - **Articles** come from one archive. If it has no copy, or answers with an
-  error or a human-check page, the tool says so and stops (5.17). What text was
-  left out of an article is not known (5.18), and a picture that stands apart
-  from the text is named only when it has a caption (5.20).
+  error or a human-check page, the tool says so and stops (5.17). A check page
+  is known by its wording, and one in other words comes back as a very short
+  article. What text was left out of an article is not known (5.18), and a
+  picture that stands apart from the text is named only when it has a caption
+  (5.20). What a site sets after its article is recognised by its shape, and a
+  shape no trial has shown stays in the text (5.19).
 
 ## 9. What I would change
 
