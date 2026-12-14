@@ -106,6 +106,8 @@ def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
     "[image: ",
     "Left out of the text: a captioned picture",
     "Left out at the end of the text:",
+    "The text is very short",
+    "Recorded",
     "unknown",
     "FAILED: ",
     "Diagnostic log:",

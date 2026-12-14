@@ -594,6 +594,22 @@ left out is portraits, badges and thumbnails of other stories.
 
 Commits: [`eb72226`][eb72226].
 
+### 5.21 An article is shortened in its author's words
+
+Part of the point of reading an article is its vocabulary and its voice, and a
+summary in the reading model's words keeps neither. So the instructions ask
+for the article itself, shortened: the model leaves out what repeats, and keeps
+every sentence it keeps as the author wrote it. Each cut is marked, and words
+of the model's own stand in square brackets. How much to cut is left to the
+model. On request the model copies the whole text into a document in the same
+conversation, as a reading copy.
+
+The tool takes no part in this. Its descriptions say what it returns and
+nothing about how to write, so another client can put the same result to
+another use. A model that copies a long text can drop or change words, and the
+instructions tell it to say so when it cannot give the text exactly. How well
+that holds is for the trials to show.
+
 ## 6. Testing
 
 There are over 1,100 tests and none of them reaches the network.
