@@ -31,6 +31,11 @@ HTML = (
     b"<article><p>Fixture story.</p></article></body></html>"
 )
 BODY = "First paragraph.\n\n[image](https://images.example/pic.jpg)\n\nValley at dawn."
+# The fixture's text is a few words long, and the result says so.
+SHORT_TEXT_NOTE = (
+    f"The text is very short: {len(BODY)} characters. A saved copy can hold a "
+    "notice in place of the article."
+)
 LOCAL_PATH = "/private/tmp/article2md-fixture/lib.py"
 _REAL_GETADDRINFO = socket.getaddrinfo
 
@@ -651,7 +656,7 @@ def test_extractor_child_uses_fixture_html_without_importing_server(
     assert copy_date == "2026-03-02 08:00:00 UTC"
     assert verified is True
     assert source_mismatch is False
-    assert notes == []
+    assert notes == [SHORT_TEXT_NOTE]
     assert not server_import_marker.exists()
     extraction_call = json.loads(calls_file.read_text(encoding="utf-8"))
     assert extraction_call["parsed_tree"] is True
@@ -977,6 +982,7 @@ def test_end_to_end_fetch_returns_fixture_article_notes_and_image_links(
             f"Original article URL: {URL}",
             "Archive copy date: 2026-03-02 08:00:00 UTC.",
             "Link and image URLs are extracted from the archived HTML; links the archive sends through its own redirect are given their destination, and the archive copy URL is used to resolve relative destinations.",
+            SHORT_TEXT_NOTE,
         ],
     }
     assert "[image](https://images.example/pic.jpg)" in article["body"]

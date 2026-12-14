@@ -150,6 +150,18 @@ _BYLINE_JOINERS = {",", "and", ", and", "&"}
 _MAX_BYLINE_CHARS = 120
 # A byline holds little besides its names: "By", a comma, "and".
 _BYLINE_SPARE_CHARS = 30
+# A longer <h1> than this is not a headline.
+_MAX_HEADLINE_CHARS = 300
+# A label that says how long an article takes to read or to hear, as
+# _comparable() gives it: "9 min read", "listen · 9:36 min".
+_READING_TIME_RE = re.compile(
+    r"(?:listen(?: to (?:this |the )?(?:article|story))?\s*[·•|:-]?\s*)?"
+    r"\d{1,3}(?::\d{2})?\s*min(?:ute)?s?(?:\s*(?:read|listen))?"
+)
+# The label stands with the headline, among the first blocks of the text.
+_OPENING_BLOCKS = 6
+# A text under this many characters is hardly an article: a notice, more often.
+_SHORT_TEXT_CHARS = 300
 _MAX_DESCRIPTION_CHARS = 300
 # Captioned pictures named in the Retrieval Notes as left out of the text.
 _MAX_LEFT_OUT_LISTED = 5
@@ -471,6 +483,20 @@ def _headline_article(tree):
          if (found := next(heading.iterancestors("article"), None)) is not None),
         None,
     )
+
+
+def _printed_headline(tree):
+    """The headline printed on the page: the first <h1> with words in an article.
+
+    A publisher can give a page another title for the browser's tab and for
+    search results. The headline is what a reader of the page sees.
+    """
+    for heading in tree.iter("h1"):
+        if next(heading.iterancestors("article"), None) is not None:
+            words = " ".join(heading.text_content().split())
+            if words:
+                return words if len(words) <= _MAX_HEADLINE_CHARS else None
+    return None
 
 
 def _byline_author(tree):
@@ -1320,6 +1346,39 @@ def _closing_author_note(lines, author):
     return None
 
 
+def _drop_reading_time(body):
+    """Take out a label near the top that only says how long the article is.
+
+    "9 min read" and "Listen · 9:36 min" stand with the headline on the page
+    and belong to its controls.
+    """
+    for count, block in enumerate(re.finditer(r"[^\n]+(?:\n[^\n]+)*", body)):
+        if count == _OPENING_BLOCKS:
+            break
+        if _READING_TIME_RE.fullmatch(_comparable(block.group())):
+            before = body[:block.start()].rstrip("\n")
+            after = body[block.end():].lstrip("\n")
+            if not after.strip():
+                return body
+            return f"{before}\n\n{after}" if before else after
+    return body
+
+
+def _short_text_note(body):
+    """A line for the Retrieval Notes when the text is too short for an article.
+
+    The extractor returns whatever words a page holds. When a copy holds a
+    notice and no article, those few words are all there is.
+    """
+    length = len(body.strip())
+    if length >= _SHORT_TEXT_CHARS:
+        return None
+    return (
+        f"The text is very short: {length} characters. A saved copy can hold a "
+        "notice in place of the article."
+    )
+
+
 def _drop_closing_furniture(body, author=None, site=None):
     """Take out what a page sets after its article, inside the article's own markup.
 
@@ -1417,8 +1476,12 @@ def _extract(html, archived_url, requested_url, content_type=None):
     article_metadata, metadata_verified = _metadata(
         metadata, requested_url, archived_url, page_title
     )
-    if metadata_verified and not article_metadata["author"]:
-        article_metadata["author"] = _byline_author(tree)
+    if metadata_verified:
+        article_metadata["title"] = (
+            _printed_headline(tree) or article_metadata["title"]
+        )
+        if not article_metadata["author"]:
+            article_metadata["author"] = _byline_author(tree)
     notes = []
     if body:
         notes = _left_out_pictures(body, pictures)
@@ -1426,11 +1489,15 @@ def _extract(html, archived_url, requested_url, content_type=None):
         # also when the result's header shows it.
         body = _write_picture_links(body, pictures, article_metadata["title"])
         body = _drop_repeated_headline(body, article_metadata["title"])
+        body = _drop_reading_time(body)
         body, closing = _drop_closing_furniture(
             body, article_metadata["author"], _host(requested_url)
         )
         if closing:
             notes.append(closing)
+        short = _short_text_note(body)
+        if short:
+            notes.append(short)
     if metadata_verified:
         article_metadata["published"] = _article_published_date(
             tree, archived_url, requested_url

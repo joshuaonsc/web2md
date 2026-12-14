@@ -449,7 +449,9 @@ as a check page's by itself. A check page is always a short page. An article
 about such checks can carry the wording in its headline, and the word
 "challenge" in a form or in a link's address, and a made-up page of that kind
 failed as a check page. The rules now apply to short pages only, and a link's
-address no longer counts as a check's markup.
+address no longer counts as a check's markup. A check page in wording the tool
+does not know still comes back as a few words. A text under 300 characters
+now gets a line in the Retrieval Notes that calls it very short.
 
 Commits: [`74a29e5`][74a29e5], [`0ac62e6`][0ac62e6].
 
@@ -477,7 +479,10 @@ as an update.
 The archive writes the page's title into the copy's details and cuts a long
 one short. The title of the page of trial 17 comes out ending in half of the
 publication's name and an ellipsis. A title cut that way is completed from the
-page's own title. A copy keeps the byline and drops the publisher's metadata, so trial 16
+page's own title. That publisher gives a page one title for the browser's tab
+and another as its headline, and the rerun carried both. The title of a result
+is now the headline printed on the page, the first `<h1>` in the article, and
+the page's other title stands only where there is no such headline. A copy keeps the byline and drops the publisher's metadata, so trial 16
 came back without an author while the byline stood in its text. Where the
 details name no author, the names linked after the word "By" are read, in the
 article that holds the headline.
@@ -535,7 +540,9 @@ list of sources leads to other sites and stays. A row of pictures alone stays,
 because it can be the article's own. A text that ends in more than two lists
 of links is an article of lists and is left whole. A block the page marks as
 supporting content (`role="complementary"`) is taken out before extraction, as
-an `<aside>` is. The Retrieval Notes name what went from the end.
+an `<aside>` is. The Retrieval Notes name what went from the end. A label
+beside the headline that only says how long the article takes to read or to
+hear ("9 min", "Listen · 9:36 min") is taken out of the opening of the text.
 
 A copy's markup is indented, and Trafilatura keeps the line breaks and spaces
 it finds inside a line of text. In trial 13 the byline stood at the top of the
@@ -641,6 +648,7 @@ Live pages are loaded sparingly and one at a time.
 | 15, 2026-12-14 | An article from the site of trial 10 | Failed: the archive answered 404 | The address still carried a sharing parameter that the reading model was not sure it could remove | The instructions name the parameter (5.11) |
 | 16, 2026-12-14 | An article from another site | 15,223 characters; title, date and pictures given | No author, though the byline stood in the text; close to a third of the text was what the site sets after its article | The author is read from the byline (5.18); what follows the article is left out and named (5.19) |
 | 17, 2026-12-14 | An article from another site | 13,471 characters; five pictures named as left out, a paragraph missing, no date | Captions written as paragraphs sent Trafilatura to its fallback pass; the headline, the date and the lead picture stood in a header beside the article; the archive had cut the title short | Captions follow the page's own markup (5.20); the header is read with the article (5.19); the title is completed (5.18) |
+| 18, 2026-12-14 | The articles of trials 14, 16 and 17 again | The check page failed as one; one result named its author and ended with its article; the other kept its six pictures, its lost paragraph and its date | Two headlines in one result, the page's title above and the printed headline in the text; a reading-time label at the top of two texts | The printed headline is the title (5.18); the label is left out (5.19) |
 
 ## 8. Limits
 
@@ -659,8 +667,8 @@ Live pages are loaded sparingly and one at a time.
   separate users, and nothing records who called (5.16).
 - **Articles** come from one archive. If it has no copy, or answers with an
   error or a human-check page, the tool says so and stops (5.17). A check page
-  is known by its wording, and one in other words comes back as a very short
-  article. What text was left out of an article is not known (5.18), and a
+  is known by its wording, and one in other words comes back as a few words
+  that the Retrieval Notes call very short. What text was left out of an article is not known (5.18), and a
   picture that stands apart from the text is named only when it has a caption
   (5.20). What a site sets after its article is recognised by its shape, and a
   shape no trial has shown stays in the text (5.19).

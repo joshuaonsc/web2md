@@ -19,10 +19,10 @@ import article2md_extract  # noqa: E402
 URL = "https://news.example.com/2026/a-story"
 COPY = "https://archive.ph/20261208221930/https://news.example.com/2026/a-story"
 LEAD = "https://images.example/lead.jpg"
-FIRST, SECOND = (
+FIRST, SECOND, THIRD = (
     f"The {nth} paragraph of a made-up story has enough words in it that an "
     "extractor which looks for prose takes it for article text and keeps it."
-    for nth in ("first", "second")
+    for nth in ("first", "second", "third")
 )
 
 
@@ -46,7 +46,7 @@ def _result(before="", inside=""):
         '<!doctype html><html><head><meta charset="utf-8">'
         f'<title>A Story Title</title><link rel="canonical" href="{URL}"></head>'
         f'<body><div class="hero">{before}</div><article><h1>A Story Title</h1>'
-        f"{inside}<p>{FIRST}</p><p>{SECOND}</p></article></body></html>"
+        f"{inside}<p>{FIRST}</p><p>{SECOND}</p><p>{THIRD}</p></article></body></html>"
     ).encode("utf-8")
     result = article2md_extract._extract(page, COPY, URL, "text/html; charset=utf-8")
     assert result["status"] == "ok"

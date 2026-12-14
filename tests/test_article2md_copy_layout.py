@@ -262,9 +262,11 @@ def test_the_captions_themselves_do_not_count_as_the_page_s_paragraphs():
 # The header beside the article
 
 def test_the_headline_s_header_is_read_with_the_article():
-    lines = _lines(_result())
+    result = _result()
+    lines = _lines(result)
 
-    assert lines[:2] == [f"# {HEADLINE}", STANDFIRST]
+    assert result["metadata"]["title"] == HEADLINE
+    assert lines[0] == STANDFIRST
     assert lines.index(LEAD_PICTURE) < lines.index(PROSE[0])
 
 
@@ -449,7 +451,12 @@ def test_any_other_picture_stays(written):
 # A title the archive cut short
 
 def test_a_title_the_archive_cut_short_is_given_whole():
-    assert _result()["metadata"]["title"] == TITLE
+    """On a page without a printed headline, where the title is all there is."""
+    page = _in_the_archive_s_layout(
+        "<div><main><div>" + "".join(map(_paragraph, PROSE)) + "</div></main></div>"
+    )
+
+    assert _result(page)["metadata"]["title"] == TITLE
 
 
 @pytest.mark.parametrize("title, page_title, whole", [
@@ -472,6 +479,140 @@ def test_a_title_the_archive_cut_short_is_given_whole():
         "only-an-ellipsis", "whole-already", "no-title"])
 def test_only_a_cut_copy_of_the_page_s_title_is_completed(title, page_title, whole):
     assert article2md_extract._whole_title(title, page_title) == whole
+
+
+# The headline printed on the page
+
+def test_the_printed_headline_is_the_title():
+    result = _result()
+
+    assert result["metadata"]["title"] == HEADLINE
+    assert HEADLINE not in result["body"]
+
+
+def test_without_the_rule_the_page_s_other_title_leads(monkeypatch):
+    monkeypatch.setattr(article2md_extract, "_printed_headline", lambda tree: None)
+
+    result = _result()
+
+    assert result["metadata"]["title"] == TITLE
+    assert _lines(result)[0] == f"# {HEADLINE}"
+
+
+@pytest.mark.parametrize("fragment, headline", [
+    ("<article><h1>A Story</h1><p>text</p></article>", "A Story"),
+    ("<article><header><div><h1>\n   A <em>Story</em>\n  Told </h1></div></header>"
+     "</article>", "A Story Told"),
+    ("<h1>The Example Post</h1><article><h1>A Story</h1></article>", "A Story"),
+    ("<article><h1><img src='/logo.png'></h1><h1>A Story</h1></article>", "A Story"),
+    ("<article><h1>A Story</h1><h1>Another</h1></article>", "A Story"),
+    # no headline in an article
+    ("<h1>A Story</h1><article><p>text</p></article>", None),
+    ("<main><h1>A Story</h1><p>text</p></main>", None),
+    ("<article><h2>A Story</h2><p>text</p></article>", None),
+    ("<article><h1> </h1><p>text</p></article>", None),
+    # a whole paragraph set as a heading is no headline
+    ("<article><h1>" + "word " * 61 + "</h1></article>", None),
+], ids=["plain", "spread-over-tags-and-lines", "after-the-site-s-name",
+        "after-a-logo", "the-first-of-two", "beside-the-article", "no-article",
+        "second-level", "blank", "too-long"])
+def test_the_headline_is_the_first_h1_with_words_in_an_article(fragment, headline):
+    assert article2md_extract._printed_headline(_parsed(fragment)) == headline
+
+
+def test_a_headline_of_three_hundred_characters_still_counts():
+    words = ("word " * 60).strip()
+    assert len(words) == 299
+
+    assert article2md_extract._printed_headline(
+        _parsed(f"<article><h1>{words}!</h1></article>")
+    ) == f"{words}!"
+
+
+# A label that says how long the article is
+
+def test_the_reading_time_beside_the_headline_is_left_out():
+    assert "9 min" not in _lines(_result())
+
+
+def test_without_the_rule_the_extractor_keeps_that_label(monkeypatch):
+    monkeypatch.setattr(article2md_extract, "_drop_reading_time", lambda body: body)
+
+    assert "9 min" in _lines(_result())
+
+
+@pytest.mark.parametrize("label", [
+    "9 min", "9 min read", "12 minute read", "3 minutes", "1 min.", "**5 min read**",
+    "Listen · 9:36 min", "Listen to this article · 7:05 min", "LISTEN: 12 MIN",
+    "4 min listen", "Listen 21 min",
+])
+def test_a_label_of_that_kind_goes_from_the_top_of_the_text(label):
+    body = f"A line under the headline.\n\n{label}\n\n{PROSE[0]}\n\n{PROSE[1]}"
+
+    assert article2md_extract._drop_reading_time(body) == (
+        f"A line under the headline.\n\n{PROSE[0]}\n\n{PROSE[1]}"
+    )
+
+
+def test_the_label_can_be_the_sixth_block_and_no_later():
+    sixth = "\n\n".join(PROSE[:5]) + "\n\n9 min read\n\n" + PROSE[5]
+    seventh = "\n\n".join(PROSE) + "\n\n9 min read\n\n" + PROSE[0]
+
+    assert article2md_extract._drop_reading_time(sixth) == "\n\n".join(PROSE)
+    assert article2md_extract._drop_reading_time(seventh) == seventh
+
+
+def test_the_label_can_be_the_first_block():
+    assert article2md_extract._drop_reading_time(f"9 min read\n\n{PROSE[0]}") == PROSE[0]
+
+
+@pytest.mark.parametrize("body", [
+    f"Nine minutes into the vote, the hall emptied.\n\n{PROSE[0]}",
+    f"It takes 9 min to walk the sea wall.\n\n{PROSE[0]}",
+    f"9 min to midnight\n\n{PROSE[0]}",
+    f"Listen\n\n{PROSE[0]}",
+    f"2026 min\n\n{PROSE[0]}",
+    f"By A. Writer\n9 min read\n\n{PROSE[0]}",
+    "\n\n".join(PROSE) + "\n\n9 min\n\n" + PROSE[0],
+    f"{PROSE[0]}\n\n9 min",
+    "9 min",
+], ids=["a-sentence", "inside-a-sentence", "more-words-after", "no-number",
+        "a-year-s-worth", "sharing-a-block", "below-the-opening",
+        "nothing-after", "nothing-else"])
+def test_anything_else_is_not_such_a_label(body):
+    assert article2md_extract._drop_reading_time(body) == body
+
+
+def test_only_the_first_such_label_goes():
+    body = f"9 min read\n\nListen · 9:36 min\n\n{PROSE[0]}"
+
+    assert article2md_extract._drop_reading_time(body) == (
+        f"Listen · 9:36 min\n\n{PROSE[0]}"
+    )
+
+
+# A text too short to be an article
+
+SHORT = "The text is very short: {} characters. A saved copy can hold a notice in place of the article."
+
+
+def test_a_text_of_a_few_words_is_said_to_be_very_short():
+    assert _result(NO_ARTICLE)["notes"] == [SHORT.format(51)]
+
+
+def test_an_article_s_text_is_not():
+    assert _result()["notes"] == []
+
+
+@pytest.mark.parametrize("body, note", [
+    ("x" * 299, SHORT.format(299)),
+    ("x" * 300, None),
+    ("\n\n" + "x" * 299 + "  \n", SHORT.format(299)),
+    ("x", SHORT.format(1)),
+    ("x" * 5000, None),
+], ids=["just-under", "just-enough", "edges-not-counted", "one-character", "long"])
+def test_the_line_is_drawn_at_three_hundred_characters(body, note):
+    assert article2md_extract._short_text_note(body) == note
 
 
 # The archive's own panels
