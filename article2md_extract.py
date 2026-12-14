@@ -72,6 +72,11 @@ _BLOCK_PAGE_PHRASES = (
     "has banned you",
     "you are being rate limited",
 )
+# The wording of a page that is a bot check and nothing else, so that one
+# phrase on a short page is enough. Lower case.
+_BOT_CHECK_PHRASES = (
+    "please enable js and disable any ad blocker",
+)
 # A picture's mark: an address on a host that cannot exist (RFC 2606).
 _PICTURE_MARK = "https://picture.invalid/{}.jpg"
 _PICTURE_MARK_RE = re.compile(
@@ -145,10 +150,15 @@ def _page_signals(tree):
         "and not(ancestor::noscript)]"
     )
     sample = " ".join(" ".join(visible_text).split())[:_SAMPLE_CHARS]
+    # A link's address is no part of a check's markup: any story's can hold
+    # the word "challenge".
     challenge_markup = any(
         marker in " ".join(
             [str(element.tag)]
-            + [f"{name} {value or ''}" for name, value in element.attrib.items()]
+            + [
+                f"{name} {value or ''}" for name, value in element.attrib.items()
+                if not (element.tag == "a" and name == "href")
+            ]
         ).lower()
         for element in tree.iter()
         for marker in ("captcha", "challenge", "cf-verify")
@@ -178,21 +188,25 @@ def _host(url):
 def _archive_error(title, sample, challenge_markup):
     """("human_check" or "error_page", message) when the page is no article.
 
-    A human-check page is known by its wording: one phrase near the top of a
-    page that carries a check's markup, or two phrases anywhere on a short
-    page. The second case is for a saved copy, which can itself be a check
-    page whose markup is gone. A page saying the visitor was blocked has no
-    markup to go by, so two of its phrases on a short page mark it.
+    A human-check page is a short page, known by its wording: one phrase near
+    the top of a page that carries a check's markup, two phrases anywhere, or
+    one phrase that only a bot check uses. The last two are for a saved copy,
+    which can itself be a check page whose markup is gone. A page saying the
+    visitor was blocked has no markup to go by, so two of its phrases on a
+    short page mark it. A page with an article's worth of text is never one:
+    an article can quote the wording, and any link address can hold the word
+    "challenge".
     """
     opening = f"{title} {sample[:1200]}".lower()
     whole = f"{title} {sample}".lower()
     short_page = len(sample) < _SAMPLE_CHARS
-    if (
-        challenge_markup
-        and any(phrase in opening for phrase in _HUMAN_CHECK_PHRASES)
-    ) or (
-        short_page
-        and sum(phrase in whole for phrase in _HUMAN_CHECK_PHRASES) >= 2
+    if short_page and (
+        (
+            challenge_markup
+            and any(phrase in opening for phrase in _HUMAN_CHECK_PHRASES)
+        )
+        or sum(phrase in whole for phrase in _HUMAN_CHECK_PHRASES) >= 2
+        or any(phrase in whole for phrase in _BOT_CHECK_PHRASES)
     ):
         return "human_check", "archive.is returned a human-check page instead of an article copy"
     if short_page and sum(phrase in whole for phrase in _BLOCK_PAGE_PHRASES) >= 2:

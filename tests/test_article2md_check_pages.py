@@ -137,6 +137,88 @@ def test_a_long_article_that_quotes_the_wording_comes_through():
     assert "Why do I have to complete a CAPTCHA?" in result["body"]
 
 
+def test_check_markup_and_one_phrase_on_a_long_page_are_not_enough():
+    """An article can be about such checks: its headline asks the question, and
+    a form on the page can carry the word "challenge"."""
+    pytest.importorskip("trafilatura")
+    paragraph = (
+        "<p>This made-up paragraph adds enough ordinary words to the story "
+        "that the page runs far past the length of any check page.</p>"
+    )
+    page = _page(
+        "Are you a robot? Probably not",
+        "<article><h1>Are you a robot? Probably not</h1>" + paragraph * 40
+        + '<form id="reader-challenge"><input name="answer"></form></article>',
+    )
+
+    result = article2md_extract._extract(page, COPY, URL, "text/html; charset=utf-8")
+
+    assert result["status"] == "ok"
+    assert "runs far past the length" in result["body"]
+
+
+@pytest.mark.parametrize("address", [
+    "https://archive.ph/o/AbCd1/https://news.example.com/2026/the-challenge-ahead",
+    "https://news.example.com/2026/captcha-fatigue",
+], ids=["challenge", "captcha"])
+def test_a_link_s_address_is_not_check_markup(address):
+    page = _page(
+        "Are you a robot? Probably not",
+        "<h1>Are you a robot? Probably not</h1><p>A short made-up story. "
+        f'<a href="{address}">An earlier story</a> has more.</p>',
+    )
+
+    assert _verdict(page) == (None, None)
+
+
+def test_the_same_word_in_a_form_is_check_markup():
+    page = _page(
+        "Are you a robot? Probably not",
+        "<h1>Are you a robot? Probably not</h1>"
+        '<form id="challenge-form" action="/the-challenge"></form>',
+    )
+
+    assert _verdict(page) == ("human_check", MESSAGE)
+
+
+# A copy the archive made of a publisher's bot check: the page's title is the
+# publisher's host, and its one line is the check's own.
+BOT_CHECK = (
+    '<!doctype html><html><head><meta charset="utf-8"><title>news.example.com'
+    "</title></head><body><div><h2>news.example.com</h2>archived 14 Dec 2026 "
+    f'02:37:01 UTC</div><center>{BANNER}<div id="DIVSHARE">Reddit VKontakte '
+    "Twitter Pinboard Livejournal short link long link markdown html code wiki "
+    'code</div><div id="SOLID"><div id="CONTENT"><div><p id="cmsg">Please '
+    "enable JS and disable any ad blocker</p></div><div>0% 10% 20% 30% 40% 50% "
+    "60% 70% 80% 90% 100%</div></div></div></center></body></html>"
+).encode("utf-8")
+
+
+def test_a_saved_bot_check_is_reported_as_a_check_page():
+    assert article2md_extract._extract(
+        BOT_CHECK, COPY, URL, "text/html; charset=utf-8"
+    ) == {"status": "human_check", "error": MESSAGE}
+
+
+def test_a_long_article_that_quotes_the_bot_check_comes_through():
+    pytest.importorskip("trafilatura")
+    paragraph = (
+        "<p>This made-up paragraph adds enough ordinary words to the story "
+        "that the page runs far past the length of any check page.</p>"
+    )
+    page = _page(
+        "What a blocked reader sees",
+        "<article><h1>What a blocked reader sees</h1><p>The page said only: "
+        '"Please enable JS and disable any ad blocker."</p>' + paragraph * 40
+        + "</article>",
+    )
+
+    result = article2md_extract._extract(page, COPY, URL, "text/html; charset=utf-8")
+
+    assert result["status"] == "ok"
+    assert "Please enable JS and disable any ad blocker" in result["body"]
+
+
 def test_the_call_fails_with_the_human_check_reason():
     with pytest.raises(article2md.Article2MdError, match="human-check page"):
         article2md._extract_archive_content(
@@ -225,7 +307,8 @@ def test_the_call_fails_with_the_error_page_reason():
 @pytest.mark.parametrize("phrases", [
     article2md_extract._HUMAN_CHECK_PHRASES,
     article2md_extract._BLOCK_PAGE_PHRASES,
-], ids=["check-pages", "block-pages"])
+    article2md_extract._BOT_CHECK_PHRASES,
+], ids=["check-pages", "block-pages", "bot-checks"])
 def test_the_phrases_are_lower_case_and_none_holds_another(phrases):
     assert all(phrase == phrase.lower() for phrase in phrases)
     assert not [
@@ -235,10 +318,14 @@ def test_the_phrases_are_lower_case_and_none_holds_another(phrases):
     ]
 
 
-def test_the_two_lists_share_no_phrase():
-    assert not set(article2md_extract._HUMAN_CHECK_PHRASES) & set(
-        article2md_extract._BLOCK_PAGE_PHRASES
+def test_the_lists_share_no_phrase():
+    lists = (
+        article2md_extract._HUMAN_CHECK_PHRASES,
+        article2md_extract._BLOCK_PAGE_PHRASES,
+        article2md_extract._BOT_CHECK_PHRASES,
     )
+
+    assert len(set().union(*lists)) == sum(map(len, lists))
 
 
 def test_the_title_both_cloudflare_pages_share_counts_for_neither():

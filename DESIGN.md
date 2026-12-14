@@ -442,6 +442,15 @@ its wording alone, two of its phrases on a short page, because a saved copy
 can lack the check's markup. Cloudflare's pages saying a visitor was blocked
 are known the same way and fail as error pages; no trial has met one yet.
 
+In trial 14 the archive's only copy was a publisher's bot check: one line
+asking the visitor to enable scripts, under a title that was the site's host.
+The tool returned it as an article of 1,730 characters. That line is now known
+as a check page's by itself. A check page is always a short page. An article
+about such checks can carry the wording in its headline, and the word
+"challenge" in a form or in a link's address, and a made-up page of that kind
+failed as a check page. The rules now apply to short pages only, and a link's
+address no longer counts as a check's markup.
+
 Commits: [`74a29e5`][74a29e5], [`0ac62e6`][0ac62e6].
 
 ### 5.18 An article result says only what the copy establishes
