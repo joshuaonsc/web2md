@@ -510,7 +510,9 @@ replaced by a plain `[image](url)` link, as in a thread (5.8). When the
 publisher described the picture in its alt text, the link carries those words,
 `[image: words](url)`, unless they only say there is a picture, name its file, or
 repeat its caption or the title. A caption is copied word for word and follows
-its figure's last picture. Nothing in the tool opens a picture or describes one.
+its figure's last picture. A picture inside a link marked as the author's
+(`rel="author"`) is the author's portrait from the byline, and it is taken out
+before any mark is set. Nothing in the tool opens a picture or describes one.
 
 The version before looked for pictures in the finished Markdown, put back the
 ones Trafilatura had left out, and matched captions by their words. It took
@@ -573,7 +575,7 @@ Live pages are loaded sparingly and one at a time.
 | 8, 2026-12-12 | The same article | 6,458 characters in 3 seconds; title, author and the copy's date given, the picture listed once | No publication named | The publisher's host stands in for it (5.18) |
 | 9, 2026-12-12 | The same article, through the connector with its token | 6,471 characters; the publisher's host given as the publication | The copy's time given without its time zone | The time from the copy's address is marked UTC (5.18) |
 | 10, 2026-12-13 | Another article | Cloudflare's "One more step" check page, returned as the article (1,022 characters) | The check page was not recognised | The call fails as a human-check page (5.17) |
-| 11, 2026-12-13 | A third article | 15,266 characters in 5 seconds; title, author, publication and the copy's time given | No publication date: the copy keeps none of the publisher's metadata | The date printed under the headline is read (5.18) |
+| 11, 2026-12-13 | A third article | 15,266 characters in 5 seconds; title, author, publication and the copy's time given | No publication date: the copy keeps none of the publisher's metadata; the author's portrait in the text | The date printed under the headline is read (5.18) and the portrait is left out (5.20) |
 | 12, 2026-12-13 | A fourth article, from the same site | 23,783 characters in 4 seconds; the same details given | Links through the archive's redirect, one with its `http://` gone; the site's "Related" list at the end of the text; no publication date | Links go to their destinations and the list is left out (5.18, 5.19) |
 
 ## 8. Limits

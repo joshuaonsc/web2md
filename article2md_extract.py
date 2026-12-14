@@ -686,6 +686,27 @@ def _caption_words(caption):
     return re.sub(r" (?=[,.)](?:\s|$))", "", words)
 
 
+def _drop_author_portraits(tree):
+    """Take out the pictures inside a link marked as the author's.
+
+    A link with rel="author" goes to the author's page, so a picture inside it
+    is the author's portrait, which is part of the byline. A link left with no
+    words goes as well.
+    """
+    for link in list(tree.iter("a")):
+        if "author" not in (link.get("rel") or "").casefold().split():
+            continue
+        images = list(link.iter("img"))
+        for image in images:
+            image.drop_tree()
+        if (
+            images
+            and not link.text_content().strip()
+            and link.getparent() is not None
+        ):
+            link.drop_tree()
+
+
 def _mark_pictures(tree, archived_url):
     """Give each picture a numbered mark for an address.
 
@@ -789,6 +810,7 @@ def _prepare_page(tree, archived_url):
     _write_picture_links().
     """
     _unwrap_archive_links(tree, archived_url)
+    _drop_author_portraits(tree)
     pictures = _mark_pictures(tree, archived_url)
     _keep_captions(tree)
     _keep_wordless_galleries(tree)
