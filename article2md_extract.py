@@ -108,6 +108,26 @@ _UPDATE_LABEL_RE = re.compile(r"\b(?:updated|modified)\b", re.IGNORECASE)
 # The heading of a list of links to other stories at the end of the text, as
 # _comparable() gives it. One wording so far, from trial 12.
 _RELATED_HEADINGS = {"related"}
+# HTML's white space. A browser shows a run of it as one space, and a
+# non-breaking space is no part of a run.
+_WHITE_SPACE = " \t\n\r\f"
+_WHITE_SPACE_RE = re.compile(rf"[{_WHITE_SPACE}]+")
+_LINE_BREAK_RE = re.compile(r"[\n\r]")
+# Text inside these is shown as it is written, or is not shown at all.
+_SPACING_KEPT_TAGS = {
+    "code", "listing", "plaintext", "pre", "script", "style", "textarea", "xmp",
+}
+_SPACING_KEPT_STYLES = {"pre", "pre-wrap", "pre-line", "break-spaces"}
+_SPACING_COLLAPSED_STYLES = {"normal", "nowrap"}
+# Tags that run on inside a line of text, unless their style says otherwise.
+_INLINE_TAGS = {
+    "a", "abbr", "acronym", "b", "bdi", "bdo", "big", "cite", "del", "dfn",
+    "em", "font", "i", "ins", "mark", "q", "s", "small", "span", "strike",
+    "strong", "sub", "sup", "time", "u", "var",
+}
+_SPACING_STYLE_RE = re.compile(
+    r"(?:^|;)\s*(display|white-space)\s*:\s*([a-z-]+)", re.IGNORECASE
+)
 _MAX_DESCRIPTION_CHARS = 300
 # Captioned pictures named in the Retrieval Notes as left out of the text.
 _MAX_LEFT_OUT_LISTED = 5
@@ -801,6 +821,111 @@ def _part_exclamation_marks(tree):
             last = words[-1]
 
 
+def _spacing_style(element):
+    """What an element's own style attribute says of display and white-space."""
+    return {
+        name.lower(): value.lower()
+        for name, value in _SPACING_STYLE_RE.findall(element.get("style") or "")
+    }
+
+
+def _collapse_white_space(tree):
+    """Write each run of spaces and line breaks in a line of text as one space.
+
+    A browser shows it that way. A copy's markup is indented, and the extractor
+    keeps the line breaks and spaces it finds inside a line of text. Text the
+    page shows as written keeps its spacing: code, and anything styled to keep
+    it.
+
+    Where two pieces of text meet across a tag that runs on in the line, and
+    each brings a space, one of the two spaces goes. It is taken from the piece
+    that lies deeper in the markup, so the words stay apart whatever the
+    extractor removes afterwards. Next to any other tag a line ends. A run
+    there stays, as one line break if it held one, because the extractor goes
+    by it to keep two lines apart.
+    """
+    from lxml import etree  # _extract() has already reported it if missing
+
+    # For each open element: whether its text is shown as written, and whether
+    # the element runs on in the line.
+    open_elements = [(False, False)]
+    # The text just before, if it ends in a space: its element, "text" or
+    # "tail", and whether a line break stood in that last run.
+    before = None
+    line_start = True  # no words yet since the last tag that ends a line
+
+    def holder(element, part):
+        return element if part == "text" else element.getparent()
+
+    def inside(inner, outer):
+        return inner is not None and any(
+            outer is above for above in inner.iterancestors()
+        )
+
+    def end_line():
+        nonlocal before, line_start
+        if before is not None and before[2]:
+            element, part, _broken = before
+            setattr(element, part, getattr(element, part)[:-1] + "\n")
+        before, line_start = None, True
+
+    def settle(element, part):
+        nonlocal before, line_start
+        words = getattr(element, part)
+        if not words:
+            return
+        if open_elements[-1][0]:
+            before, line_start = None, False
+            return
+        first_run = _WHITE_SPACE_RE.match(words)
+        last_run = _WHITE_SPACE_RE.search(words, len(words.rstrip(_WHITE_SPACE)))
+        opens_broken = bool(first_run and _LINE_BREAK_RE.search(first_run.group()))
+        ends_broken = bool(last_run and _LINE_BREAK_RE.search(last_run.group()))
+        words = _WHITE_SPACE_RE.sub(" ", words)
+        if line_start and opens_broken:
+            words = "\n" + words[1:]
+        elif before is not None and words.startswith(" "):
+            first, second = holder(*before[:2]), holder(element, part)
+            if first is second or inside(second, first):
+                words = words[1:]
+                if not words:
+                    before = (*before[:2], before[2] or ends_broken)
+            elif inside(first, second):
+                setattr(before[0], before[1], getattr(*before[:2])[:-1] or None)
+        setattr(element, part, words or None)
+        if words:
+            before = (element, part, ends_broken) if words.endswith(" ") else None
+            if words.strip(" \n"):
+                line_start = False
+
+    for event, element in etree.iterwalk(
+        tree, events=("start", "end", "comment", "pi")
+    ):
+        if event == "start":
+            style = _spacing_style(element)
+            spacing = style.get("white-space", "")
+            runs_on = (
+                element.tag in _INLINE_TAGS
+                and style.get("display", "inline") == "inline"
+            )
+            if not runs_on:
+                end_line()
+            open_elements.append((
+                element.tag in _SPACING_KEPT_TAGS
+                or spacing in _SPACING_KEPT_STYLES
+                or (
+                    open_elements[-1][0]
+                    and spacing not in _SPACING_COLLAPSED_STYLES
+                ),
+                runs_on,
+            ))
+            settle(element, "text")
+            continue
+        if event == "end" and not open_elements.pop()[1]:
+            end_line()
+        settle(element, "tail")
+
+
 def _prepare_page(tree, archived_url):
     """Settle links, pictures and captions in the page, before the extractor reads it.
 
@@ -815,6 +940,7 @@ def _prepare_page(tree, archived_url):
     _keep_captions(tree)
     _keep_wordless_galleries(tree)
     _part_exclamation_marks(tree)
+    _collapse_white_space(tree)
     return pictures
 
 

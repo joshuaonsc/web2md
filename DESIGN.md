@@ -499,6 +499,15 @@ stories, headed "Related". A list of nothing but links under that heading, at
 the end of the text, is now left out. Other headings stay until a trial shows
 them.
 
+A copy's markup is indented, and Trafilatura keeps the line breaks and spaces
+it finds inside a line of text. In trial 13 the byline stood at the top of the
+text over three indented lines. Each run of spaces and line breaks inside a
+line of text is now written as one space before the text is picked out, as a
+browser shows it; 5.10 is the same step for a thread. Code keeps its spacing,
+and so does text the page styles to keep it. A non-breaking space stays where
+it is. At the end of a line of text a line break stays, because Trafilatura
+goes by it to keep two lines apart.
+
 Commits: [`f1f7c34`][f1f7c34], [`86ecc93`][86ecc93], [`c0bcb7f`][c0bcb7f],
 [`5035fdc`][5035fdc].
 
@@ -577,6 +586,7 @@ Live pages are loaded sparingly and one at a time.
 | 10, 2026-12-13 | Another article | Cloudflare's "One more step" check page, returned as the article (1,022 characters) | The check page was not recognised | The call fails as a human-check page (5.17) |
 | 11, 2026-12-13 | A third article | 15,266 characters in 5 seconds; title, author, publication and the copy's time given | No publication date: the copy keeps none of the publisher's metadata; the author's portrait in the text | The date printed under the headline is read (5.18) and the portrait is left out (5.20) |
 | 12, 2026-12-13 | A fourth article, from the same site | 23,783 characters in 4 seconds; the same details given | Links through the archive's redirect, one with its `http://` gone; the site's "Related" list at the end of the text; no publication date | Links go to their destinations and the list is left out (5.18, 5.19) |
+| 13, 2026-12-13 | The fourth article again | 22,966 characters; the date given, the links at their destinations, the "Related" list gone | The byline at the top of the text over three indented lines | Each run of spaces and line breaks in a line of text is written as one space (5.19) |
 
 ## 8. Limits
 
