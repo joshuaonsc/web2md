@@ -140,6 +140,25 @@ def test_the_reading_copy_s_pictures_are_the_tool_s_picture_links_wrapped():
         assert f"{shown} becomes [!{shown}](address)" in ARTICLES
 
 
+def test_every_finished_article_result_gets_a_reading_copy_but_a_very_short_one():
+    """The reading copy is made without being asked. The result that gets none is
+    known by the line the tool writes for a very short text."""
+    import article2md_extract
+
+    opening = article2md_extract._short_text_note("A notice.").split(":", 1)[0]
+    (reading_copy,) = [
+        part for part in ARTICLES.split("\n\n") if part.startswith("READING COPY:")
+    ]
+
+    assert 'a finished result (one that is not a "FAILED: …" message)' in ARTICLES
+    assert reading_copy.startswith(
+        "READING COPY: make a reading copy for every finished result, without "
+        "waiting to be asked."
+    )
+    assert f'line beginning "{opening}"' in reading_copy
+    assert "A failed call has no text and gets none." in reading_copy
+
+
 def test_the_article_section_names_the_tool_and_its_parameter():
     assert "article_to_markdown" in ARTICLES and "def article_to_markdown(" in CODE
     assert re.search(r"\bvault argument\b", ARTICLES)
