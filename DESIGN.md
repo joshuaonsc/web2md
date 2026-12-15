@@ -611,18 +611,19 @@ Commits: [`eb72226`][eb72226].
 Part of the point of reading an article is its vocabulary and its voice, and a
 summary in the reading model's words keeps neither. So the instructions ask for
 the article itself, shortened: the model leaves out what repeats, and keeps
-every sentence it keeps as the author wrote it. Each cut is marked, and words
-of the model's own stand in square brackets. How much to cut is left to the
-model. After the shortened text the model copies the whole text into a document
-in the same conversation, as a reading copy. The copy was first made on request
-and is now made for every result. The one result that gets none is a text the
-Retrieval Notes call very short, which may be a notice. Every copy is named by
-one rule, from its title, its author and its date of publication, so that
-copies saved from different conversations are named alike. In the copy a
-picture link is written as a picture that leads to itself. It shows in place
-where the program displaying the document loads pictures from other sites, and
-where the program does not, its words still lead to it. No trial has shown yet
-which of the two Claude's own document panel does.
+every sentence it keeps as the author wrote it. Each cut is marked, a cut at
+the end of the text like any other, and words of the model's own stand in
+square brackets. How much to cut is left to the model. After the shortened text
+the model copies the whole text into a document in the same conversation, as a
+reading copy. The copy was first made on request and is now made for every
+result. The one result that gets none is a text the Retrieval Notes call very
+short, which may be a notice. Every copy is named by one rule, from its title,
+its author and its date of publication, so that copies saved from different
+conversations are named alike. In the copy a picture link is written as a
+picture that leads to itself. It shows in place where the program displaying
+the document loads pictures from other sites, and where the program does not,
+its words still lead to it. No trial has shown yet which of the two Claude's
+own document panel does.
 
 The tool takes no part in this. Its descriptions say what it returns and
 nothing about how to write, so another client can put the same result to
@@ -687,6 +688,8 @@ Live pages are loaded sparingly and one at a time.
 | 16, 2026-12-14 | An article from another site | 15,223 characters; title, date and pictures given | No author, though the byline stood in the text; close to a third of the text was what the site sets after its article | The author is read from the byline (5.18); what follows the article is left out and named (5.19) |
 | 17, 2026-12-14 | An article from another site | 13,471 characters; five pictures named as left out, a paragraph missing, no date | Captions written as paragraphs sent Trafilatura to its fallback pass; the headline, the date and the lead picture stood in a header beside the article; the archive had cut the title short | Captions follow the page's own markup (5.20); the header is read with the article (5.19); the title is completed (5.18) |
 | 18, 2026-12-14 | The articles of trials 14, 16 and 17 again | The check page failed as one; one result named its author and ended with its article; the other kept its six pictures, its lost paragraph and its date | Two headlines in one result, the page's title above and the printed headline in the text; a reading-time label at the top of two texts; the failure read as if the archive had given no copy, and the reading model reported it so | The printed headline is the title (5.18); the label is left out (5.19); a check page inside a copy is reported as the copy's (5.17) |
+| 19, 2026-12-15 | The article of trial 14 again | Failed: the archive's copy holds a human-check page, with the copy's date; the reading model reported it so and made no reading copy | Nothing | |
+| 20, 2026-12-15 | The article of trial 17 again | 11,023 characters; the shortened text and, made without being asked, a reading copy that matched the tool's text word for word | The reading model chose the copy's name itself; the last line of the article was left out of the shortened text without a mark | Every copy is named by one rule, and a cut at the end of the text is marked like any other (5.21) |
 
 ## 8. Limits
 

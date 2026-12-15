@@ -122,6 +122,17 @@ def test_every_phrase_the_article_section_keys_on_is_one_the_code_produces(phras
     assert phrase in ARTICLE_CODE
 
 
+def test_a_cut_at_the_end_of_the_shortened_text_is_marked_too():
+    """A reading model left an article's last line out without a mark, so the
+    rule names the end of the text."""
+    (summary,) = [
+        part for part in ARTICLES.split("\n\n") if part.startswith("ARTICLE SUMMARY:")
+    ]
+    assert (
+        "Mark each place where you left text out with […], the end of the text included."
+    ) in summary
+
+
 def test_the_reading_copy_s_pictures_are_the_tool_s_picture_links_wrapped():
     """The instructions show the two forms a picture link takes in a result and
     what each becomes in a reading copy: the same link, as a picture inside a
