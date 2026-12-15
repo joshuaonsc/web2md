@@ -436,7 +436,7 @@ address of the copy.
 Only the archive's own hosts are contacted, and each redirect is checked
 against them before it is followed. One article is fetched at a time. An error
 page or a human-check page is reported as what it is, and nothing is retried.
-In trial 10 archive.is answered with Cloudflare's "One more step" check page,
+In trial 10 the archive's copy was Cloudflare's "One more step" check page,
 and the tool passed it on as the article. A check page is now also known by
 its wording alone, two of its phrases on a short page, because a saved copy
 can lack the check's markup. Cloudflare's pages saying a visitor was blocked
@@ -452,6 +452,18 @@ failed as a check page. The rules now apply to short pages only, and a link's
 address no longer counts as a check's markup. A check page in wording the tool
 does not know still comes back as a few words. A text under 300 characters
 now gets a line in the Retrieval Notes that calls it very short.
+
+Both check pages stood inside a copy: the archive had saved what the site
+showed it. The failure read "archive.is returned a human-check page", and the
+instructions took that to mean the archive had given no copy. In trial 18 the
+reading model said so, and added that it could not tell whether the archive
+had one. The reason now says where the page was found. Inside the archive's
+frame it is what the copy holds, and the reason gives the copy's date, since
+another call reads the same copy for as long as it is the newest. With no
+frame around it, the archive itself answered with the page. A page saying
+access was blocked and an error page are reported in the same two ways. The
+reason carries no address, because the server writes its first line to the
+call log, where an article is named by its host.
 
 Commits: [`74a29e5`][74a29e5], [`0ac62e6`][0ac62e6].
 
@@ -612,7 +624,7 @@ that holds is for the trials to show.
 
 ## 6. Testing
 
-There are over 1,100 tests and none of them reaches the network.
+There are over 1,200 tests and none of them reaches the network.
 
 - **Plain unit tests** for the Coverage Notes, the tree, the command line, the
   server's contract and the launcher.
@@ -664,7 +676,7 @@ Live pages are loaded sparingly and one at a time.
 | 15, 2026-12-14 | An article from the site of trial 10 | Failed: the archive answered 404 | The address still carried a sharing parameter that the reading model was not sure it could remove | The instructions name the parameter (5.11) |
 | 16, 2026-12-14 | An article from another site | 15,223 characters; title, date and pictures given | No author, though the byline stood in the text; close to a third of the text was what the site sets after its article | The author is read from the byline (5.18); what follows the article is left out and named (5.19) |
 | 17, 2026-12-14 | An article from another site | 13,471 characters; five pictures named as left out, a paragraph missing, no date | Captions written as paragraphs sent Trafilatura to its fallback pass; the headline, the date and the lead picture stood in a header beside the article; the archive had cut the title short | Captions follow the page's own markup (5.20); the header is read with the article (5.19); the title is completed (5.18) |
-| 18, 2026-12-14 | The articles of trials 14, 16 and 17 again | The check page failed as one; one result named its author and ended with its article; the other kept its six pictures, its lost paragraph and its date | Two headlines in one result, the page's title above and the printed headline in the text; a reading-time label at the top of two texts | The printed headline is the title (5.18); the label is left out (5.19) |
+| 18, 2026-12-14 | The articles of trials 14, 16 and 17 again | The check page failed as one; one result named its author and ended with its article; the other kept its six pictures, its lost paragraph and its date | Two headlines in one result, the page's title above and the printed headline in the text; a reading-time label at the top of two texts; the failure read as if the archive had given no copy, and the reading model reported it so | The printed headline is the title (5.18); the label is left out (5.19); a check page inside a copy is reported as the copy's (5.17) |
 
 ## 8. Limits
 
@@ -681,8 +693,9 @@ Live pages are loaded sparingly and one at a time.
   attention when they change. The fake-Reddit tests document what it relies on.
 - **One shared token.** Whoever holds it can call the server. There are no
   separate users, and nothing records who called (5.16).
-- **Articles** come from one archive. If it has no copy, or answers with an
-  error or a human-check page, the tool says so and stops (5.17). A check page
+- **Articles** come from one archive. If it has no copy, if its copy holds an
+  error or a human-check page, or if it answers with one itself, the tool says
+  so and stops (5.17). A check page
   is known by its wording, and one in other words comes back as a few words
   that the Retrieval Notes call very short. What text was left out of an article is not known (5.18), and a
   picture that stands apart from the text is named only when it has a caption

@@ -214,7 +214,21 @@ def _host(url):
         return None
 
 
-def _archive_error(title, sample, challenge_markup):
+def _saved_page(tree, archived_url):
+    """The element that holds the page a copy saved, or None when this is no copy.
+
+    A copy sets the saved page inside the archive's banner, its share panel and
+    a ruler.
+    """
+    if _host(archived_url) not in _ARCHIVE_HOSTS:
+        return None
+    content = next(iter(tree.xpath("//*[@id='SOLID']/*[@id='CONTENT']")), None)
+    if content is None or not tree.xpath("//*[@id='HEADER']"):
+        return None
+    return content
+
+
+def _archive_error(title, sample, challenge_markup, copy=False, copy_date=None):
     """("human_check" or "error_page", message) when the page is no article.
 
     A human-check page is a short page, known by its wording: one phrase near
@@ -225,7 +239,23 @@ def _archive_error(title, sample, challenge_markup):
     short page mark it. A page with an article's worth of text is never one:
     an article can quote the wording, and any link address can hold the word
     "challenge".
+
+    The message says where the page was found. Inside a copy it is what the
+    site showed the archive when the copy was made: the archive has a copy, and
+    another call reads the same one. Without a copy around it the archive
+    itself answered with the page. The message holds no address, because the
+    server writes its first line to the call log.
     """
+    def found(status, held, returned):
+        if not copy:
+            return status, returned
+        dated = f" (archive copy date: {copy_date})" if copy_date else ""
+        return (
+            status,
+            f"the copy saved in archive.is holds {held} in place of the "
+            f"article{dated}",
+        )
+
     opening = f"{title} {sample[:1200]}".lower()
     whole = f"{title} {sample}".lower()
     short_page = len(sample) < _SAMPLE_CHARS
@@ -237,16 +267,25 @@ def _archive_error(title, sample, challenge_markup):
         or sum(phrase in whole for phrase in _HUMAN_CHECK_PHRASES) >= 2
         or any(phrase in whole for phrase in _BOT_CHECK_PHRASES)
     ):
-        return "human_check", "archive.is returned a human-check page instead of an article copy"
+        return found(
+            "human_check",
+            "a human-check page",
+            "archive.is returned a human-check page instead of an article copy",
+        )
     if short_page and sum(phrase in whole for phrase in _BLOCK_PAGE_PHRASES) >= 2:
-        return (
+        return found(
             "error_page",
+            "a page saying access was blocked",
             "archive.is returned an error page instead of an article copy: "
             "a page saying access was blocked",
         )
     title_lower = title.lower()
     if title_lower in {"404 not found", "not found", "archive error", "error"}:
-        return "error_page", f"archive.is returned an error page (title: {title})"
+        return found(
+            "error_page",
+            f"an error page (title: {title})",
+            f"archive.is returned an error page (title: {title})",
+        )
     return None, None
 
 
@@ -1107,10 +1146,8 @@ def _drop_archive_panels(tree, archived_url):
     falls back on them when it holds none. A frame the archive's browser could
     not load holds that browser's error page, and goes too.
     """
-    if _host(archived_url) not in _ARCHIVE_HOSTS:
-        return
-    content = next(iter(tree.xpath("//*[@id='SOLID']/*[@id='CONTENT']")), None)
-    if content is None or not tree.xpath("//*[@id='HEADER']"):
+    content = _saved_page(tree, archived_url)
+    if content is None:
         return
     for child in list(content):
         if isinstance(child.tag, str) and re.fullmatch(
@@ -1432,7 +1469,11 @@ def _extract(html, archived_url, requested_url, content_type=None):
             "error": "could not inspect the archive.is response",
         }
     title, sample, challenge_markup = _page_signals(tree)
-    status, message = _archive_error(title, sample, challenge_markup)
+    copy_date = _copy_date(sample, archived_url)
+    status, message = _archive_error(
+        title, sample, challenge_markup,
+        copy=_saved_page(tree, archived_url) is not None, copy_date=copy_date,
+    )
     if status:
         return {"status": status, "error": message}
 
@@ -1511,7 +1552,7 @@ def _extract(html, archived_url, requested_url, content_type=None):
         "archive_source_mismatch": bool(
             archive_source and not _same_page(archive_source, requested_url)
         ),
-        "copy_date": _copy_date(sample, archived_url),
+        "copy_date": copy_date,
         "notes": notes,
         "stderr": stderr_capture.getvalue(),
         "stdout_chars": len(stdout_capture.getvalue()),
