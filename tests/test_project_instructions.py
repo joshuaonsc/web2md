@@ -114,10 +114,30 @@ def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
     "another article request is running",
     "human-check page",
     "error page",
+    "the copy saved in archive.is holds",
+    "a page saying access was blocked",
 ])
 def test_every_phrase_the_article_section_keys_on_is_one_the_code_produces(phrase):
     assert phrase in ARTICLES
     assert phrase in ARTICLE_CODE
+
+
+def test_the_reading_copy_s_pictures_are_the_tool_s_picture_links_wrapped():
+    """The instructions show the two forms a picture link takes in a result and
+    what each becomes in a reading copy: the same link, as a picture inside a
+    link to the same address."""
+    import article2md_extract
+
+    pictures = [("https://pictures.example/a.jpg", None, None),
+                ("https://pictures.example/b.jpg", "words", None)]
+    marks = "\n\n".join(
+        f"![]({article2md_extract._PICTURE_MARK.format(number)})" for number in (0, 1)
+    )
+    plain, described = article2md_extract._write_picture_links(marks, pictures).split("\n\n")
+
+    for link, address in ((plain, pictures[0][0]), (described, pictures[1][0])):
+        shown = link.replace(address, "address")
+        assert f"{shown} becomes [!{shown}](address)" in ARTICLES
 
 
 def test_the_article_section_names_the_tool_and_its_parameter():

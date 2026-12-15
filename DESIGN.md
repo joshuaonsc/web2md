@@ -614,7 +614,11 @@ for the article itself, shortened: the model leaves out what repeats, and keeps
 every sentence it keeps as the author wrote it. Each cut is marked, and words
 of the model's own stand in square brackets. How much to cut is left to the
 model. On request the model copies the whole text into a document in the same
-conversation, as a reading copy.
+conversation, as a reading copy. There a picture link is written as a picture
+that leads to itself. It shows in place where the program displaying the
+document loads pictures from other sites, and where the program does not, its
+words still lead to it. No trial has shown yet which of the two Claude's own
+document panel does.
 
 The tool takes no part in this. Its descriptions say what it returns and
 nothing about how to write, so another client can put the same result to
