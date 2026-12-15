@@ -616,11 +616,13 @@ of the model's own stand in square brackets. How much to cut is left to the
 model. After the shortened text the model copies the whole text into a document
 in the same conversation, as a reading copy. The copy was first made on request
 and is now made for every result. The one result that gets none is a text the
-Retrieval Notes call very short, which may be a notice. In the copy a picture
-link is written as a picture that leads to itself. It shows in place where the
-program displaying the document loads pictures from other sites, and where the
-program does not, its words still lead to it. No trial has shown yet which of
-the two Claude's own document panel does.
+Retrieval Notes call very short, which may be a notice. Every copy is named by
+one rule, from its title, its author and its date of publication, so that
+copies saved from different conversations are named alike. In the copy a
+picture link is written as a picture that leads to itself. It shows in place
+where the program displaying the document loads pictures from other sites, and
+where the program does not, its words still lead to it. No trial has shown yet
+which of the two Claude's own document panel does.
 
 The tool takes no part in this. Its descriptions say what it returns and
 nothing about how to write, so another client can put the same result to

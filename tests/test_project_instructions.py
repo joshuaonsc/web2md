@@ -159,6 +159,38 @@ def test_every_finished_article_result_gets_a_reading_copy_but_a_very_short_one(
     assert "A failed call has no text and gets none." in reading_copy
 
 
+def test_the_reading_copy_is_named_by_one_rule():
+    """The name is made of what a result gives: the title in its header, the
+    author after "By", and the date in the form the tool writes it. The example
+    in the instructions has to be a name the rule itself would give."""
+    import article2md
+    import article2md_extract
+
+    (rule,) = [
+        part for part in ARTICLES.split("\n\n") if part.startswith("READING COPY NAME:")
+    ]
+    assert rule.startswith("READING COPY NAME: name every reading copy by one rule")
+    assert (
+        "the title that heads the copy, the author's name and the date of "
+        'publication as the result writes it (year-month-day), with " - " between them'
+    ) in rule
+    assert "Leave out a part the result does not have." in rule
+
+    title, author, date = re.search(r'For example: "([^"]+)"', rule).group(1).split(" - ")
+    assert article2md_extract._normalise_publication_date(date) == date
+    lines = article2md.to_md({
+        "title": title, "author": author, "site": "news.example.com",
+        "published": date, "body": "Text.",
+    })[1].split("\n")
+    assert f"# {title}" in lines
+    assert f"*By {author} — news.example.com — {date}*" in lines
+
+    barred = '/ \\ : * ? " < > |'
+    assert f"the characters {barred}, which a file name cannot hold" in rule
+    assert not set(barred.split()) & set(title + author + date)
+    assert 'with ".md" at the end' in rule
+
+
 def test_the_article_section_names_the_tool_and_its_parameter():
     assert "article_to_markdown" in ARTICLES and "def article_to_markdown(" in CODE
     assert re.search(r"\bvault argument\b", ARTICLES)
