@@ -436,7 +436,7 @@ The caller chooses one source through the `vault` argument of
 `article_to_markdown`. The default is the newest saved copy at [archive.is].
 The caller can ask for an earlier copy from that archive (5.24).
 For a Financial Times article the caller can select `ft_app` (5.23).
-An experimental direct WSJ request can use `wsj_referrer` (5.25).
+A direct WSJ request can use `wsj_referrer` (5.25).
 A failure never switches sources. The reader needs to know which version was read, so
 the result names the source, the address submitted and the address read.
 
@@ -769,35 +769,47 @@ alone never sends the reader to another save.
 
 Commit: [`cefa64d`][cefa64d].
 
-### 5.25 A WSJ referral can be selected for a direct request
+### 5.25 A WSJ article can be read with a news-aggregator referrer
 
 Bypass Paywalls Clean (BPC) supplies a news-aggregator referrer on WSJ
 requests. Its ordinary WSJ handler does not provide a separate article URL.
 The reader reported that the article opened in their usual Chrome profile
-without signing in. That profile may carry site state.
+without signing in; that profile might carry site state. The first direct
+Python requests returned HTTP 401, and browser-compatible HTTP responses
+held only the public snippet. Headless Chromium also received a check. An
+earlier browser trial had failed to send the referrer on the navigation.
 
-The `wsj_referrer` source makes a direct HTTP request with the same referrer
-and a desktop browser user agent. Each call starts a fresh session. It does
-not require an installed extension, reuse a browser profile or switch to an
-archive. Only WSJ hosts are accepted, redirects must stay on the same article,
-and the response has to identify the requested page. Existing article limits,
-cancellation, extraction and Markdown formatting apply.
+With the referrer on the initial navigation, a fresh, visible Chromium
+session loaded the article in a signed-out context. The initial HTML still
+contained a snippet, but the full page appeared after its scripts ran. In
+seven end-to-end live trials, including the reader's article and four links
+that redirected to a section address, the rendered source yielded a title,
+author, date and article text. The reader's article had 11 visible article
+paragraphs, all of which appeared in the shared extractor's Markdown. This
+is evidence for the tested articles, not a guarantee for every WSJ page.
 
-A fresh Python request and a fresh Chromium session on this machine both
-received HTTP 401 for the article. Browser-compatible Safari requests returned
-a page for each of three articles, but each page's body matched its snippet.
-The failing article supplied 71 words against a publisher-reported 382. The
-referrer alone is therefore not established as sufficient in a fresh session.
-A returned short paid preview receives the existing warning. The tool reports
-HTTP errors and checks as failures.
+The `wsj_referrer` source first makes a direct HTTP request with the BPC
+referrer. On a blocked response, known check, empty body or likely preview,
+it renders the same WSJ article in a fresh Chromium session. The browser
+needs a graphical display and can be visible. It uses neither an extension
+nor the user's browser profile or cookies. A publisher check, changed layout
+or unavailable display can still stop the read. It does not switch to an
+archive. The project instructions choose this source for WSJ links unless
+the reader asks for another; the tool and CLI default remain archive.is.
 
-The source remains selectable on request. The project instructions retain
-archive.is for ordinary WSJ requests until a direct session is shown to work,
-because a switch now would make readable archive copies unavailable by default.
-The tests use made-up pages, with no external requests. The direct path has
-not been verified against a full live WSJ article.
+Browser requests are restricted to the publisher hosts and resources needed
+to render, and a redirect is checked before it is followed. A move between
+sections is accepted only for the same full article slug and eight-digit
+hexadecimal ID. The canonical address and rendered article must identify
+the requested story. The worker waits for a stable body and, when the
+publisher supplies a word count for that story, treats a much shorter body
+as a possible preview. That heuristic cannot establish completeness. The
+worker removes identified publisher footer, author-bio and related-story elements before
+passing the page to the existing Markdown and picture extractor. Existing
+time, size, cancellation and one-article-at-a-time limits still apply.
+Offline tests use made-up pages, including previews and unsafe redirects.
 
-Commit: [`004aedb`][004aedb].
+Commits: [`004aedb`][004aedb], [`82e3590`][82e3590].
 
 ## 6. Testing
 
@@ -920,6 +932,7 @@ Live pages are loaded sparingly and one at a time.
 - What to do with a result larger than the client's limit (5.14).
 
 [archive.is]: https://archive.is/
+[82e3590]: https://github.com/joshuaonsc/web2md/commit/82e35901f7e54e33c0acc9ba454669906697343f
 [004aedb]: https://github.com/joshuaonsc/web2md/commit/004aedbe3683112d46c3e1aa5cf5a8bd6b60c1b3
 [cefa64d]: https://github.com/joshuaonsc/web2md/commit/cefa64d6224c7db7138e05c26282c3e72ca1a31d
 [a6b7bd5]: https://github.com/joshuaonsc/web2md/commit/a6b7bd53eb310537b5f49458bbb8a3b96591f2c3
