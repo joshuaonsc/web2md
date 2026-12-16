@@ -1,10 +1,6 @@
-"""Fetch an archived article and turn it into Markdown.
+"""Fetch one article through archive.is (default) or the Financial Times app.
 
-The first supported vault is archive.is. The MCP tool and CLI accept a vault
-choice so additional providers can be added without changing the article
-result format. DESIGN.md, 5.17 to 5.20, says why it is built the way it is.
-
-Usage: python article2md.py URL [-o DIR] [--vault archive.is]
+Usage: python article2md.py URL [-o DIR] [--vault {archive.is,ft_app}]
 """
 
 import argparse
@@ -30,7 +26,7 @@ import article2md_limits as _limits
 # a tool that cannot work yet never appears in anyone's tool list.
 IMPLEMENTED = True
 DEFAULT_VAULT = "archive.is"
-SUPPORTED_VAULTS = (DEFAULT_VAULT,)
+SUPPORTED_VAULTS = (DEFAULT_VAULT, "ft_app")
 
 _ARCHIVE_ROOT = "https://archive.is/"
 _ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
@@ -386,20 +382,11 @@ def stop_active_extractors():
 atexit.register(stop_active_extractors)
 
 
-def _extract_archive_content(
-    html, archived_url, requested_url, cancel_event=None, *, content_type=None
-):
-    """Run the lean extractor entry point with a hard time budget."""
+def _run_worker(filename, request, html, seconds, stage, cancel_event):
+    """Bound both rendering and extraction, including startup and shutdown."""
     _check_cancelled(cancel_event)
-    header = json.dumps(
-        {
-            "archived_url": archived_url,
-            "requested_url": requested_url,
-            "html_length": len(html),
-            "content_type": content_type,
-        }
-    ).encode("utf-8") + b"\n"
-    extractor = Path(__file__).with_name("article2md_extract.py")
+    header = json.dumps(request).encode("utf-8") + b"\n"
+    extractor = Path(__file__).with_name(filename)
     began = time.monotonic()
     process = None
     with tempfile.TemporaryFile() as input_file, tempfile.TemporaryFile() as output_file, tempfile.TemporaryFile() as error_file:
@@ -422,10 +409,10 @@ def _extract_archive_content(
         try:
             while process.poll() is None:
                 _check_cancelled(cancel_event)
-                remaining = _MAX_EXTRACTION_SECONDS - (time.monotonic() - began)
+                remaining = seconds - (time.monotonic() - began)
                 if remaining <= 0:
                     raise Article2MdError(
-                        f"article extraction exceeded its {_MAX_EXTRACTION_SECONDS}-second time budget"
+                        f"{stage} exceeded its {seconds}-second time budget"
                     )
                 wait_for = min(0.1, remaining)
                 if cancel_event is None:
@@ -434,7 +421,7 @@ def _extract_archive_content(
                     cancel_event.wait(wait_for)
             _check_cancelled(cancel_event)
             output_file.seek(0)
-            output = output_file.read(_MAX_RESPONSE_BYTES + 1_000_000)
+            output = output_file.read(_MAX_RESPONSE_BYTES * 2 + 1_000_000)
             error_file.seek(0)
             stderr_text = error_file.read(100_000).decode("utf-8", errors="replace")
             if process.returncode != 0:
@@ -447,6 +434,8 @@ def _extract_archive_content(
             except (UnicodeDecodeError, json.JSONDecodeError) as e:
                 _log_extractor_output(stderr_text)
                 raise Article2MdError("article extractor returned an invalid result") from e
+            if not isinstance(result, dict):
+                raise Article2MdError("article extractor returned an invalid result")
             _log_extractor_output(result.get("stderr", ""))
             if result.get("stdout_chars"):
                 print(
@@ -460,6 +449,24 @@ def _extract_archive_content(
             with _EXTRACTOR_LOCK:
                 _ACTIVE_EXTRACTORS.discard(process)
 
+    return result
+
+
+def _extract_content(
+    html, source_url, requested_url, cancel_event=None, *, content_type=None,
+    ft_metadata=None,
+):
+    """Convert one archive page or a verified FT article fragment to Markdown."""
+    request = {
+        "archived_url": source_url, "requested_url": requested_url,
+        "html_length": len(html), "content_type": content_type,
+    }
+    if ft_metadata is not None:
+        request["ft_metadata"] = ft_metadata
+    result = _run_worker(
+        "article2md_extract.py", request, html, _MAX_EXTRACTION_SECONDS,
+        "article extraction", cancel_event,
+    )
     status = result.get("status")
     if status == "missing":
         raise Article2MdError(
@@ -542,86 +549,128 @@ def _truncate_body_at_boundary(body, limit):
     return truncated
 
 
+_FT_ARTICLE = re.compile(
+    r"/content/([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})/?"
+)
+
+
+def _ft_app_url(url):
+    """Only the UUID from the submitted URL reaches the app browser."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        parts = None
+    if (parts and parts.scheme in {"http", "https"}
+            and parts.netloc.lower() in _FT_HOSTS | {"app.ft.com"}
+            and not any(ord(c) < 32 for c in url)):
+        match = _FT_ARTICLE.fullmatch(parts.path)
+        if match:
+            return "https://app.ft.com/content/" + match[1].lower()
+    raise Article2MdError(
+        "ft_app requires a Financial Times article at /content/<UUID> "
+        "on ft.com, www.ft.com or app.ft.com"
+    )
+
+
+def _read_ft_app(url, app_url, cancel_event):
+    print("[article2md] ft_app request host=app.ft.com", file=sys.stderr, flush=True)
+    rendered = _run_worker(
+        "article2md_ft.py", {"url": app_url}, b"", _MAX_FETCH_SECONDS,
+        "FT app rendering", cancel_event,
+    )
+    if rendered.get("status") != "ok":
+        raise Article2MdError(rendered.get("error") or "ft_app could not render the article")
+    html = rendered["html"].encode("utf-8")
+    if len(html) > _MAX_RESPONSE_BYTES:
+        raise Article2MdError("ft_app returned an article that is too large to read")
+    body, metadata, _, _, _, extra = _extract_content(
+        html, app_url, app_url, cancel_event, content_type="text/html; charset=utf-8",
+        ft_metadata=rendered["metadata"],
+    )
+    if not body or not body.strip():
+        raise Article2MdError("ft_app returned no readable article text")
+    notes = [
+        "Vault used: ft_app.",
+        f"Original article URL: {url}",
+        f"Read directly from the Financial Times web app at {app_url}",
+        "Links and image addresses come from the rendered article.",
+        *_extraction_notes(rendered), *extra,
+    ]
+    return body.strip(), metadata, app_url, notes
+
+
+def _extract_archive_content(html, archived_url, requested_url, cancel_event=None, *, content_type=None):
+    return _extract_content(
+        html, archived_url, requested_url, cancel_event, content_type=content_type
+    )
+
+
+def _read_archive(url, cancel_event):
+    lookup_url, removed = _without_ft_tracking(url)
+    html, archived_url, deadline, content_type = _fetch_archive_html(
+        lookup_url, cancel_event
+    )
+    if time.monotonic() >= deadline:
+        raise Article2MdError(
+            "archive.is fetch budget expired before article extraction could start"
+        )
+
+    (
+        body, metadata, copy_date, metadata_verified,
+        archive_source_mismatch, extraction_notes,
+    ) = _extract_archive_content(
+        html, archived_url, lookup_url, cancel_event, content_type=content_type
+    )
+
+    body = (body or "").strip()
+    if not body:
+        raise Article2MdError(
+            "archive.is returned an HTTP 200 page, but no article text was found"
+        )
+
+    notes = [
+        "Vault used: archive.is.",
+        f"Original article URL: {url}",
+    ]
+    if removed:
+        notes.append(
+            f"Removed FT tracking parameters ({', '.join(removed)}) "
+            f"before looking up {lookup_url}"
+        )
+    notes.extend([
+        f"Archive copy date: {copy_date or 'unknown'}.",
+        "Link and image URLs are extracted from the archived HTML; links the archive sends through its own redirect are given their destination, and the archive copy URL is used to resolve relative destinations.",
+        *extraction_notes,
+    ])
+    if not metadata_verified:
+        notes.append(
+            "Article metadata was omitted because the archived page did not identify a source URL on the submitted host."
+        )
+    if archive_source_mismatch:
+        notes.append(
+            "The archive copy address identifies a source page different from the submitted URL."
+        )
+    return body, metadata, archived_url, notes
+
+
 def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
-    """Fetch and normalize one article through the selected archive vault.
-
-    Returns a dictionary with `title`, `body`, `url`, `author`, `site`,
-    `published`, and `notes`. `body` is Markdown with available links, tables,
-    formatting, image links, and captions. The image files themselves are not
-    downloaded. Metadata is returned only when the archived page identifies a
-    source URL on the submitted article's host. `url` is the archive copy URL;
-    `notes` records the submitted URL and, if FT tracking parameters were
-    removed, the address used for the lookup.
-
-    Only `archive.is` is implemented. The lookup uses its newest saved copy,
-    follows manually validated HTTPS redirects, accepts only its supported
-    hostnames, and enforces network, extraction, response, and result limits.
-    Article retrieval is serialized. `allow_local` is intended for local CLI
-    development; the MCP server always uses the public-address guard.
-
-    Raises `Article2MdError` for invalid URLs, unsupported vaults, archive
-    status/redirect/network failures, human-check or error pages, missing
-    article text, missing extraction support, and resource limits.
-    """
+    """Read one source under the article lock and return the common article fields."""
     url = (url or "").strip()
     cancel_event = _CANCEL_EVENT.get()
     _check_cancelled(cancel_event)
-    validate_url(url, allow_local=allow_local)
     vault = _normalise_vault(vault)
-    if vault != DEFAULT_VAULT:
-        # This branch becomes useful as additional providers are implemented.
-        raise Article2MdError(f"vault {vault!r} is not implemented yet")
-
-    lookup_url, removed = _without_ft_tracking(url)
+    app_url = _ft_app_url(url) if vault == "ft_app" else None
+    validate_url(app_url or url, allow_local=allow_local and not app_url)
     if not _acquire_article_lock(cancel_event):
         raise Article2MdError(
             "another article request is running; this request could not acquire the article service"
         )
     try:
         _check_cancelled(cancel_event)
-        html, archived_url, deadline, content_type = _fetch_archive_html(
-            lookup_url, cancel_event
-        )
-        if time.monotonic() >= deadline:
-            raise Article2MdError(
-                "archive.is fetch budget expired before article extraction could start"
-            )
-
-        (
-            body, metadata, copy_date, metadata_verified,
-            archive_source_mismatch, extraction_notes,
-        ) = _extract_archive_content(
-            html, archived_url, lookup_url, cancel_event, content_type=content_type
-        )
-
-        body = (body or "").strip()
-        if not body:
-            raise Article2MdError(
-                "archive.is returned an HTTP 200 page, but no article text was found"
-            )
-
-        notes = [
-            "Vault used: archive.is.",
-            f"Original article URL: {url}",
-        ]
-        if removed:
-            notes.append(
-                f"Removed FT tracking parameters ({', '.join(removed)}) "
-                f"before looking up {lookup_url}"
-            )
-        notes.extend([
-            f"Archive copy date: {copy_date or 'unknown'}.",
-            "Link and image URLs are extracted from the archived HTML; links the archive sends through its own redirect are given their destination, and the archive copy URL is used to resolve relative destinations.",
-            *extraction_notes,
-        ])
-        if not metadata_verified:
-            notes.append(
-                "Article metadata was omitted because the archived page did not identify a source URL on the submitted host."
-            )
-        if archive_source_mismatch:
-            notes.append(
-                "The archive copy address identifies a source page different from the submitted URL."
-            )
+        if app_url:
+            body, metadata, source_url, notes = _read_ft_app(url, app_url, cancel_event)
+        else:
+            body, metadata, source_url, notes = _read_archive(url, cancel_event)
         if len(body) > _MAX_BODY_CHARS:
             body = _truncate_body_at_boundary(body, _MAX_BODY_CHARS)
             notes.append(
@@ -631,7 +680,7 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
         return {
             "title": metadata["title"],
             "body": body,
-            "url": archived_url,
+            "url": source_url,
             "author": metadata["author"],
             "site": metadata["site"],
             "published": metadata["published"],
@@ -682,8 +731,9 @@ def build_markdown(url, allow_local=False, vault=DEFAULT_VAULT, *, cancel_event=
             _ACTIVE_CALLS.add(cancel_event)
     try:
         _check_cancelled(cancel_event)
-        validate_url(url, allow_local=allow_local)
         vault = _normalise_vault(vault)
+        if vault != "ft_app":
+            validate_url(url, allow_local=allow_local)
         article = fetch_article(url, vault, allow_local=allow_local)
         return to_md(article, requested_url=url)
     finally:
@@ -735,7 +785,7 @@ def slugify(title):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Fetch an article through a public archive and convert it to Markdown.",
+        description="Read an article through archive.is or the FT web app as Markdown.",
         epilog='example: python article2md.py "https://example.com/news/a-story" -o ~/notes',
     )
     parser.add_argument("url", help="article URL (http or https)")
@@ -749,7 +799,7 @@ def parse_args():
         "--vault",
         default=DEFAULT_VAULT,
         choices=SUPPORTED_VAULTS,
-        help="archive provider (default: archive.is; other vaults are planned)",
+        help="article source (default: archive.is, ft_app for Financial Times articles)",
     )
     return parser.parse_args()
 

@@ -139,6 +139,20 @@ def test_ft_links_are_cleaned_before_the_call_and_the_tool_agrees():
     assert article2md._without_ft_tracking(shared)[0] == clean
 
 
+def test_source_selection_and_reporting_match_both_vaults():
+    import article2md
+
+    (rule,) = [part for part in ARTICLES.split("\n\n") if part.startswith("VAULT:")]
+    for vault in article2md.SUPPORTED_VAULTS:
+        assert f'"{vault}"' in rule
+    assert 'set the vault argument to "ft_app"' in rule
+    assert 'The default is "archive.is"' in rule
+    assert "If the user names a source, use that choice." in rule
+    assert "Never switch sources on failure unless the user asks." in rule
+    assert "omit any archive date" in ARTICLES
+    assert "For an ft_app failure" in ARTICLES
+
+
 def test_a_cut_at_the_end_of_the_shortened_text_is_marked_too():
     """A reading model left an article's last line out without a mark, so the
     rule names the end of the text."""
