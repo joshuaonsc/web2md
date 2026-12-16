@@ -425,7 +425,7 @@ def _article_label(url):
 
 
 async def article_to_markdown(
-    url: str, vault: Literal["archive.is", "ft_app"] = article2md.DEFAULT_VAULT,
+    url: str, vault: Literal["archive.is", "ft_app", "wsj_referrer"] = article2md.DEFAULT_VAULT,
     snapshot: str = article2md.DEFAULT_SNAPSHOT,
 ) -> str:
     """Convert one article to Markdown from the selected source.
@@ -435,10 +435,12 @@ async def article_to_markdown(
         vault: Use `archive.is` (default) for a saved copy, or
             `ft_app` for a Financial Times /content/<UUID> link on ft.com,
             www.ft.com or app.ft.com. The latter reads the FT web app in a
-            fresh signed-out browser. Neither choice tries the other.
+            fresh signed-out browser. `wsj_referrer` requests a WSJ article
+            directly with a news-aggregator referrer. A publisher check may
+            still block it. Sources do not switch automatically.
         snapshot: For archive.is, use newest (default), latest_readable to
             check up to three copies newest first, or an exact 14-digit UTC
-            timestamp (YYYYMMDDhhmmss). Omit this argument for ft_app.
+            timestamp (YYYYMMDDhhmmss). Omit for ft_app and wsj_referrer.
 
     The tool returns Markdown with article metadata, retrieval notes, a
     processing log, and the total result size. Article calls are serialized.

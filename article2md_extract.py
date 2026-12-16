@@ -1668,10 +1668,10 @@ def _drop_closing_furniture(body, author=None, site=None):
 
 
 def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadata=None,
-             inspect_snapshot=False):
+             inspect_snapshot=False, wsj_direct=False):
     """Use the same text and picture rules for a saved page and a rendered FT article."""
     is_ft = ft_metadata is not None
-    source = "ft_app" if is_ft else "archive.is"
+    source = "ft_app" if is_ft else ("Wall Street Journal" if wsj_direct else "archive.is")
     try:
         from lxml import etree
         from lxml import html as lxml_html
@@ -1716,7 +1716,28 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
             ),
         )
         if status:
+            if wsj_direct:
+                description = "a human-check page" if status == "human_check" else "an error page"
+                message = f"the Wall Street Journal returned {description} instead of an article"
             return {"status": status, "error": message, **details}
+        if wsj_direct:
+            try:
+                expected = urlsplit(requested_url)
+                canonical = tree.xpath("/html/head/link[@rel='canonical']/@href")
+                addresses = [urlsplit(value) for value in canonical]
+                valid = bool(addresses) and all(
+                    item.scheme == "https"
+                    and item.netloc.lower() in {"wsj.com", "www.wsj.com"}
+                    and item.path.rstrip("/") == expected.path.rstrip("/")
+                    and (not item.query or item.query == expected.query)
+                    for item in addresses
+                )
+            except ValueError:
+                valid = False
+            if not valid or not tree.xpath("//article"):
+                return {"status": "error_page", "error": (
+                    "the Wall Street Journal page did not identify the requested article"
+                )}
         preview = _possible_preview(tree)
 
     page_title = " ".join(" ".join(tree.xpath("//head/title//text()")).split())
@@ -1838,6 +1859,7 @@ def main():
             html, request["archived_url"], request["requested_url"], content_type,
             ft_metadata=request.get("ft_metadata"),
             inspect_snapshot=request.get("inspect_snapshot", False),
+            wsj_direct=request.get("wsj_direct", False),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
         print(f"invalid extractor request: {type(e).__name__}", file=sys.stderr)
