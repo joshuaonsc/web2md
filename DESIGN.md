@@ -1,14 +1,12 @@
 # web2md: design notes
 
-These notes describe version 2.0. Decisions 5.16 to 5.20 came with it; the rest
-are from version 1.0.
+These notes describe version 2.0 and the changes since its release.
 
 web2md turns web pages into Markdown for a language model to read. Its Reddit
 converter, `reddit2md`, turns a thread into one Markdown document. Its article
-converter, `article2md`, does the same for an article, from a copy saved in a
-public archive. Both are MCP tools. This document records why the project is
-built the way it is; most of it is about Reddit, and 5.17 to 5.20 are about
-articles. The README says how to use it.
+converter, `article2md`, reads a saved copy or a Financial Times web app
+article. Both are MCP tools. Decisions 5.17–5.21 and 5.23 cover articles.
+The README says how to use the tools.
 
 ## 1. What it is for
 
@@ -59,9 +57,9 @@ Cloudflare tunnel --> server.py   FastMCP over streamable HTTP, port 3000
         Markdown + "## Coverage Notes" + "## Processing Log"
 ```
 
-An article takes a shorter way through the same server. `article2md.py` fetches
-the saved copy, `article2md_extract.py` picks the article out of it in a process
-of its own, and the result ends with "## Retrieval Notes" and the same log.
+For an article, `article2md.py` fetches a saved copy or asks `article2md_ft.py`
+to render the FT article. Both pass the page to `article2md_extract.py` in a
+process of its own. The result ends with "## Retrieval Notes" and the same log.
 
 | File | Role |
 | --- | --- |
@@ -76,7 +74,8 @@ of its own, and the result ends with "## Retrieval Notes" and the same log.
 | `server.py` | The MCP server and its Reddit and article tools. |
 | `web2md_project_instructions.txt` | What the reading model is told: how to call the tool and how to read its output. |
 | `article2md.py` | The article side: command line, address check, archive fetch, and Markdown layout. |
-| `article2md_extract.py` | Picks the article out of the saved page (5.19, 5.20). |
+| `article2md_ft.py` | Renders one article in the FT web app and checks its identity (5.23). |
+| `article2md_extract.py` | Extracts article Markdown, pictures and captions from either source (5.19, 5.20). |
 | `article2md_limits.py` | The article side's time and size limits. |
 | `start-web2md.sh` | Starts the server and the tunnel on macOS. |
 | `tests/` | The test suite (section 6). |
@@ -100,7 +99,7 @@ Each of these has one meaning in the rest of the document.
   replies hang under it.
 - **Coverage Notes.** The section after the comments in every result that says
   how complete the capture is.
-- **Vault.** The archive an article's saved copy is read from.
+- **Vault.** The source selected for an article, either a public archive or the FT web app.
 - **Retrieval Notes.** The section after an article that says where the text
   came from.
 
@@ -432,12 +431,11 @@ Commits: [`6fa49c9`][6fa49c9].
 
 ### 5.17 An article is read from one named vault
 
-`article2md` reads a saved copy of the page from a public archive. The caller
-may name the vault, and the tool's schema lists the ones that work, at present
-only [archive.is]. When a vault fails the tool says so and stops. It does not
-move on to another, because the reader has to know which copy the text came
-from. The result names the vault, the address that was asked for and the
-address of the copy.
+The caller chooses one source through the `vault` argument of
+`article_to_markdown`. The default is the newest saved copy at [archive.is].
+For a Financial Times article the caller can select `ft_app` (5.23). A
+failure ends that call. The reader needs to know which version was read, so
+the result names the source, the address submitted and the address read.
 
 The archive can give different answers for two addresses of the same story.
 Once a Financial Times article had been saved, its shared link still gave a
@@ -446,13 +444,14 @@ earlier call had already used the clean address and failed because the copy
 did not exist yet.
 
 The reading model removes known tracking parameters before it calls the
-tool. For `ft.com` and `www.ft.com` the tool also removes any it still finds,
-leaving other fields in their original order and spelling. It uses that one
-address for both the lookup and the check against the copy's address (5.18).
+tool. For archive lookups on `ft.com` and `www.ft.com` the tool also removes
+any it still finds, leaving other fields in their original order and spelling.
+It uses that one address for both the lookup and the check against the
+copy's address (5.18).
 When the tool changes a link, the Retrieval Notes give the submitted address,
 the names it removed and the address it looked up.
 
-Only the archive's own hosts are contacted, and each redirect is checked
+An archive lookup contacts only the archive's own hosts. Each redirect is checked
 against them before it is followed. One article is fetched at a time. An error
 page or a human-check page is reported as what it is, and nothing is retried.
 In trial 10 the archive's copy was Cloudflare's "One more step" check page,
@@ -549,9 +548,9 @@ count reaches the result, because a traceback is full of local paths.
 A page is read in the encoding a browser would choose. A byte that does not fit
 costs one character, where it used to cost the article.
 
-Trafilatura reads the saved page only. The archive's banner, its share panel
-and its ruler are taken out first, with any frame the archive's browser could
-not load. On a page with an article Trafilatura passed them over. On the page
+Before Trafilatura reads a saved page, the extractor removes the archive's
+banner, share panel and ruler, along with any frame the archive's browser
+could not load. On a page with an article Trafilatura passed them over. On the page
 of trial 14, which had none, it fell back on them, and they came out as the
 text.
 
@@ -675,6 +674,48 @@ line and the tests took from it. The settings are the exception. A test that
 set one on the old module would now change nothing and still pass, so the old
 module does not offer them, and such a test stops with an error.
 
+### 5.23 A Financial Times article can come directly from the FT web app
+
+A shared FT link failed even after its tracking parameter had been removed.
+The archive did not yet have the article. Bypass Paywalls Clean (BPC) provided
+the clue. Its “open full article (app)” link led to the same article ID on
+`app.ft.com`. Inspection of the extension showed that it made an ordinary
+link to the FT web app. Its archive lookup was a separate operation.
+
+In two fresh Chromium sessions with no sign-in or extensions, the standard
+page asked for a subscription and the [app page][ft-app-trial] showed 30
+paragraphs. That observation applies to the story tested. It does not
+establish that every FT article is available to a signed-out reader.
+The source is named `ft_app` for the site that supplied the text. BPC played
+a role in discovery only. The tool runs without it or a personal browser
+profile and makes no archive request on this path.
+
+The reading model selects `ft_app` for FT article links unless the user
+chooses a different source. Only the UUID from a `/content/<UUID>` path on
+`ft.com`, `www.ft.com` or `app.ft.com` goes into the app URL. A short-lived
+Playwright browser opens that HTTPS address. It permits read requests to the
+app and its API, blocks redirects, other stories' preloads, service workers
+and WebSockets, and stays within the article fetch budget.
+
+The app may render three articles side by side. The first one in the
+document can be a different story. The browser waits for one visible
+article with the requested ID and a stable body, then takes the headline,
+byline and original publication time from that article. The update time and
+nearby stories cannot supply those fields. A sign-in screen, an ambiguous
+match or an unavailable article ends the call with an error. The initial
+page can say “The App has failed to load” while its scripts are still starting.
+
+The browser hands just that article to the usual extractor in a minimal HTML
+document. With a bare fragment the extractor dropped all three image links
+in the trial. The document kept them and the captions. Where the app showed
+a caption without a usable picture address, the caption stayed in the text
+and the Retrieval Notes recorded the omission. Both sources use the same
+Markdown layout, size limits, processing log and reading-copy rules. The FT
+result gives the app address and the time of the call. There is no archive
+date to report.
+
+Commit: [`a6b7bd5`][a6b7bd5].
+
 ## 6. Testing
 
 There are over 1,200 tests and none of them reaches the network.
@@ -689,8 +730,10 @@ There are over 1,200 tests and none of them reaches the network.
   extraction are run against the same saved page and compared. The indentation
   change was checked this way on 160 comment and post bodies, and the change to
   article pictures on nineteen article pages (5.20).
-- **The real article extractor on made-up pages**, for what an article result
-  says. Any test of the article side that tries to open a connection fails.
+- **The real article extractor on made-up pages**, including an FT app page
+  rendered in Chromium with a delayed article, a neighboring story and
+  separate publication and update times. Browser requests are answered or
+  blocked inside the tests.
 
 Most faults were reproduced before the fix was made, on the live thread or on a
 saved copy of its page. For some fixes the new tests were first run against the
@@ -757,7 +800,9 @@ Live pages are loaded sparingly and one at a time.
   such elements and prints its headline one letter at a time, and a result
   from it loses them (trial 22). The saved copies of two newspapers hold
   nothing of the kind.
-- **Articles** come from one archive. If it has no copy, if its copy holds an
+- **FT app articles** depend on the signed-out app and its layout. A change
+  in what the app shows or how it marks a story may stop a read (5.23).
+- **Archived articles** come from one archive. If it has no copy, if its copy holds an
   error or a human-check page, or if it answers with one itself, the tool says
   so and stops (5.17). A check page
   is known by its wording, and one in other words comes back as a few words
@@ -788,6 +833,8 @@ Live pages are loaded sparingly and one at a time.
 - What to do with a result larger than the client's limit (5.14).
 
 [archive.is]: https://archive.is/
+[a6b7bd5]: https://github.com/joshuaonsc/web2md/commit/a6b7bd53eb310537b5f49458bbb8a3b96591f2c3
+[ft-app-trial]: https://app.ft.com/content/f8922b91-410c-4b73-beb6-da307d53bbb7
 [Trafilatura]: https://trafilatura.readthedocs.io/
 [74a29e5]: https://github.com/joshuaonsc/web2md/commit/74a29e5
 [0ac62e6]: https://github.com/joshuaonsc/web2md/commit/0ac62e6

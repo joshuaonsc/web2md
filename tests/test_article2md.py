@@ -351,7 +351,9 @@ def test_tool_is_labelled_like_the_reddit_tool():
     assert tool.outputSchema is None
     assert list(tool.inputSchema["properties"]) == ["url", "vault"]
     assert tool.inputSchema["required"] == ["url"]
-    assert tool.inputSchema["properties"]["vault"]["const"] == "archive.is"
+    vault = tool.inputSchema["properties"]["vault"]
+    assert vault["enum"] == list(article2md.SUPPORTED_VAULTS) == ["archive.is", "ft_app"]
+    assert vault["default"] == "archive.is"
 
 
 def test_tool_schema_rejects_an_unlisted_vault_before_calling_the_handler():
@@ -363,6 +365,43 @@ def test_tool_schema_rejects_an_unlisted_vault_before_calling_the_handler():
     )
     assert result.isError is True
     assert "archive.is" in result.content[0].text
+
+
+def test_ft_app_uses_the_same_mcp_tool_and_output(monkeypatch):
+    url = "https://www.ft.com/content/f8922b91-410c-4b73-beb6-da307d53bbb7"
+    _points_to(monkeypatch, PUBLIC)
+    app_url = url.replace("www.", "app.")
+
+    def read(submitted, target, cancel):
+        assert (submitted, target) == (url, app_url)
+        assert not cancel.is_set()
+        return "The story.", {
+            "title": "FT headline", "author": "A. Writer",
+            "site": "Financial Times", "published": "2026-12-13",
+        }, target, ["Vault used: ft_app."]
+
+    monkeypatch.setattr(article2md, "_read_ft_app", read)
+    result = _session(
+        _app_with_article_tool(),
+        lambda client: client.call_tool("article_to_markdown", {"url": url, "vault": "ft_app"}),
+    )
+    assert not result.isError
+    text = result.content[0].text
+    assert text.startswith(f"# FT headline\n\n<{app_url}>\n\n*By A. Writer — Financial Times — 2026-12-13*")
+    assert "*Recorded: " in text
+    assert "The story.\n\n---\n## Retrieval Notes\n\n- Vault used: ft_app." in text
+    assert "## Processing Log" in text
+    assert text.endswith(f"[size] this result: {len(text)} characters, log included\n```")
+    assert "archive.is" not in text
+
+
+def test_ft_app_rejects_other_publishers_as_a_tool_error():
+    result = _session(
+        _app_with_article_tool(),
+        lambda client: client.call_tool("article_to_markdown", {"url": URL, "vault": "ft_app"}),
+    )
+    assert result.isError
+    assert "FAILED: ft_app requires a Financial Times article" in result.content[0].text
 
 
 def test_tool_returns_one_copy_of_the_markdown(monkeypatch):

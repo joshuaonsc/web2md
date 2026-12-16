@@ -1310,7 +1310,7 @@ def _drop_supporting_sections(tree):
             element.drop_tree()
 
 
-def _prepare_page(tree, archived_url):
+def _prepare_page(tree, archived_url, *, is_ft=False):
     """Settle the page's structure, links, pictures and captions, before the extractor reads it.
 
     Of the pictures, nothing has to be recognised in the finished Markdown
@@ -1318,8 +1318,9 @@ def _prepare_page(tree, archived_url):
     description and caption by number, for _left_out_pictures() and
     _write_picture_links().
     """
-    _drop_archive_panels(tree, archived_url)
-    _unwrap_archive_links(tree, archived_url)
+    if not is_ft:
+        _drop_archive_panels(tree, archived_url)
+        _unwrap_archive_links(tree, archived_url)
     _adopt_headline_header(tree)
     _drop_supporting_sections(tree)
     _drop_author_portraits(tree)
@@ -1510,7 +1511,7 @@ def _drop_reading_time(body):
     return body
 
 
-def _short_text_note(body):
+def _short_text_note(body, *, is_ft=False):
     """A line for the Retrieval Notes when the text is too short for an article.
 
     The extractor returns whatever words a page holds. When a copy holds a
@@ -1519,6 +1520,8 @@ def _short_text_note(body):
     length = len(body.strip())
     if length >= _SHORT_TEXT_CHARS:
         return None
+    if is_ft:
+        return f"The text is very short: {length} characters. Check for a notice or preview."
     return (
         f"The text is very short: {length} characters. A saved copy can hold a "
         "notice in place of the article."
@@ -1556,7 +1559,10 @@ def _drop_closing_furniture(body, author=None, site=None):
     )
 
 
-def _extract(html, archived_url, requested_url, content_type=None):
+def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadata=None):
+    """Use the same text and picture rules for a saved page and a rendered FT article."""
+    is_ft = ft_metadata is not None
+    source = "ft_app" if is_ft else "archive.is"
     try:
         from lxml import etree
         from lxml import html as lxml_html
@@ -1575,19 +1581,21 @@ def _extract(html, archived_url, requested_url, content_type=None):
         return {
             "status": "parser_error",
             "error_type": type(e).__name__,
-            "error": "could not inspect the archive.is response",
+            "error": f"could not inspect the {source} response",
         }
-    title, sample, challenge_markup = _page_signals(tree)
-    copy_date = _copy_date(sample, archived_url)
-    status, message = _archive_error(
-        title, sample, challenge_markup,
-        copy=_saved_page(tree, archived_url) is not None, copy_date=copy_date,
-    )
-    if status:
-        return {"status": status, "error": message}
+    copy_date = None
+    if not is_ft:
+        title, sample, challenge_markup = _page_signals(tree)
+        copy_date = _copy_date(sample, archived_url)
+        status, message = _archive_error(
+            title, sample, challenge_markup,
+            copy=_saved_page(tree, archived_url) is not None, copy_date=copy_date,
+        )
+        if status:
+            return {"status": status, "error": message}
 
     page_title = " ".join(" ".join(tree.xpath("//head/title//text()")).split())
-    pictures = _prepare_page(tree, archived_url)
+    pictures = _prepare_page(tree, archived_url, is_ft=is_ft)
 
     stdout_capture, stderr_capture = io.StringIO(), io.StringIO()
     with warnings.catch_warnings(), contextlib.redirect_stdout(
@@ -1613,25 +1621,36 @@ def _extract(html, archived_url, requested_url, content_type=None):
                 include_formatting=True,
                 include_links=True,
             )
-            metadata = trafilatura.extract_metadata(tree, default_url=archived_url)
+            if not is_ft:
+                metadata = trafilatura.extract_metadata(tree, default_url=archived_url)
         except (ValueError, TypeError, UnicodeError, etree.LxmlError) as e:
             return {
                 "status": "parser_error",
                 "error_type": type(e).__name__,
-                "error": "could not extract article content from the archive.is page",
+                "error": f"could not extract article content from the {source} page",
                 "stderr": stderr_capture.getvalue(),
                 "stdout_chars": len(stdout_capture.getvalue()),
             }
 
-    article_metadata, metadata_verified = _metadata(
-        metadata, requested_url, archived_url, page_title
-    )
-    if metadata_verified:
-        article_metadata["title"] = (
-            _printed_headline(tree) or article_metadata["title"]
+    if is_ft:
+        # These fields came from the same ID-checked article as the body.
+        article_metadata = {
+            "title": _plain(ft_metadata.get("title")),
+            "author": _plain(ft_metadata.get("author")),
+            "published": _normalise_publication_date(ft_metadata.get("published")),
+            "site": "Financial Times",
+        }
+        metadata_verified = True
+    else:
+        article_metadata, metadata_verified = _metadata(
+            metadata, requested_url, archived_url, page_title
         )
-        if not article_metadata["author"]:
-            article_metadata["author"] = _byline_author(tree)
+        if metadata_verified:
+            article_metadata["title"] = (
+                _printed_headline(tree) or article_metadata["title"]
+            )
+            if not article_metadata["author"]:
+                article_metadata["author"] = _byline_author(tree)
     notes = []
     if body:
         notes = _left_out_pictures(body, pictures)
@@ -1645,14 +1664,14 @@ def _extract(html, archived_url, requested_url, content_type=None):
         )
         if closing:
             notes.append(closing)
-        short = _short_text_note(body)
+        short = _short_text_note(body, is_ft=is_ft)
         if short:
             notes.append(short)
-    if metadata_verified:
+    if metadata_verified and not is_ft:
         article_metadata["published"] = _article_published_date(
             tree, archived_url, requested_url
         )
-    archive_source = _archive_source_url(archived_url)
+    archive_source = None if is_ft else _archive_source_url(archived_url)
     return {
         "status": "ok",
         "body": body,
@@ -1684,7 +1703,8 @@ def main():
         if content_type is not None and not isinstance(content_type, str):
             raise ValueError("invalid content type")
         result = _extract(
-            html, request["archived_url"], request["requested_url"], content_type
+            html, request["archived_url"], request["requested_url"], content_type,
+            ft_metadata=request.get("ft_metadata"),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
         print(f"invalid extractor request: {type(e).__name__}", file=sys.stderr)
