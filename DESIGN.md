@@ -620,8 +620,8 @@ the article itself, shortened: the model leaves out what repeats, and keeps
 every sentence it keeps as the author wrote it. Each cut is marked, a cut at
 the end of the text like any other, and words of the model's own stand in
 square brackets. How much to cut is left to the model. After the shortened text
-the model copies the whole text into a document in the same conversation, as a
-reading copy. The copy was first made on request and is now made for every
+the model copies the whole text into a Markdown file in the same conversation,
+as a reading copy. The copy was first made on request and is now made for every
 result. The one result that gets none is a text the Retrieval Notes call very
 short, which may be a notice. Every copy is named by one rule, from its title,
 its author and its date of publication, so that copies saved from different
@@ -716,7 +716,7 @@ Live pages are loaded sparingly and one at a time.
 | 18, 2026-12-14 | The articles of trials 14, 16 and 17 again | The check page failed as one; one result named its author and ended with its article; the other kept its six pictures, its lost paragraph and its date | Two headlines in one result, the page's title above and the printed headline in the text; a reading-time label at the top of two texts; the failure read as if the archive had given no copy, and the reading model reported it so | The printed headline is the title (5.18); the label is left out (5.19); a check page inside a copy is reported as the copy's (5.17) |
 | 19, 2026-12-15 | The article of trial 14 again | Failed: the archive's copy holds a human-check page, with the copy's date; the reading model reported it so and made no reading copy | Nothing | |
 | 20, 2026-12-15 | The article of trial 16 again | 11,023 characters; the shortened text and, made without being asked, a reading copy that matched the tool's text word for word | The reading model chose the copy's name itself; the last line of the article was left out of the shortened text without a mark | Every copy is named by one rule, and a cut at the end of the text is marked like any other (5.21) |
-| 21, 2026-12-15 | The article of trial 17 again, from a newer copy | 12,420 characters; the reading copy named by the rule and matching the tool's text word for word; its six pictures show in a Markdown reader and are links in Claude's own panel | The reading model took an older date for the day and called the time of the call an anomaly, as it had in trial 20 | |
+| 21, 2026-12-15 | The article of trial 17 again, from a newer copy | 12,420 characters; the reading copy named by the rule and matching the tool's text word for word; its six pictures show in a Markdown reader and are links in Claude's own panel | The reading model took an older date for the day and called the time of the call an anomaly, as it had in trial 20 | The instructions say that the time of the call is the server's clock and that a difference from the model's own date is no anomaly |
 
 ## 8. Limits
 

@@ -202,6 +202,41 @@ def test_the_reading_copy_is_named_by_one_rule():
     assert 'with ".md" at the end' in rule
 
 
+def test_the_reading_copy_is_a_markdown_file():
+    """The user opens the copy in a Markdown reader. A project's artifact tool may
+    make web pages only, so the instructions ask for a file and never use the
+    word artifact for it."""
+    (reading_copy,) = [
+        part for part in ARTICLES.split("\n\n") if part.startswith("READING COPY:")
+    ]
+    assert "as a Markdown file in the same conversation." in reading_copy
+    assert "it has to be a Markdown file and never a web page." in reading_copy
+    assert "artifact" not in ARTICLES.lower()
+
+
+def test_the_time_of_the_call_is_the_servers_clock():
+    """The "Recorded" line is the clock of the machine the tool runs on, read when
+    the call is made. A reading model twice weighed it against an older date of
+    its own and reported an anomaly."""
+    import article2md
+
+    (summary,) = [
+        part for part in ARTICLES.split("\n\n") if part.startswith("ARTICLE SUMMARY:")
+    ]
+    assert (
+        'The "Recorded" time is the server\'s clock at the moment of the call. Do not '
+        "weigh it, or the date of the copy, against the date you take today to be"
+    ) in summary
+    assert "a difference is no anomaly." in summary
+
+    before = datetime.datetime.now().astimezone()
+    lines = article2md.to_md({"title": "T", "body": "Text."})[1].split("\n")
+    (recorded,) = [line for line in lines if line.startswith("*Recorded: ")]
+    stamp = datetime.datetime.fromisoformat(recorded[len("*Recorded: "):-1])
+    assert stamp.utcoffset() is not None
+    assert abs(stamp - before) < datetime.timedelta(seconds=5)
+
+
 def test_the_article_section_names_the_tool_and_its_parameter():
     assert "article_to_markdown" in ARTICLES and "def article_to_markdown(" in CODE
     assert re.search(r"\bvault argument\b", ARTICLES)
