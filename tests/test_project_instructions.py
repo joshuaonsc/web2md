@@ -148,11 +148,13 @@ def test_source_selection_and_reporting_match_the_vaults():
     for vault in article2md.SUPPORTED_VAULTS:
         assert f'"{vault}"' in rule
     assert 'set the vault argument to "ft_app"' in rule
+    assert 'set the vault argument to "wsj_referrer"' in rule
     assert 'The default is "archive.is"' in rule
     assert "If the user names a source, use that choice." in rule
     assert "Never switch sources on failure unless the user asks." in rule
     assert "omit any archive date" in ARTICLES
     assert "For an ft_app or wsj_referrer failure" in ARTICLES
+    assert "A request for an archived copy selects archive.is even for an FT or WSJ link." in ARTICLES
 
 
 def test_a_cut_at_the_end_of_the_shortened_text_is_marked_too():

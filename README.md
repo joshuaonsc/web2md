@@ -2,7 +2,7 @@
 
 Web pages to Markdown, for archiving or LLM ingestion. Each converter works from the command line and as a tool on the project's MCP server, so an assistant such as Claude can run it on demand.
 
-web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** returns an article’s text and metadata as Markdown. It reads a saved copy from `archive.is` by default or, for Financial Times articles, the publisher’s web app with `ft_app`. An experimental `wsj_referrer` source requests Wall Street Journal articles directly. Neither converter needs a Reddit account, API key, or OAuth setup.
+web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** returns an article’s text and metadata as Markdown. It reads a saved copy from `archive.is` by default, the Financial Times web app with `ft_app`, or the Wall Street Journal directly with `wsj_referrer`. Neither converter needs a Reddit account, API key, or OAuth setup.
 
 [DESIGN.md](DESIGN.md) records why it is built the way it is: the constraints, each design decision with the commits that carry it, a sample result, and the trials that led to them.
 
@@ -23,7 +23,7 @@ web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **a
 ## Requirements
 
 - Python 3.10+ for the command line and MCP server
-- `playwright>=1.48` (Reddit's default backend and the FT web app), `requests`, and `trafilatura` (article extraction)
+- `playwright>=1.48` (Reddit's default backend and the FT and WSJ article sources), `requests`, and `trafilatura` (article extraction)
 - For the MCP server, version 1 of the `mcp` SDK (`mcp>=1.27,<2`, as `requirements-server.txt` has it). Version 2 renamed the modules `server.py` imports, so the server does not start on it yet.
 
 ```bash
@@ -69,7 +69,7 @@ Both the CLI and `article_to_markdown` read exactly one source per call.
 | --- | --- |
 | `archive.is` (default) | One saved copy selected by `snapshot`. |
 | `ft_app` | The article in the Financial Times web app, in a fresh signed-out Chromium session. |
-| `wsj_referrer` | An experimental direct request to WSJ with BPC's news-aggregator referrer. |
+| `wsj_referrer` | A direct WSJ request with the news-aggregator referrer identified by BPC. |
 
 Choose an archive copy with `--snapshot` on the CLI or `snapshot` on
 `article_to_markdown`. Omit it for `ft_app` and `wsj_referrer`.
@@ -94,14 +94,18 @@ or two short paragraphs may be a preview. Single-copy requests keep that text
 with a warning. None of these checks can establish that an article is complete.
 
 `wsj_referrer` requests an article directly from `wsj.com` or
-`www.wsj.com` using the referrer identified by BPC. It uses a fresh HTTP
-session with no browser cookies and a desktop browser user agent. The publisher
-can return a bot check or a preview despite the referrer. This source is
-experimental and is selectable
-when requested. It does not automatically fall back to the archive. In testing
-on this machine the direct WSJ request returned HTTP 401. The project
-instructions continue to select the archive for WSJ until direct retrieval
-can be verified in a fresh session.
+`www.wsj.com` using the referrer identified by BPC. If the HTTP request is
+blocked or yields a likely preview, the tool renders the same article in a
+fresh, signed-out Chromium session and uses the shared Markdown extractor.
+It does not use your Chrome profile or require BPC to be installed. This
+fallback opens a visible browser and requires a graphical display; headless
+Chromium received a publisher check in testing. The publisher can still block
+the request or change its page, and preview detection cannot guarantee that
+every article is complete. A failure does not switch to the archive.
+
+The project instructions select `wsj_referrer` for WSJ links unless another
+source is requested. The CLI and MCP defaults remain `archive.is` when the
+vault argument is omitted.
 
 For `ft_app`, supply an HTTP or HTTPS address on `ft.com`, `www.ft.com`
 or `app.ft.com` with the path `/content/<UUID>`. Only the article ID goes
@@ -156,7 +160,7 @@ python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/
 
 ## MCP Server
 
-`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes `reddit_to_markdown` for Reddit threads and `article_to_markdown` for article pages. The Reddit tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns Markdown plus its coverage notes and processing log. The article tool takes `url`, optional `vault` (default `"archive.is"`) and optional `snapshot` (default `"newest"`). It returns article Markdown with available metadata, image links, retrieval notes, and a processing log ending in the total result size. For an FT article, set `vault="ft_app"` to read the app directly. For an experimental direct WSJ request, use `vault="wsj_referrer"`. Both tools are annotated as read-only, and failures are returned as flagged MCP tool errors.
+`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes `reddit_to_markdown` for Reddit threads and `article_to_markdown` for article pages. The Reddit tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns Markdown plus its coverage notes and processing log. The article tool takes `url`, optional `vault` (default `"archive.is"`) and optional `snapshot` (default `"newest"`). It returns article Markdown with available metadata, image links, retrieval notes, and a processing log ending in the total result size. For an FT article, set `vault="ft_app"` to read the app directly. For a direct WSJ request, use `vault="wsj_referrer"`. Both tools are annotated as read-only, and failures are returned as flagged MCP tool errors.
 
 ```bash
 pip install -r requirements-server.txt   # installs mcp on top of requirements.txt

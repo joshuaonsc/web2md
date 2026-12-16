@@ -1,0 +1,271 @@
+"""Render one WSJ article in a disposable Chromium session.
+
+The parent supplies a validated URL and enforces the overall time limit.
+This worker never opens the user's browser profile or loads an extension.
+"""
+
+import json
+import sys
+import time
+from urllib.parse import urljoin, urlsplit, urlunsplit
+
+from article2md import (
+    Article2MdError, _MAX_REDIRECTS, _WSJ_REFERRER, _same_wsj_page, _wsj_url,
+    validate_url,
+)
+from article2md_limits import MAX_ARCHIVE_HTML_BYTES
+
+_HOSTS = {"wsj.com", "www.wsj.com", "s.wsj.net"}
+_RENDER_SECONDS = 25
+_SETTLE_SECONDS = 0.75
+_MIN_RENDER_SECONDS = 3
+
+
+def _browser_url(url):
+    """Use the publisher's canonical host without dropping an article query."""
+    parts = urlsplit(_wsj_url(url))
+    return urlunsplit(("https", "www.wsj.com", parts.path, parts.query, ""))
+
+
+def _allowed(url, method, kind, article_url):
+    """Allow the article and the publisher resources needed to render it."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme != "https" or parts.netloc.lower() not in _HOSTS or method != "GET":
+        return False
+    if kind == "document":
+        try:
+            return _same_wsj_page(_wsj_url(url), article_url)
+        except Article2MdError:
+            return False
+    if kind in {"script", "stylesheet"}:
+        return parts.netloc.lower() in {"www.wsj.com", "s.wsj.net"}
+    if kind in {"fetch", "xhr"}:
+        return parts.netloc.lower() == "www.wsj.com"
+    return False
+
+
+def _guard(context, page, article_url):
+    """Restrict requests and verify each article redirect before following it."""
+    def route_request(route):
+        request = route.request
+        if (request.frame == page.main_frame
+                and _allowed(request.url, request.method, request.resource_type, article_url)):
+            route.continue_()
+        else:
+            route.abort()
+
+    context.route("**/*", route_request)
+    context.route_web_socket("**/*", lambda ws: ws.close())
+    session = context.new_cdp_session(page)
+    redirects = 0
+
+    def check_response(response):
+        nonlocal redirects
+        args = {"requestId": response["requestId"]}
+        if 300 <= response.get("responseStatusCode", 0) < 400:
+            headers = response.get("responseHeaders", [])
+            locations = [h["value"] for h in headers if h["name"].lower() == "location"]
+            source = response.get("request", {}).get("url", "")
+            destination = urljoin(source, locations[0]) if len(locations) == 1 else ""
+            try:
+                valid = (
+                    response.get("resourceType") == "Document"
+                    and urlsplit(destination).scheme == "https"
+                    and _same_wsj_page(_wsj_url(destination), _wsj_url(source))
+                    and _same_wsj_page(_wsj_url(destination), article_url)
+                    and redirects < _MAX_REDIRECTS
+                )
+            except (Article2MdError, ValueError):
+                valid = False
+            if valid:
+                redirects += 1
+                session.send("Fetch.continueRequest", args)
+            else:
+                session.send("Fetch.failRequest", {**args, "errorReason": "BlockedByClient"})
+        else:
+            session.send("Fetch.continueRequest", args)
+
+    session.on("Fetch.requestPaused", check_response)
+    session.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Response"}]})
+
+    def stop():
+        session.remove_listener("Fetch.requestPaused", check_response)
+
+    return stop
+
+
+_ARTICLE_STATE = r"""
+() => {
+    const visible = e => !!e && e.getClientRects().length > 0 &&
+        !e.closest('[hidden], [aria-hidden="true"]') &&
+        getComputedStyle(e).visibility !== 'hidden';
+    const candidates = [...document.querySelectorAll('main article')]
+        .filter(a => [...a.querySelectorAll('p[data-type="paragraph"]')].some(visible));
+    const story = candidates.length === 1 ? candidates[0] : null;
+    const paragraphs = story ? [...story.querySelectorAll('p[data-type="paragraph"]')]
+        .filter(visible).map(p => p.innerText.trim()).filter(Boolean) : [];
+    let declared = null, dataUrl = null;
+    try {
+        const data = JSON.parse(document.querySelector('#__NEXT_DATA__')?.textContent || '{}')
+            ?.props?.pageProps?.articleData;
+        declared = data?.meta?.metrics?.wordCount ?? null;
+        dataUrl = data?.canonicalUrl ?? null;
+    } catch {}
+    return {
+        candidates: candidates.length,
+        canonical: document.querySelector('head link[rel="canonical"]')?.href || null,
+        heading: !!document.querySelector('main h1'),
+        paragraphs: paragraphs.length,
+        words: paragraphs.reduce((n, p) => n + p.split(/\s+/).filter(Boolean).length, 0),
+        paid: document.querySelector('meta[name="article.access"]')?.content?.toLowerCase() === 'paid',
+        declared, dataUrl
+    };
+}
+"""
+
+_CLEAN_HTML = r"""
+() => {
+    const copy = document.documentElement.cloneNode(true);
+    const removable = copy.querySelectorAll(
+        '[data-testid="author-module-wrapper"], [data-testid="author-module-bio"], ' +
+        '[data-testid="timestamp-text"], p[class*="PrintheadlineBlurb"], ' +
+        '.series-nav__inset-container'
+    );
+    for (const node of removable) {
+        if (!node.matches('p[data-type="paragraph"]') &&
+            !node.querySelector('p[data-type="paragraph"]')) node.remove();
+    }
+    for (const node of copy.querySelectorAll('p:not([data-type="paragraph"])')) {
+        if (/^\s*Copyright\s*©\s*\d{4}\s+Dow Jones & Company, Inc\./i.test(node.textContent)) {
+            node.remove();
+        }
+    }
+    return '<!doctype html>' + copy.outerHTML;
+}
+"""
+
+
+def _is_preview(state, article_url):
+    """Use the publisher's word count only when it identifies this article."""
+    expected = state.get("declared")
+    data_url = state.get("dataUrl")
+    if type(expected) is not int or expected <= 0 or not data_url:
+        expected = None
+    else:
+        try:
+            if not _same_wsj_page(_wsj_url(data_url), article_url):
+                expected = None
+        except Article2MdError:
+            expected = None
+    words = state.get("words", 0)
+    if expected is not None and expected >= 100:
+        return words < expected * 0.65 and expected - words >= 60
+    if expected is not None:
+        return False
+    return bool(state.get("paid") and state.get("paragraphs", 0) <= 2 and words <= 100)
+
+
+def _read_page(page, article_url):
+    response = page.goto(
+        article_url, referer=_WSJ_REFERRER, wait_until="domcontentloaded", timeout=30_000,
+    )
+    if not response or response.status != 200:
+        status = f"HTTP {response.status}" if response else "no response"
+        raise Article2MdError(f"WSJ browser returned {status}")
+    started = time.monotonic()
+    deadline = started + _RENDER_SECONDS
+    previous = None
+    stable_since = None
+    saw_preview = False
+    while time.monotonic() < deadline:
+        try:
+            same_page = _same_wsj_page(_wsj_url(page.url), article_url)
+        except Article2MdError:
+            same_page = False
+        if not same_page:
+            raise Article2MdError("WSJ browser navigated away from the requested article")
+        state = page.evaluate(_ARTICLE_STATE)
+        canonical = state.get("canonical")
+        if canonical:
+            try:
+                same = _same_wsj_page(_wsj_url(canonical), article_url)
+            except Article2MdError:
+                same = False
+            if not same:
+                raise Article2MdError("WSJ browser returned a different article")
+        if state.get("candidates", 0) > 1:
+            raise Article2MdError("WSJ browser found more than one article body")
+        ready = (
+            canonical and state.get("heading") and state.get("candidates") == 1
+            and state.get("paragraphs", 0) > 0
+        )
+        preview = ready and _is_preview(state, article_url)
+        saw_preview = saw_preview or preview
+        if not ready or preview:
+            previous, stable_since = None, None
+        elif state != previous:
+            previous, stable_since = state, time.monotonic()
+        elif (time.monotonic() - stable_since >= _SETTLE_SECONDS
+              and time.monotonic() - started >= _MIN_RENDER_SECONDS):
+            content = page.evaluate(_CLEAN_HTML)
+            if len(content.encode("utf-8")) > MAX_ARCHIVE_HTML_BYTES:
+                raise Article2MdError("WSJ browser returned an article that is too large to read")
+            return {"url": _wsj_url(page.url), "html": content}
+        page.wait_for_timeout(250)
+    if saw_preview:
+        raise Article2MdError("WSJ browser returned only a possible article preview")
+    raise Article2MdError("WSJ browser did not render the requested article")
+
+
+def render(url):
+    try:
+        from playwright.sync_api import Error, TimeoutError, sync_playwright
+    except ImportError as exc:
+        raise Article2MdError("wsj_referrer requires Playwright and Chromium") from exc
+
+    article_url = _browser_url(url)
+    for host in _HOSTS:
+        validate_url("https://" + host)
+    try:
+        with sync_playwright() as pw:
+            # Headless sessions received the publisher's bot check in testing.
+            # This browser and its context are disposable and use no extension.
+            browser = pw.chromium.launch(channel="chromium", headless=False)
+            try:
+                context = browser.new_context(
+                    service_workers="block", accept_downloads=False,
+                    extra_http_headers={"Referer": _WSJ_REFERRER},
+                )
+                page = context.new_page()
+                stop_intercepting = _guard(context, page, article_url)
+                try:
+                    return _read_page(page, article_url)
+                finally:
+                    stop_intercepting()
+                    context.close()
+            finally:
+                browser.close()
+    except TimeoutError as exc:
+        raise Article2MdError("WSJ browser timed out loading the article") from exc
+    except Error as exc:
+        if "Executable doesn't exist" in str(exc):
+            raise Article2MdError("wsj_referrer requires Chromium. Run playwright install chromium") from exc
+        if "XServer" in str(exc) or "DISPLAY" in str(exc):
+            raise Article2MdError("wsj_referrer needs a display for its Chromium session") from exc
+        raise Article2MdError("WSJ browser could not open the requested article") from exc
+
+
+def main():
+    try:
+        url = _wsj_url(json.load(sys.stdin)["url"])
+        result = {"status": "ok", **render(url)}
+    except Article2MdError as exc:
+        result = {"status": "error", "error": str(exc)}
+    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+
+
+if __name__ == "__main__":
+    main()
