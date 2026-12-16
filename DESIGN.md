@@ -622,8 +622,9 @@ its author and its date of publication, so that copies saved from different
 conversations are named alike. In the copy a picture link is written as a
 picture that leads to itself. It shows in place where the program displaying
 the document loads pictures from other sites, and where the program does not,
-its words still lead to it. No trial has shown yet which of the two Claude's
-own document panel does.
+its words still lead to it. The trials showed one of each: Claude's own panel
+shows the link and no picture, and Obsidian, a Markdown reader, shows every
+picture in place.
 
 The tool takes no part in this. Its descriptions say what it returns and
 nothing about how to write, so another client can put the same result to
@@ -689,7 +690,8 @@ Live pages are loaded sparingly and one at a time.
 | 17, 2026-12-14 | An article from another site | 13,471 characters; five pictures named as left out, a paragraph missing, no date | Captions written as paragraphs sent Trafilatura to its fallback pass; the headline, the date and the lead picture stood in a header beside the article; the archive had cut the title short | Captions follow the page's own markup (5.20); the header is read with the article (5.19); the title is completed (5.18) |
 | 18, 2026-12-14 | The articles of trials 14, 16 and 17 again | The check page failed as one; one result named its author and ended with its article; the other kept its six pictures, its lost paragraph and its date | Two headlines in one result, the page's title above and the printed headline in the text; a reading-time label at the top of two texts; the failure read as if the archive had given no copy, and the reading model reported it so | The printed headline is the title (5.18); the label is left out (5.19); a check page inside a copy is reported as the copy's (5.17) |
 | 19, 2026-12-15 | The article of trial 14 again | Failed: the archive's copy holds a human-check page, with the copy's date; the reading model reported it so and made no reading copy | Nothing | |
-| 20, 2026-12-15 | The article of trial 17 again | 11,023 characters; the shortened text and, made without being asked, a reading copy that matched the tool's text word for word | The reading model chose the copy's name itself; the last line of the article was left out of the shortened text without a mark | Every copy is named by one rule, and a cut at the end of the text is marked like any other (5.21) |
+| 20, 2026-12-15 | The article of trial 16 again | 11,023 characters; the shortened text and, made without being asked, a reading copy that matched the tool's text word for word | The reading model chose the copy's name itself; the last line of the article was left out of the shortened text without a mark | Every copy is named by one rule, and a cut at the end of the text is marked like any other (5.21) |
+| 21, 2026-12-15 | The article of trial 17 again, from a newer copy | 12,420 characters; the reading copy named by the rule and matching the tool's text word for word; its six pictures show in a Markdown reader and are links in Claude's own panel | The reading model took an older date for the day and called the time of the call an anomaly, as it had in trial 20 | |
 
 ## 8. Limits
 
