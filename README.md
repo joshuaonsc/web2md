@@ -2,7 +2,7 @@
 
 Web pages to Markdown, for archiving or LLM ingestion. Each converter works from the command line and as a tool on the project's MCP server, so an assistant such as Claude can run it on demand.
 
-web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** reads a saved article through a public archive and returns its text and metadata as Markdown. `archive.is` is the first supported article vault and the default; other vaults are planned. Neither converter needs a Reddit account, API key, or OAuth setup.
+web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** returns an article’s text and metadata as Markdown. It reads a saved copy from `archive.is` by default or, for Financial Times articles, the publisher’s web app with `ft_app`. Neither converter needs a Reddit account, API key, or OAuth setup.
 
 [DESIGN.md](DESIGN.md) records why it is built the way it is: the constraints, each design decision with the commits that carry it, a sample result, and the trials that led to them.
 
@@ -23,7 +23,7 @@ web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **a
 ## Requirements
 
 - Python 3.10+ for the command line and MCP server
-- `playwright` (Reddit's default backend), `requests`, and `trafilatura` (article extraction)
+- `playwright>=1.48` (Reddit's default backend and the FT web app), `requests`, and `trafilatura` (article extraction)
 - For the MCP server, version 1 of the `mcp` SDK (`mcp>=1.27,<2`, as `requirements-server.txt` has it). Version 2 renamed the modules `server.py` imports, so the server does not start on it yet.
 
 ```bash
@@ -34,6 +34,8 @@ playwright install chromium   # one-time download of the Chromium binary
 No session cookies, API keys, or Reddit account credentials are required.
 
 ## Setup
+
+For `ft_app`, run `playwright install chromium` after upgrading Playwright. The FT browser uses [WebSocket routing](https://playwright.dev/python/docs/api/class-browsercontext#browser-context-route-web-socket), available from Playwright 1.48, to block WebSocket connections.
 
 The Playwright backend needs the Chromium binary, downloaded once via `playwright install chromium` (see above). Nothing else to configure — page loads use a realistic 1280×800 viewport and a browser-like locale/timezone to reduce bot-detection signals.
 
@@ -56,12 +58,24 @@ Quote the URL to prevent shell interpretation of special characters. The script 
 For an article page, use:
 
 ```bash
-python article2md.py URL [-o DIR] [--vault archive.is]
+python article2md.py URL [-o DIR] [--vault {archive.is,ft_app}]
+python article2md.py "https://www.ft.com/content/f8922b91-410c-4b73-beb6-da307d53bbb7" --vault ft_app
 ```
 
-The `--vault` option defaults to `archive.is`. It is exposed so callers can
-choose a provider as additional vaults are implemented; currently, only
-`archive.is` is accepted. Other values return an error.
+Both the CLI and `article_to_markdown` read exactly one source per call.
+
+| `vault` | What it reads |
+| --- | --- |
+| `archive.is` (default) | The newest saved copy at the archive. |
+| `ft_app` | The article in the Financial Times web app, in a fresh signed-out Chromium session. |
+
+For `ft_app`, supply an HTTP or HTTPS address on `ft.com`, `www.ft.com`
+or `app.ft.com` with the path `/content/<UUID>`. Only the article ID goes
+into the HTTPS app address. The tool leaves your browser and its extensions
+alone. It requires the Playwright Chromium installation above. A sign-in
+screen, unavailable article or mismatched ID ends the call with an error.
+The project instructions select `ft_app` for these links unless the user
+chooses another source. Omitting the argument still selects `archive.is`.
 
 For `ft.com` and `www.ft.com`, the project instructions ask the model to
 remove tracking parameters before calling the tool. Both the CLI and MCP
@@ -108,7 +122,7 @@ python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/
 
 ## MCP Server
 
-`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes `reddit_to_markdown` for Reddit threads and `article_to_markdown` for article pages. The Reddit tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns Markdown plus its coverage notes and processing log. The article tool takes `url` and optional `vault` (default `"archive.is"`) and returns article Markdown with available metadata, image links, retrieval notes, and a processing log ending in the total result size. Only archive.is is implemented currently. Both tools are annotated as read-only, and failures are returned as flagged MCP tool errors.
+`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes `reddit_to_markdown` for Reddit threads and `article_to_markdown` for article pages. The Reddit tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns Markdown plus its coverage notes and processing log. The article tool takes `url` and optional `vault` (default `"archive.is"`) and returns article Markdown with available metadata, image links, retrieval notes, and a processing log ending in the total result size. For an FT article, set `vault="ft_app"` to read the app directly. Both tools are annotated as read-only, and failures are returned as flagged MCP tool errors.
 
 ```bash
 pip install -r requirements-server.txt   # installs mcp on top of requirements.txt
@@ -192,8 +206,8 @@ Informational lines may appear *in addition to* the marker, never instead of it:
 
 ## Limitations
 
-- **The token is one shared secret.** Whoever holds it can call the server and make it load Reddit threads or look up saved articles from your connection; there are no separate users and nothing records who called. Keep the token out of anything you publish, and change it (then add the connector again) if it may have leaked. See [Who can call the server](#who-can-call-the-server).
-- **Article retrieval uses archive.is only.** The article tool looks up the newest saved copy and does not create a snapshot or switch to another vault. It handles one article request at a time and applies bounded network, extraction, and result-size limits; the MCP tool description gives their timing. Image links and captions may be included, but image files are not downloaded. If archive.is has no readable article text, returns an error or human-check page, or holds a copy that is one, the tool reports a flagged failure that says which.
+- **The token is one shared secret.** Whoever holds it can call the server and make it load Reddit threads or read saved articles and FT app pages from your connection; there are no separate users and nothing records who called. Keep the token out of anything you publish, and change it (then add the connector again) if it may have leaked. See [Who can call the server](#who-can-call-the-server).
+- **Article retrieval uses one source.** The tool handles one article at a time, limits rendering, extraction and result size, and never creates a snapshot or switches sources. An archive error or saved check page is reported as a failure. FT app results depend on the article being readable while signed out. The result includes plain image links and captions where available. Interactive graphics may be represented by thumbnails. The tool never saves image files.
 - **Playwright is slower per page.** A headless render is ~3–10 s per thread versus ~200 ms for the old JSON fetch, and `--expand-deep` loads a full extra page for each "continue this thread" continuation. Focused continuation pages use a lighter, faster settle than the main feed, so even 30+ deep-link threads stay manageable; `--max-runtime` (and the MCP server's 210s default) caps the worst case by returning partial data with an *expansion incomplete* note rather than running unbounded. The MCP server keeps one warm Chromium across calls to avoid cold-starts.
 - **DOM scraping is markup-dependent.** Extraction targets Reddit's current `<shreddit-*>` web components. If Reddit ships a markup change, the selectors in `reddit2md_page_js.py` and `reddit2md_settings.py` may need updating; a failed render surfaces as a structured error or an empty/partial result with notes, not silent garbage.
 - **Bot detection.** If Reddit serves a login wall, CAPTCHA, or "blocked by network security" interstitial, the Playwright backend detects it and returns a structured failure rather than garbage HTML. The browser is launched with light headless-fingerprint hardening, but a block here is **IP/session-level, upstream of the browser** — it is not fixable by `--delay`/`--buffer` or an immediate retry (which can escalate it). It tends to be intermittent; retry later, from a different network, or via an authenticated/proxied egress. A refusal on the thread page itself fails the scrape; a refusal on a "continue this thread" page ends the walk there, and the scrape returns what it has with an *expansion incomplete* note.
@@ -208,7 +222,7 @@ Informational lines may appear *in addition to* the marker, never instead of it:
 
 ## Tests
 
-A pytest suite that needs no network (`tests/`) covers the conversion and coverage logic (tree assembly, the coverage-note completeness markers, multi-paragraph rendering, the backend dispatcher), the "continue this thread" pacing and merge, progress reporting, the command line's error handling, and what the MCP server shows a client (tool labelling, unchanged parameters, error results, the time-budget setting), checked over an in-memory MCP connection. The server tests are skipped when `mcp` is not installed. One file, `tests/test_fake_reddit.py`, runs the real scraper in headless Chromium against a fake Reddit answered from inside the test (which links cost a page load, hidden inline loaders, failed pages); it is skipped when Chromium is not installed. Article tests cover URL validation, archive responses and redirects, bounded extraction, metadata and dates, cancellation, truncation, vault schema, and MCP results. Article network and extraction tests use local fixtures and fake responses, and test guards fail on attempted network access.
+A pytest suite that needs no network (`tests/`) covers the conversion and coverage logic (tree assembly, the coverage-note completeness markers, multi-paragraph rendering, the backend dispatcher), the "continue this thread" pacing and merge, progress reporting, the command line's error handling, and what the MCP server shows a client (tool labelling, unchanged parameters, error results, the time-budget setting), checked over an in-memory MCP connection. The server tests are skipped when `mcp` is not installed. One file, `tests/test_fake_reddit.py`, runs the real scraper in headless Chromium against a fake Reddit answered from inside the test (which links cost a page load, hidden inline loaders, failed pages); it is skipped when Chromium is not installed. Article tests cover URL validation, synthetic FT pages rendered in Chromium, archive responses and redirects, bounded extraction, metadata and dates, cancellation, truncation, vault schema, and MCP results. Article network and extraction tests use local fixtures and fake responses, and test guards fail on attempted network access.
 
 ```bash
 pip install pytest
