@@ -425,20 +425,24 @@ def _article_label(url):
 
 
 async def article_to_markdown(
-    url: str, vault: Literal["archive.is", "ft_app"] = article2md.DEFAULT_VAULT
+    url: str, vault: Literal["archive.is", "ft_app"] = article2md.DEFAULT_VAULT,
+    snapshot: str = article2md.DEFAULT_SNAPSHOT,
 ) -> str:
     """Convert one article to Markdown from the selected source.
 
     Args:
         url: The article's web address (http or https).
-        vault: Use `archive.is` (default) for the newest saved copy, or
+        vault: Use `archive.is` (default) for a saved copy, or
             `ft_app` for a Financial Times /content/<UUID> link on ft.com,
             www.ft.com or app.ft.com. The latter reads the FT web app in a
             fresh signed-out browser. Neither choice tries the other.
+        snapshot: For archive.is, use newest (default), latest_readable to
+            check up to three copies newest first, or an exact 14-digit UTC
+            timestamp (YYYYMMDDhhmmss). Omit this argument for ft_app.
 
     The tool returns Markdown with article metadata, retrieval notes, a
     processing log, and the total result size. Article calls are serialized.
-    The network phase has a 90-second budget. Archive requests have 5-second
+    All copies share a 90-second network budget. Archive requests have 5-second
     connect and 15-second read timeouts. One blocking read may extend the
     budget by that read timeout. Extraction of at most 8 MiB runs in an isolated
     worker capped at 15 seconds. The lock wait is capped at 10 seconds, for
@@ -458,6 +462,7 @@ async def article_to_markdown(
                 article2md.build_markdown,
                 url,
                 vault=vault,
+                snapshot=snapshot,
                 cancel_event=cancel_event,
             )
         result, size = _with_log(md, stderr_capture.getvalue())

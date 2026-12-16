@@ -1,6 +1,6 @@
 """Fetch one article through archive.is (default) or the Financial Times app.
 
-Usage: python article2md.py URL [-o DIR] [--vault {archive.is,ft_app}]
+Usage: python article2md.py URL [-o DIR] [--vault {archive.is,ft_app}] [--snapshot COPY]
 """
 
 import argparse
@@ -27,6 +27,8 @@ import article2md_limits as _limits
 IMPLEMENTED = True
 DEFAULT_VAULT = "archive.is"
 SUPPORTED_VAULTS = (DEFAULT_VAULT, "ft_app")
+DEFAULT_SNAPSHOT = "newest"
+_MAX_SNAPSHOTS = 3
 
 _ARCHIVE_ROOT = "https://archive.is/"
 _ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
@@ -202,19 +204,42 @@ def _without_ft_tracking(url):
     return address.partition("?")[0] + query + marker + fragment, removed
 
 
-def _archive_lookup_url(url):
+def _validate_snapshot(snapshot, vault):
+    if snapshot == DEFAULT_SNAPSHOT:
+        return
+    if vault != DEFAULT_VAULT:
+        raise Article2MdError("snapshot selection is only available for archive.is")
+    if snapshot == "latest_readable":
+        return
+    if isinstance(snapshot, str) and re.fullmatch(r"[0-9]{14}", snapshot):
+        try:
+            datetime.strptime(snapshot, "%Y%m%d%H%M%S")
+            return
+        except ValueError:
+            pass
+    raise Article2MdError(
+        "snapshot must be newest, latest_readable or an exact UTC date and time "
+        "in YYYYMMDDhhmmss format"
+    )
+
+
+def _archive_lookup_url(url, snapshot=DEFAULT_SNAPSHOT):
     """Build archive.is's lookup path without losing the article query string."""
-    return _ARCHIVE_ROOT + "newest/" + quote(url, safe=":/%")
+    selector = DEFAULT_SNAPSHOT if snapshot == "latest_readable" else snapshot
+    return _ARCHIVE_ROOT + selector + "/" + quote(url, safe=":/%")
 
 
 def _validate_archive_address(url):
     """Validate a request or redirect to the selected archive service."""
-    validate_url(url)
-    parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname.lower() not in _ARCHIVE_HOSTS:
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise Article2MdError("archive.is returned an invalid redirect address") from exc
+    if parts.scheme != "https" or parts.netloc.lower() not in _ARCHIVE_HOSTS:
         raise Article2MdError(
             "archive.is redirected to an address outside its supported domains"
         )
+    validate_url(url)
 
 
 def _read_response_body(response, deadline, cancel_event=None):
@@ -257,10 +282,11 @@ def _request_log(url, status):
     )
 
 
-def _fetch_archive_html(url, cancel_event=None):
-    """Fetch the newest public archive.is copy, validating every redirect."""
-    current = _archive_lookup_url(url)
-    deadline = time.monotonic() + _MAX_FETCH_SECONDS
+def _fetch_archive_html(url, cancel_event=None, *, address=None, deadline=None):
+    """Fetch one archive.is copy, validating every redirect within the call budget."""
+    current = address or _archive_lookup_url(url)
+    if deadline is None:
+        deadline = time.monotonic() + _MAX_FETCH_SECONDS
     headers = {
         "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
         "User-Agent": "web2md article reader",
@@ -304,7 +330,10 @@ def _fetch_archive_html(url, cancel_event=None):
                     )
                 if redirect_count == _MAX_REDIRECTS:
                     raise Article2MdError("archive.is redirected too many times")
-                current = urljoin(current, location)
+                try:
+                    current = urljoin(current, location)
+                except ValueError as exc:
+                    raise Article2MdError("archive.is returned an invalid redirect address") from exc
                 _validate_archive_address(current)
                 continue
 
@@ -458,7 +487,7 @@ def _run_worker(filename, request, html, seconds, stage, cancel_event):
 
 def _extract_content(
     html, source_url, requested_url, cancel_event=None, *, content_type=None,
-    ft_metadata=None,
+    ft_metadata=None, inspect_snapshot=False,
 ):
     """Convert one archive page or a verified FT article fragment to Markdown."""
     request = {
@@ -467,11 +496,20 @@ def _extract_content(
     }
     if ft_metadata is not None:
         request["ft_metadata"] = ft_metadata
+    if inspect_snapshot:
+        request["inspect_snapshot"] = True
     result = _run_worker(
         "article2md_extract.py", request, html, _MAX_EXTRACTION_SECONDS,
         "article extraction", cancel_event,
     )
     status = result.get("status")
+    if status == "unverified_copy":
+        raise Article2MdError(
+            "could not verify the archive copy's date and original article address"
+        )
+    if inspect_snapshot and result.get("snapshot") and status in {"human_check", "error_page"}:
+        # Only a verified saved failure can have a usable predecessor.
+        return result
     if status == "missing":
         raise Article2MdError(
             "article extraction is unavailable; install dependencies from requirements.txt"
@@ -486,14 +524,7 @@ def _extract_content(
         raise Article2MdError(result.get("error", "archive response was not an article copy"))
     if status != "ok":
         raise Article2MdError("article extraction returned an invalid result")
-    return (
-        result.get("body"),
-        result.get("metadata", {}),
-        result.get("copy_date"),
-        result.get("metadata_verified", False),
-        result.get("archive_source_mismatch", False),
-        _extraction_notes(result),
-    )
+    return result
 
 
 def _extraction_notes(result):
@@ -602,10 +633,11 @@ def _read_ft_app(url, app_url, cancel_event):
     html = rendered["html"].encode("utf-8")
     if len(html) > _MAX_RESPONSE_BYTES:
         raise Article2MdError("ft_app returned an article that is too large to read")
-    body, metadata, _, _, _, extra = _extract_content(
+    result = _extract_content(
         html, app_url, app_url, cancel_event, content_type="text/html; charset=utf-8",
         ft_metadata=rendered["metadata"],
     )
+    body = result.get("body")
     if not body or not body.strip():
         raise Article2MdError("ft_app returned no readable article text")
     notes = [
@@ -613,35 +645,99 @@ def _read_ft_app(url, app_url, cancel_event):
         f"Original article URL: {url}",
         f"Read directly from the Financial Times web app at {app_url}",
         "Links and image addresses come from the rendered article.",
-        *_once_each(_extraction_notes(rendered)), *extra,
+        *_once_each(_extraction_notes(rendered)), *_extraction_notes(result),
     ]
-    return body.strip(), metadata, app_url, notes
+    return body.strip(), result["metadata"], app_url, notes
 
 
-def _extract_archive_content(html, archived_url, requested_url, cancel_event=None, *, content_type=None):
-    return _extract_content(
-        html, archived_url, requested_url, cancel_event, content_type=content_type
+def _extract_archive_content(html, archived_url, requested_url, cancel_event=None, *,
+                             content_type=None, snapshot=DEFAULT_SNAPSHOT, before=None):
+    result = _extract_content(
+        html, archived_url, requested_url, cancel_event, content_type=content_type,
+        inspect_snapshot=snapshot != DEFAULT_SNAPSHOT,
     )
+    if snapshot == DEFAULT_SNAPSHOT:
+        return result
+    info = result.get("snapshot")
+    if not info:
+        raise Article2MdError("archive.is did not return a verifiable saved copy")
+    stamp = info["stamp"]
+    if before and stamp >= before:
+        raise Article2MdError("the archive history did not lead to an older copy")
+    if snapshot != "latest_readable":
+        if stamp != snapshot:
+            raise Article2MdError(
+                f"archive.is returned copy {stamp} UTC instead of the requested "
+                f"copy {snapshot} UTC"
+            )
+        if result["status"] != "ok":
+            raise Article2MdError(result["error"])
+    return result
 
 
-def _read_archive(url, cancel_event):
-    lookup_url, removed = _without_ft_tracking(url)
-    html, archived_url, deadline, content_type = _fetch_archive_html(
-        lookup_url, cancel_event
-    )
-    if time.monotonic() >= deadline:
-        raise Article2MdError(
-            "archive.is fetch budget expired before article extraction could start"
+def _prior_address(archived_url, href):
+    """Only the archive's short capture links are valid history destinations."""
+    if not href:
+        raise Article2MdError("no readable archive copy found (no earlier copy linked)")
+    if not re.fullmatch(r"(?:https://[a-zA-Z.]+)?/[A-Za-z0-9]{5}", href):
+        raise Article2MdError("the archive's earlier-copy link is invalid")
+    address = urljoin(archived_url, href)
+    _validate_archive_address(address)
+    return address
+
+
+def _select_archive_copy(url, snapshot, cancel_event, skipped):
+    """Walk a bounded chain of verified copies under one network deadline."""
+    address = _archive_lookup_url(url, snapshot)
+    deadline = time.monotonic() + _MAX_FETCH_SECONDS
+    seen = set()
+    before = None
+    while True:
+        _check_cancelled(cancel_event)
+        if address in seen:
+            raise Article2MdError("the archive history repeats a copy")
+        seen.add(address)
+        html, archived_url, _, content_type = _fetch_archive_html(
+            url, cancel_event, address=address, deadline=deadline
         )
+        seen.add(archived_url)
+        if time.monotonic() >= deadline:
+            raise Article2MdError(
+                "archive.is fetch budget expired before article extraction could start"
+            )
+        result = _extract_archive_content(
+            html, archived_url, url, cancel_event, content_type=content_type,
+            snapshot=snapshot, before=before,
+        )
+        if snapshot != "latest_readable":
+            return result, archived_url
 
-    (
-        body, metadata, copy_date, metadata_verified,
-        archive_source_mismatch, extraction_notes,
-    ) = _extract_archive_content(
-        html, archived_url, lookup_url, cancel_event, content_type=content_type
-    )
+        if result["status"] != "ok":
+            reason = result["error"]
+        elif not (result.get("body") or "").strip():
+            reason = f"no article text (archive copy date: {result['copy_date']})"
+        elif result.get("possible_preview"):
+            reason = f"possible article preview (archive copy date: {result['copy_date']})"
+        else:
+            return result, archived_url
+        skipped.append(f"Skipped archive copy: {reason}.")
+        if len(skipped) >= _MAX_SNAPSHOTS:
+            raise Article2MdError(f"no readable archive copy found in {_MAX_SNAPSHOTS} copies")
+        _check_cancelled(cancel_event)
+        before = result["snapshot"]["stamp"]
+        address = _prior_address(archived_url, result["snapshot"].get("prior"))
 
-    body = (body or "").strip()
+
+def _read_archive(url, cancel_event, snapshot):
+    lookup_url, removed = _without_ft_tracking(url)
+    skipped = []
+    try:
+        result, archived_url = _select_archive_copy(lookup_url, snapshot, cancel_event, skipped)
+    except Article2MdError as exc:
+        if skipped:
+            raise Article2MdError("\n".join([str(exc), *skipped])) from exc
+        raise
+    body = (result.get("body") or "").strip()
     if not body:
         raise Article2MdError(
             "archive.is returned an HTTP 200 page, but no article text was found"
@@ -657,27 +753,29 @@ def _read_archive(url, cancel_event):
             f"before looking up {lookup_url}"
         )
     notes.extend([
-        f"Archive copy date: {copy_date or 'unknown'}.",
+        f"Archive copy date: {result.get('copy_date') or 'unknown'}.",
+        *skipped,
         "Link and image URLs are extracted from the archived HTML; links the archive sends through its own redirect are given their destination, and the archive copy URL is used to resolve relative destinations.",
-        *extraction_notes,
+        *_extraction_notes(result),
     ])
-    if not metadata_verified:
+    if not result.get("metadata_verified"):
         notes.append(
             "Article metadata was omitted because the archived page did not identify a source URL on the submitted host."
         )
-    if archive_source_mismatch:
+    if result.get("archive_source_mismatch"):
         notes.append(
             "The archive copy address identifies a source page different from the submitted URL."
         )
-    return body, metadata, archived_url, notes
+    return body, result["metadata"], archived_url, notes
 
 
-def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
+def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAULT_SNAPSHOT):
     """Read one source under the article lock and return the common article fields."""
     url = (url or "").strip()
     cancel_event = _CANCEL_EVENT.get()
     _check_cancelled(cancel_event)
     vault = _normalise_vault(vault)
+    _validate_snapshot(snapshot, vault)
     app_url = _ft_app_url(url) if vault == "ft_app" else None
     validate_url(app_url or url, allow_local=allow_local and not app_url)
     if not _acquire_article_lock(cancel_event):
@@ -689,7 +787,7 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
         if app_url:
             body, metadata, source_url, notes = _read_ft_app(url, app_url, cancel_event)
         else:
-            body, metadata, source_url, notes = _read_archive(url, cancel_event)
+            body, metadata, source_url, notes = _read_archive(url, cancel_event, snapshot)
         if len(body) > _MAX_BODY_CHARS:
             body = _truncate_body_at_boundary(body, _MAX_BODY_CHARS)
             notes.append(
@@ -742,7 +840,8 @@ def to_md(article, requested_url=None):
     return title, "\n".join(out)
 
 
-def build_markdown(url, allow_local=False, vault=DEFAULT_VAULT, *, cancel_event=None):
+def build_markdown(url, allow_local=False, vault=DEFAULT_VAULT, *,
+                   snapshot=DEFAULT_SNAPSHOT, cancel_event=None):
     """Validate, fetch through `vault`, and return (title, markdown)."""
     token = _CANCEL_EVENT.set(cancel_event)
     if cancel_event is not None:
@@ -751,9 +850,10 @@ def build_markdown(url, allow_local=False, vault=DEFAULT_VAULT, *, cancel_event=
     try:
         _check_cancelled(cancel_event)
         vault = _normalise_vault(vault)
+        _validate_snapshot(snapshot, vault)
         if vault != "ft_app":
             validate_url(url, allow_local=allow_local)
-        article = fetch_article(url, vault, allow_local=allow_local)
+        article = fetch_article(url, vault, allow_local=allow_local, snapshot=snapshot)
         return to_md(article, requested_url=url)
     finally:
         _CANCEL_EVENT.reset(token)
@@ -820,6 +920,11 @@ def parse_args():
         choices=SUPPORTED_VAULTS,
         help="article source (default: archive.is, ft_app for Financial Times articles)",
     )
+    parser.add_argument(
+        "--snapshot", default=DEFAULT_SNAPSHOT, metavar="COPY",
+        help="archive.is only: newest (default), latest_readable (up to three copies), "
+             "or an exact UTC timestamp (YYYYMMDDhhmmss)",
+    )
     return parser.parse_args()
 
 
@@ -831,7 +936,7 @@ def main():
         sys.exit(f"error: output directory does not exist: {output_dir}")
 
     try:
-        title, md = build_markdown(args.url, vault=args.vault)
+        title, md = build_markdown(args.url, vault=args.vault, snapshot=args.snapshot)
     except Article2MdError as e:
         sys.exit(f"error: {e}")
 

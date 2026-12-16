@@ -12,7 +12,7 @@ import json
 import re
 import sys
 import warnings
-from datetime import datetime
+from datetime import datetime, timezone
 from email.message import Message
 from urllib.parse import quote, urljoin, urlsplit
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
@@ -240,7 +240,8 @@ def _saved_page(tree, archived_url):
     return content
 
 
-def _archive_error(title, sample, challenge_markup, copy=False, copy_date=None):
+def _archive_error(title, sample, challenge_markup, copy=False, copy_date=None,
+                   *, saved_timeout=False):
     """("human_check" or "error_page", message) when the page is no article.
 
     A human-check page is a short page, known by its wording: one phrase near
@@ -267,6 +268,9 @@ def _archive_error(title, sample, challenge_markup, copy=False, copy_date=None):
             f"the copy saved in archive.is holds {held} in place of the "
             f"article{dated}",
         )
+
+    if copy and saved_timeout:
+        return found("error_page", "a capture timeout error page", None)
 
     opening = f"{title} {sample[:1200]}".lower()
     whole = f"{title} {sample}".lower()
@@ -333,6 +337,110 @@ def _archive_source_url(archived_url):
     except ValueError:
         return None
     return source_url if source_parts.hostname else None
+
+
+def _saved_timeout(content):
+    """Match the archive's whole timeout notice, ignoring its percentage ruler."""
+    words = content.xpath(
+        ".//text()[not(ancestor::script or ancestor::style or ancestor::noscript)]"
+    )
+    return bool(re.fullmatch(
+        r"Error: Task timed-out after [0-9]+ seconds? of inactivity\.?(?:\s*\d{1,3}%)*",
+        " ".join(" ".join(words).split()), re.IGNORECASE,
+    ))
+
+
+def _matches_source(source, requested):
+    """Match the publisher address, including its query, in either archive spelling."""
+    # An archive lookup quotes the query delimiters as part of its path.
+    original = requested.partition("#")[0]
+    def key(address):
+        parts = urlsplit(address)
+        return parts.scheme, parts.netloc.lower(), parts.path, parts.query
+
+    try:
+        return key(source) in {
+            key(original), key(quote(original, safe=":/%")), key(quote(requested, safe=":/%")),
+        }
+    except ValueError:
+        return False
+
+
+def _snapshot_details(tree, archived_url, requested_url):
+    """Check the wrapper before discarding it. A short link supplies its date in
+    the archive's canonical address. Never take a history link from the story.
+    """
+    headers = tree.xpath("//*[@id='HEADER' and not(ancestor::*[@id='SOLID'])]")
+    if len(headers) != 1:
+        return None
+    header = headers[0]
+    addresses = [archived_url, *tree.xpath("/html/head/link[@rel='canonical']/@href")]
+    stamp = None
+    for address in addresses:
+        try:
+            parts = urlsplit(address)
+        except ValueError:
+            return None
+        if parts.scheme != "https" or parts.netloc.lower() not in _ARCHIVE_HOSTS:
+            return None
+        if address == archived_url and re.fullmatch(r"/[A-Za-z0-9]{5}", parts.path):
+            continue
+        # Keep an unescaped query string with the publisher URL.
+        match = re.fullmatch(
+            r"https://[^/]+/([0-9]{14}|[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{6})/(https?://.+)",
+            address, re.IGNORECASE,
+        )
+        if not match or not _matches_source(match[2], requested_url):
+            return None
+        value = match[1].replace(".", "").replace("-", "")
+        if stamp and stamp != value:
+            return None
+        stamp = value
+    if not stamp or any(
+        not _matches_source(value, requested_url)
+        for value in header.xpath(".//input[@name='q' and not(ancestor::*[@id='SOLID'])]/@value")
+    ):
+        return None
+    try:
+        when = datetime.strptime(stamp, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    # A request for a particular time can silently return a nearby copy.
+    # Where the archive gives its own epoch in milliseconds, check that too.
+    for millis in header.xpath(".//input[@name='t' and not(ancestor::*[@id='SOLID'])]/@value"):
+        if not re.fullmatch(r"[0-9]{12,13}", millis) or int(millis) // 1000 != when.timestamp():
+            return None
+    prior = None
+    for link in header.xpath(".//a[@href and not(ancestor::*[@id='SOLID'])]"):
+        if "".join(link.text_content().split()) == "←prior":
+            prior = link.get("href").strip()
+            break
+    return {"stamp": stamp, "prior": prior}
+
+
+def _possible_preview(tree):
+    """Measure article prose before the extractor mixes in surrounding text."""
+    if not any(
+        (meta.get("name") or meta.get("property") or "").lower()
+        in {"article.access", "cxenseparse:wsj-access"}
+        and (meta.get("content") or "").strip().lower() == "paid"
+        for meta in tree.iter("meta")
+    ):
+        return False
+    paragraphs = tree.xpath("//article//p[@data-type='paragraph']") or tree.xpath(
+        "//article//p[not(ancestor::aside or ancestor::figure or ancestor::nav)]"
+    )
+    prose = []
+    for paragraph in paragraphs:
+        words = paragraph.xpath(
+            ".//text()[not(ancestor::style or ancestor::script or ancestor::noscript)]"
+        )
+        text = " ".join(" ".join(words).split())
+        if text:
+            prose.append(text)
+        if len(prose) > 2:
+            return False
+    return bool(prose) and len(" ".join(prose).split()) <= 100
 
 
 def _link_destination(href, archived_url):
@@ -1559,7 +1667,8 @@ def _drop_closing_furniture(body, author=None, site=None):
     )
 
 
-def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadata=None):
+def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadata=None,
+             inspect_snapshot=False):
     """Use the same text and picture rules for a saved page and a rendered FT article."""
     is_ft = ft_metadata is not None
     source = "ft_app" if is_ft else "archive.is"
@@ -1584,15 +1693,31 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
             "error": f"could not inspect the {source} response",
         }
     copy_date = None
+    evidence_url = archived_url
+    preview = False
+    details = {}
     if not is_ft:
         title, sample, challenge_markup = _page_signals(tree)
-        copy_date = _copy_date(sample, archived_url)
+        saved = _saved_page(tree, archived_url)
+        if inspect_snapshot and saved is not None:
+            snapshot = _snapshot_details(tree, archived_url, requested_url)
+            if not snapshot:
+                return {"status": "unverified_copy"}
+            details["snapshot"] = snapshot
+            # A short link remains the base for relative links and images.
+            # Only use the verified long form for the copy date and metadata.
+            evidence_url = f"https://archive.is/{snapshot['stamp']}/{requested_url}"
+        copy_date = _copy_date(sample, evidence_url)
         status, message = _archive_error(
             title, sample, challenge_markup,
-            copy=_saved_page(tree, archived_url) is not None, copy_date=copy_date,
+            copy=saved is not None, copy_date=copy_date,
+            saved_timeout=(
+                saved is not None and "timed-out" in sample.lower() and _saved_timeout(saved)
+            ),
         )
         if status:
-            return {"status": status, "error": message}
+            return {"status": status, "error": message, **details}
+        preview = _possible_preview(tree)
 
     page_title = " ".join(" ".join(tree.xpath("//head/title//text()")).split())
     pictures = _prepare_page(tree, archived_url, is_ft=is_ft)
@@ -1643,7 +1768,7 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         metadata_verified = True
     else:
         article_metadata, metadata_verified = _metadata(
-            metadata, requested_url, archived_url, page_title
+            metadata, requested_url, evidence_url, page_title
         )
         if metadata_verified:
             article_metadata["title"] = (
@@ -1654,6 +1779,12 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
     notes = []
     if body:
         notes = _left_out_pictures(body, pictures)
+        if preview:
+            notes.append(
+                "Possible article preview: the page marks the article as paid and "
+                "shows at most two short paragraphs of article text."
+            )
+            details["possible_preview"] = True
         # The title is None here unless it is tied to the article, which is
         # also when the result's header shows it.
         body = _write_picture_links(body, pictures, article_metadata["title"])
@@ -1669,10 +1800,11 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
             notes.append(short)
     if metadata_verified and not is_ft:
         article_metadata["published"] = _article_published_date(
-            tree, archived_url, requested_url
+            tree, evidence_url, requested_url
         )
-    archive_source = None if is_ft else _archive_source_url(archived_url)
+    archive_source = None if is_ft else _archive_source_url(evidence_url)
     return {
+        **details,
         "status": "ok",
         "body": body,
         "metadata": article_metadata,
@@ -1705,6 +1837,7 @@ def main():
         result = _extract(
             html, request["archived_url"], request["requested_url"], content_type,
             ft_metadata=request.get("ft_metadata"),
+            inspect_snapshot=request.get("inspect_snapshot", False),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
         print(f"invalid extractor request: {type(e).__name__}", file=sys.stderr)

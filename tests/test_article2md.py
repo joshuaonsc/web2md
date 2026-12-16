@@ -55,7 +55,7 @@ def _points_to(monkeypatch, *addresses):
 
 def _fetches(monkeypatch, article=None):
     monkeypatch.setattr(article2md, "fetch_article",
-                        lambda url, vault, *, allow_local=False:
+                        lambda url, vault, *, allow_local=False, snapshot="newest":
                         dict(article or ARTICLE))
 
 
@@ -349,11 +349,45 @@ def test_tool_is_labelled_like_the_reddit_tool():
     assert tool.annotations.readOnlyHint is True
     assert tool.annotations.openWorldHint is True
     assert tool.outputSchema is None
-    assert list(tool.inputSchema["properties"]) == ["url", "vault"]
+    assert list(tool.inputSchema["properties"]) == ["url", "vault", "snapshot"]
     assert tool.inputSchema["required"] == ["url"]
     vault = tool.inputSchema["properties"]["vault"]
     assert vault["enum"] == list(article2md.SUPPORTED_VAULTS) == ["archive.is", "ft_app"]
     assert vault["default"] == "archive.is"
+    snapshot = tool.inputSchema["properties"]["snapshot"]
+    assert snapshot["type"] == "string"
+    assert snapshot["default"] == "newest"
+
+
+@pytest.mark.parametrize("snapshot", ["latest_readable", "20260201123045"])
+def test_mcp_and_cli_pass_the_selected_copy_to_the_same_reader(monkeypatch, tmp_path, snapshot):
+    calls = []
+
+    def fetch(url, vault, *, allow_local, snapshot):
+        calls.append((url, vault, allow_local, snapshot))
+        return dict(ARTICLE)
+
+    _points_to(monkeypatch, PUBLIC)
+    monkeypatch.setattr(article2md, "fetch_article", fetch)
+    result = _session(
+        _app_with_article_tool(),
+        lambda client: client.call_tool("article_to_markdown", {"url": URL, "snapshot": snapshot}),
+    )
+    assert not result.isError
+    monkeypatch.setattr(sys, "argv", ["article2md.py", URL, "--snapshot", snapshot, "-o", str(tmp_path)])
+    article2md.main()
+    assert calls == [(URL, "archive.is", False, snapshot)] * 2
+
+
+def test_snapshot_selection_is_refused_for_ft_app_before_any_browser_or_lookup():
+    result = _session(
+        _app_with_article_tool(),
+        lambda client: client.call_tool("article_to_markdown", {
+            "url": URL, "vault": "ft_app", "snapshot": "latest_readable",
+        }),
+    )
+    assert result.isError
+    assert "FAILED: snapshot selection is only available for archive.is" in result.content[0].text
 
 
 def test_tool_schema_rejects_an_unlisted_vault_before_calling_the_handler():
@@ -427,7 +461,7 @@ def test_tool_failures_are_flagged_and_keep_their_reason(
 
 
 def test_a_fetch_failure_reaches_the_client_as_a_flagged_error(monkeypatch):
-    def fail(url, vault, *, allow_local=False):
+    def fail(url, vault, *, allow_local=False, snapshot="newest"):
         raise article2md.Article2MdError("the page could not be read")
 
     _points_to(monkeypatch, PUBLIC)
@@ -441,8 +475,10 @@ def test_server_success_uses_reddit_log_format_and_reports_window_and_result_siz
         monkeypatch, capsys):
     server = _server()
 
-    def build(url, allow_local=False, vault=article2md.DEFAULT_VAULT, cancel_event=None):
+    def build(url, allow_local=False, vault=article2md.DEFAULT_VAULT, cancel_event=None,
+              snapshot=None):
         assert vault == "archive.is"
+        assert snapshot == "newest"
         assert cancel_event is not None
         print("[article2md] archive request host=archive.is status=200", file=sys.stderr)
         return "A Story", "# A Story\n\nA fixture article."
@@ -465,7 +501,8 @@ def test_server_success_uses_reddit_log_format_and_reports_window_and_result_siz
 def test_server_failure_is_flagged_and_written_to_the_window_log(monkeypatch, capsys):
     server = _server()
 
-    def fail(url, allow_local=False, vault=article2md.DEFAULT_VAULT, cancel_event=None):
+    def fail(url, allow_local=False, vault=article2md.DEFAULT_VAULT, cancel_event=None,
+             snapshot=None):
         print("[article2md] archive request host=archive.is status=503", file=sys.stderr)
         raise article2md.Article2MdError("archive.is returned HTTP 503")
 

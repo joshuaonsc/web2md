@@ -146,17 +146,19 @@ def test_the_notes_follow_the_line_on_link_and_image_addresses(monkeypatch):
     monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         article2md, "_fetch_archive_html",
-        lambda url, cancel_event=None: (
+        lambda url, cancel_event=None, **kwargs: (
             b"<html></html>", COPY, time.monotonic() + 60, "text/html"
         ),
     )
     monkeypatch.setattr(
         article2md, "_extract_archive_content",
-        lambda *args, **kwargs: (
-            "Text.", {"title": "A Story Title", "author": None, "site": None,
-                      "published": None},
-            "2026-12-08 22:19:30 UTC", True, False, [note],
-        ),
+        lambda *args, **kwargs: {
+            "body": "Text.",
+            "metadata": {"title": "A Story Title", "author": None, "site": None,
+                         "published": None},
+            "copy_date": "2026-12-08 22:19:30 UTC", "metadata_verified": True,
+            "notes": [note],
+        },
     )
 
     article = article2md.fetch_article(URL)

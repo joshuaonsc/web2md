@@ -261,12 +261,12 @@ def test_fetch_passes_response_content_type_to_the_extractor(monkeypatch):
     observed = {}
 
     def extract(
-        html, archived_url, requested_url, cancel_event=None, *, content_type=None
+        html, archived_url, requested_url, cancel_event=None, *, content_type=None, **kwargs
     ):
         observed["content_type"] = content_type
-        return "Fixture story.", {
+        return {"body": "Fixture story.", "metadata": {
             "title": None, "author": None, "site": None, "published": None,
-        }, None, False, False, []
+        }}
 
     monkeypatch.setattr(article2md, "_extract_archive_content", extract)
 
@@ -714,19 +714,17 @@ def test_extractor_child_uses_fixture_html_without_importing_server(
     )
     monkeypatch.setenv("ARTICLE_SERVER_IMPORT_MARKER", str(server_import_marker))
 
-    body, fields, copy_date, verified, source_mismatch, notes = (
-        article2md._extract_archive_content(HTML, ARCHIVE_COPY, URL)
-    )
+    result = article2md._extract_archive_content(HTML, ARCHIVE_COPY, URL)
 
-    assert body == BODY
-    assert fields == {
+    assert result["body"] == BODY
+    assert result["metadata"] == {
         "title": "A Story", "author": "A. Writer", "site": "Example News",
         "published": "2026-01-02",
     }
-    assert copy_date == "2026-03-02 08:00:00 UTC"
-    assert verified is True
-    assert source_mismatch is False
-    assert notes == [SHORT_TEXT_NOTE]
+    assert result["copy_date"] == "2026-03-02 08:00:00 UTC"
+    assert result["metadata_verified"] is True
+    assert result["archive_source_mismatch"] is False
+    assert result["notes"] == [SHORT_TEXT_NOTE]
     assert not server_import_marker.exists()
     extraction_call = json.loads(calls_file.read_text(encoding="utf-8"))
     assert extraction_call["parsed_tree"] is True
@@ -873,13 +871,13 @@ def test_worker_decodes_legacy_charsets_before_lxml_parsing(
     </head><body><article><h1>Encoding fixture</h1><p>{paragraph}</p></article></body></html>
     """).encode(codec)
 
-    body, metadata, _, verified, *_ = article2md._extract_archive_content(
+    result = article2md._extract_archive_content(
         page, ARCHIVE_COPY, URL, content_type=f"text/html; charset={label}"
     )
 
-    assert target in body
-    assert "Encoding fixture" == metadata["title"]
-    assert verified is True
+    assert target in result["body"]
+    assert "Encoding fixture" == result["metadata"]["title"]
+    assert result["metadata_verified"] is True
 
 
 @pytest.mark.parametrize("content_type", ["text/html; charset=utf-8", None])
@@ -891,13 +889,13 @@ def test_an_undecodable_byte_costs_one_character_and_not_the_article(content_typ
       <p>{sentence}</p><p>It@s a second paragraph. {sentence}</p>
     </article></body></html>""".encode("utf-8").replace(b"It@s", b"It\x92s")
 
-    body, metadata, *_ = article2md._extract_archive_content(
+    result = article2md._extract_archive_content(
         page, ARCHIVE_COPY, URL, content_type=content_type
     )
 
-    assert "The café stayed open all week" in body
-    assert "It\ufffds a second paragraph." in body
-    assert metadata["title"] == "A Story"
+    assert "The café stayed open all week" in result["body"]
+    assert "It\ufffds a second paragraph." in result["body"]
+    assert result["metadata"]["title"] == "A Story"
 
 
 def test_real_trafilatura_fixture_preserves_picture_and_caption_on_normal_path():
@@ -1153,7 +1151,8 @@ def test_build_markdown_passes_the_default_or_user_vault_to_one_fetch_flow(
     _points = []
     monkeypatch.setattr(article2md, "validate_url", lambda *args, **kwargs: None)
 
-    def fake_fetch(url, vault, *, allow_local=False):
+    def fake_fetch(url, vault, *, allow_local=False, snapshot="newest"):
+        assert snapshot == "newest"
         _points.append((url, vault, allow_local))
         return {"title": "A Story", "body": "text"}
 

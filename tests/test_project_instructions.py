@@ -107,6 +107,8 @@ def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
     "Left out of the text: a captioned picture",
     "Left out at the end of the text:",
     "The text is very short",
+    "Possible article preview",
+    "Skipped archive copy:",
     "Removed FT tracking parameters",
     "Recorded",
     "unknown",
@@ -268,10 +270,17 @@ def test_the_time_of_the_call_is_the_servers_clock():
     assert abs(stamp - before) < datetime.timedelta(seconds=5)
 
 
-def test_the_article_section_names_the_tool_and_its_parameter():
+def test_the_article_section_names_the_tool_and_its_parameters():
     assert "article_to_markdown" in ARTICLES and "def article_to_markdown(" in CODE
     assert re.search(r"\bvault argument\b", ARTICLES)
     assert re.search(r"^\s+vault: ", CODE, re.M)
+    assert re.search(r"^\s+snapshot: ", CODE, re.M)
+    (rule,) = [part for part in ARTICLES.split("\n\n") if part.startswith("SNAPSHOT:")]
+    assert 'set the snapshot argument to "latest_readable"' in rule
+    assert '"newest"' in rule and "YYYYMMDDhhmmss" in rule
+    assert "Omit snapshot for ft_app" in rule
+    (reading_copy,) = [part for part in ARTICLES.split("\n\n") if part.startswith("READING COPY:")]
+    assert '"Possible article preview"' in reading_copy
 
 
 def test_instructions_name_the_tool_and_parameters_the_server_offers():
