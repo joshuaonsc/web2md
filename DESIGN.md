@@ -494,16 +494,19 @@ the headline survives in the copy as a `<time>` tag, and the first one in the
 story card or a link to another page is passed over, and so is one labelled
 as an update.
 
-The archive writes the page's title into the copy's details and cuts a long
-one short. The title of the page of trial 17 comes out ending in half of the
+The archive writes the page's title into the copy's details and cuts a long one
+short. The title of the page of trial 17 comes out ending in half of the
 publication's name and an ellipsis. A title cut that way is completed from the
 page's own title. That publisher gives a page one title for the browser's tab
 and another as its headline, and the rerun carried both. The title of a result
 is now the headline printed on the page, the first `<h1>` in the article, and
-the page's other title stands only where there is no such headline. A copy keeps the byline and drops the publisher's metadata, so trial 16
-came back without an author while the byline stood in its text. Where the
-details name no author, the names linked after the word "By" are read, in the
-article that holds the headline.
+the page's other title stands only where there is no such headline. A copy
+keeps the byline and drops the publisher's metadata, so trial 16 came back
+without an author while the byline stood in its text. Where the details name no
+author, the names linked after the word "By" are read, in the article that
+holds the headline. A byline in plain words has no link to show where a name
+ends. It is read only where it is a line of its own just under the headline,
+made of "By" and names and nothing more.
 
 The copy's links lead through the archive's own redirect,
 `https://archive.is/o/<code>/<destination>`. The archive writes `https://` in
@@ -717,6 +720,8 @@ Live pages are loaded sparingly and one at a time.
 | 19, 2026-12-15 | The article of trial 14 again | Failed: the archive's copy holds a human-check page, with the copy's date; the reading model reported it so and made no reading copy | Nothing | |
 | 20, 2026-12-15 | The article of trial 16 again | 11,023 characters; the shortened text and, made without being asked, a reading copy that matched the tool's text word for word | The reading model chose the copy's name itself; the last line of the article was left out of the shortened text without a mark | Every copy is named by one rule, and a cut at the end of the text is marked like any other (5.21) |
 | 21, 2026-12-15 | The article of trial 17 again, from a newer copy | 12,420 characters; the reading copy named by the rule and matching the tool's text word for word; its six pictures show in a Markdown reader and are links in Claude's own panel | The reading model took an older date for the day and called the time of the call an anomaly, as it had in trial 20 | The instructions say that the time of the call is the server's clock and that a difference from the model's own date is no anomaly |
+| 22, 2026-12-15 | A long article (8,632 words) from another site | 52,317 characters; the reading model would not copy a text of that length, summarised it in its own words and made no reading copy | A page design that prints its headline one letter to an element, shows a section's first word to the eye with a hidden twin for screen readers, hides the byline's separator the same way and clips each picture's frame: the title came back without its spaces, six opening words and all five pictures were lost, and the byline, which has no link, named no author | A byline in plain words on a line of its own is read (5.18); the rest is one site's design and stays a limit (section 8) |
+| 23, 2026-12-15 | 7 comments, the first thread after the backend was split (5.22) | 7 captured, complete, 17 seconds | Nothing | |
 
 ## 8. Limits
 
@@ -733,6 +738,12 @@ Live pages are loaded sparingly and one at a time.
   attention when they change. The fake-Reddit tests document what it relies on.
 - **One shared token.** Whoever holds it can call the server. There are no
   separate users, and nothing records who called (5.16).
+- **Hidden parts of an article page.** The extraction library drops what a
+  page hides from screen readers, and in a saved copy whatever carries a
+  style that says hidden. One site's design shows words and pictures inside
+  such elements and prints its headline one letter at a time, and a result
+  from it loses them (trial 22). The saved copies of two newspapers hold
+  nothing of the kind.
 - **Articles** come from one archive. If it has no copy, if its copy holds an
   error or a human-check page, or if it answers with one itself, the tool says
   so and stops (5.17). A check page

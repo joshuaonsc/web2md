@@ -148,6 +148,18 @@ _PARAGRAPH_TEXT_SWITCH = 750
 # The words between the names in a byline.
 _BYLINE_JOINERS = {",", "and", ", and", "&"}
 _MAX_BYLINE_CHARS = 120
+# A byline in plain words has no link to show where a name ends. It counts only
+# if every word after "By" could be part of a name, and it stands within a line
+# or two of the headline.
+_BYLINE_SPLIT_RE = re.compile(r"\s*,\s+and\s+|\s*,\s*|\s+and\s+|\s*&\s*")
+_NAME_WORD_RE = re.compile(r"[^\W\d_]+(?:['’.\-][^\W\d_]*)*")
+_NAME_PARTICLES = {
+    "al", "bin", "da", "das", "de", "del", "della", "den", "der", "di", "dos",
+    "du", "el", "ibn", "la", "le", "of", "ten", "ter", "the", "van", "von", "y",
+}
+_MAX_NAME_WORDS = 5
+_MAX_BEFORE_BYLINE_CHARS = 600
+_UNSHOWN_TEXT_TAGS = {"noscript", "script", "style", "template"}
 # A byline holds little besides its names: "By", a comma, "and".
 _BYLINE_SPARE_CHARS = 30
 # A longer <h1> than this is not a headline.
@@ -539,11 +551,13 @@ def _printed_headline(tree):
 
 
 def _byline_author(tree):
-    """The names linked after the word "By" in the article that holds the headline.
+    """The names after the word "By" in the article that holds the headline.
 
     For a page whose details name no author: a copy from the archive keeps the
-    byline and drops the publisher's metadata. Only a short line counts, so
-    that a sentence which opens with "By" and a link is not taken for one.
+    byline and drops the publisher's metadata. Linked names are read first.
+    Only a short line counts, so that a sentence which opens with "By" and a
+    link is not taken for one. A byline in plain words is read after that (see
+    _plain_byline_author).
     """
     article = _headline_article(tree)
     if article is None:
@@ -570,6 +584,101 @@ def _byline_author(tree):
             name = name.getnext()
         if names:
             return ", ".join(names)
+    return _plain_byline_author(article)
+
+
+def _is_name(words):
+    """Whether `words` could be one name: a few words, each of them a name's."""
+    parts = words.split()
+    return (
+        0 < len(parts) <= _MAX_NAME_WORDS
+        and parts[0][:1].isupper()
+        and all(
+            _NAME_WORD_RE.fullmatch(part)
+            and (part[:1].isupper() or part.casefold() in _NAME_PARTICLES)
+            for part in parts
+        )
+    )
+
+
+def _plain_byline(words):
+    """The names in a line that is the word "By" and names, and nothing more."""
+    lead, _, rest = words.partition(" ")
+    if lead.rstrip(":") not in {"By", "BY"}:
+        return None
+    names = _BYLINE_SPLIT_RE.split(rest.strip())
+    return names if all(_is_name(name) for name in names) else None
+
+
+def _text_holder(text):
+    """The element a piece of text stands in."""
+    element = text.getparent()
+    return element.getparent() if text.is_tail else element
+
+
+def _own_line(element):
+    """The element that makes up the line `element` stands in.
+
+    That is `element` itself, or the nearest one above it that does not run on
+    inside a line of text, by the same test as _collapse_white_space applies.
+    """
+    while element is not None:
+        runs_on = (
+            element.tag in _INLINE_TAGS
+            and _spacing_style(element).get("display", "inline") == "inline"
+        )
+        if not runs_on:
+            return element
+        element = element.getparent()
+    return None
+
+
+def _plain_byline_author(article):
+    """The names of a byline in plain words, a line or two under the headline.
+
+    Some pages print the author's name without a link. Nothing then shows where
+    the name ends, so the byline has to be a line of its own that is "By" and
+    names and nothing more. A line that says more is passed over, and so is one
+    further down the page, where a sentence or a subheading may open with "By".
+    """
+    headline = next(article.iter("h1"), None)
+    if headline is None:
+        return None
+    texts = [
+        text for text in article.xpath(".//text()[normalize-space()]")
+        if _text_holder(text).tag not in _UNSHOWN_TEXT_TAGS
+    ]
+    in_headline = [
+        index for index, text in enumerate(texts)
+        if any(element is headline for element in
+               (_text_holder(text), *_text_holder(text).iterancestors()))
+    ]
+    if not in_headline:
+        return None
+    between = 0
+    for text in texts[in_headline[-1] + 1:]:
+        words = " ".join(text.split())
+        if words.split(" ", 1)[0].rstrip(":") in {"By", "BY"}:
+            element = _text_holder(text)
+            elsewhere = (
+                element.tag == "a"
+                or element.tag in _ELSEWHERE_TAGS
+                or _belongs_elsewhere(element, article, ())
+            )
+            while not elsewhere and element is not None and element is not article:
+                line = " ".join(element.text_content().split())
+                if len(line) > _MAX_BYLINE_CHARS:
+                    break
+                names = _plain_byline(line)
+                whole = _own_line(element)
+                if names and whole is not None and (
+                    " ".join(whole.text_content().split()) == line
+                ):
+                    return ", ".join(names)
+                element = element.getparent()
+        between += len(words)
+        if between > _MAX_BEFORE_BYLINE_CHARS:
+            break
     return None
 
 

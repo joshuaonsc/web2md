@@ -756,7 +756,6 @@ def test_the_names_linked_after_by_are_the_author(byline, author):
 
 @pytest.mark.parametrize("byline", [
     f"<div>{NAME}</div>",
-    "<div>By Jane Doe</div>",
     f"<div>Written by {NAME}</div>",
     f"<div>The plan was drawn up by {NAME}</div>",
     f"<div>by {NAME}</div>",
@@ -766,10 +765,93 @@ def test_the_names_linked_after_by_are_the_author(byline, author):
     "ferries and the customs house and the sea wall since the ferry stopped</div>",
     f"<aside><div>By {NAME}</div></aside>",
     f"<figure><div>By {NAME}</div></figure>",
-], ids=["no-by", "no-link", "by-is-not-the-first-word", "a-sentence", "small-b",
+], ids=["no-by", "by-is-not-the-first-word", "a-sentence", "small-b",
         "another-credit", "empty-link", "a-long-line", "in-an-aside", "in-a-figure"])
 def test_anything_else_is_not_a_byline(byline):
     assert _author(byline) is None
+
+
+# A byline in plain words: no link shows where a name ends
+
+SEPARATOR = '<span aria-hidden="true"> \u2022 </span>'
+
+
+@pytest.mark.parametrize("byline, author", [
+    ("<div>By Jane Doe</div>", "Jane Doe"),
+    ("<p><span>By </span><span>Jane Doe</span></p>", "Jane Doe"),
+    ("<div><div><span>By </span><span>Jane Doe</span></div></div>", "Jane Doe"),
+    ('<div><span style="display:block">By Jane Doe</span>'
+     '<span style="display:block">Harbourtown Correspondent</span></div>', "Jane Doe"),
+    ("<div>BY Jane Doe</div>", "Jane Doe"),
+    ("<div>By: Jane Doe</div>", "Jane Doe"),
+    ("<div>By Jane Doe and John Roe</div>", "Jane Doe, John Roe"),
+    ("<div>By Jane Doe, John Roe and Ann Poe</div>", "Jane Doe, John Roe, Ann Poe"),
+    ("<div>By Jane Doe, John Roe, and Ann Poe</div>", "Jane Doe, John Roe, Ann Poe"),
+    ("<div>By Jane Doe &amp; John Roe</div>", "Jane Doe, John Roe"),
+    ("<div>By Jean de la Fontaine</div>", "Jean de la Fontaine"),
+    ("<div>By Mary-Ann O\u2019Hara Jr.</div>", "Mary-Ann O\u2019Hara Jr."),
+    ("<div>By J.K. Doe</div>", "J.K. Doe"),
+    ("<div>By The Harbour Gazette</div>", "The Harbour Gazette"),
+    (f"<p>{STANDFIRST}</p><div>By Jane Doe</div>", "Jane Doe"),
+    ("<script>var page = '" + "x" * 900 + "';</script><div>By Jane Doe</div>",
+     "Jane Doe"),
+], ids=["a-line-of-its-own", "by-in-its-own-span", "as-in-a-copy",
+        "a-line-by-its-style", "capitals", "colon", "two", "three",
+        "three-with-a-comma", "ampersand", "particles",
+        "hyphen-apostrophe-suffix", "initials", "a-publication",
+        "under-the-standfirst", "after-a-script"])
+def test_a_byline_in_plain_words_is_the_author(byline, author):
+    assert _author(byline) == author
+
+
+@pytest.mark.parametrize("byline", [
+    "<div>By the time the council met, the plan was settled</div>",
+    "<div>By Jane Doe in Harbourtown</div>",
+    "<div>By Jane Doe, who covers the harbour</div>",
+    "<div>By Tuesday Evening The Council Had Met Twice</div>",
+    "<div>By Jane Doe | Photographs by John Roe</div>",
+    f"<p><span>By <!-- -->Jane Doe</span>{SEPARATOR}<span>Art by John Roe</span></p>",
+    "<div>Photographs <span>By Jane Doe</span></div>",
+    "<div><span>By Monday</span> morning the council had met and settled it.</div>",
+    "<div>By the Numbers</div>",
+    "<div>By Jane Doe: A Life</div>",
+    "<div>By Jane Doe 3rd</div>",
+    "<div>by Jane Doe</div>",
+    "<div>Words By Jane Doe</div>",
+    "<div>By</div>",
+    "<aside><div>By Jane Doe</div></aside>",
+    "<figure><div>By Jane Doe</div></figure>",
+    '<div><a href="https://elsewhere.example/a-story">By Jane Doe</a></div>',
+], ids=["a-sentence", "words-after-the-name", "a-clause-after-the-name",
+        "too-many-words", "another-credit-on-the-line", "beside-another-credit",
+        "the-end-of-another-credit", "the-first-words-of-a-sentence", "a-label",
+        "a-title", "a-number", "small-b",
+        "by-is-not-the-first-word", "by-alone", "in-an-aside", "in-a-figure",
+        "a-link-to-another-page"])
+def test_a_line_that_says_more_than_by_and_names_is_no_byline(byline):
+    assert _author(byline) is None
+
+
+def _byline_placed(above="", below=""):
+    """A made-up page with a line above its headline and one below its text."""
+    return (
+        '<!doctype html><html><head><meta charset="utf-8"><title>A Story</title>'
+        f"</head><body><main><article><header>{above}<h1>A Story</h1></header>"
+        + "".join(f"<div><div>{words}</div></div>" for words in PROSE)
+        + f"{below}</article></main></body></html>"
+    ).encode("utf-8")
+
+
+def test_a_plain_byline_counts_only_a_line_or_two_under_the_headline():
+    line = "<div>By Monday Morning</div>"
+
+    assert _result(_byline_placed(above=line))["metadata"]["author"] is None
+    assert _result(_byline_placed(below=line))["metadata"]["author"] is None
+    assert _author(line) == "Monday Morning"
+
+
+def test_linked_names_are_read_before_a_byline_in_plain_words():
+    assert _author(f"<div>By John Roe</div><div>By {NAME}</div>") == "Jane Doe"
 
 
 def test_a_byline_outside_the_headline_s_article_does_not_count():
