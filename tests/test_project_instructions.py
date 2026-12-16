@@ -107,6 +107,7 @@ def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
     "Left out of the text: a captioned picture",
     "Left out at the end of the text:",
     "The text is very short",
+    "Removed FT tracking parameters",
     "Recorded",
     "unknown",
     "FAILED: ",
@@ -120,6 +121,22 @@ def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
 def test_every_phrase_the_article_section_keys_on_is_one_the_code_produces(phrase):
     assert phrase in ARTICLES
     assert phrase in ARTICLE_CODE
+
+
+def test_ft_links_are_cleaned_before_the_call_and_the_tool_agrees():
+    import article2md
+
+    (rule,) = [part for part in ARTICLES.split("\n\n") if part.startswith("FT LINKS:")]
+    assert "before calling article_to_markdown" in rule
+    for name in (
+        *article2md._FT_HOSTS, *article2md._FT_TRACKING_PREFIXES,
+        *article2md._FT_TRACKING_NAMES,
+    ):
+        assert f'"{name}"' in rule
+    shared, clean = re.search(
+        r'"(https://[^"]+)" becomes "(https://[^"]+)"', rule
+    ).groups()
+    assert article2md._without_ft_tracking(shared)[0] == clean
 
 
 def test_a_cut_at_the_end_of_the_shortened_text_is_marked_too():

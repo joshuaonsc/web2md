@@ -21,7 +21,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import requests
 import article2md_limits as _limits
@@ -34,6 +34,9 @@ SUPPORTED_VAULTS = (DEFAULT_VAULT,)
 
 _ARCHIVE_ROOT = "https://archive.is/"
 _ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
+_FT_HOSTS = {"ft.com", "www.ft.com"}
+_FT_TRACKING_PREFIXES = ("syn-", "utm_")
+_FT_TRACKING_NAMES = {"fbclid", "gclid", "campaign_id", "ad_id"}
 _REDIRECT_CODES = {301, 302, 303, 307, 308}
 _MAX_REDIRECTS = _limits.MAX_REDIRECTS
 _MAX_FETCH_SECONDS = _limits.MAX_FETCH_SECONDS
@@ -177,6 +180,30 @@ def _normalise_vault(vault):
             f"unsupported vault {vault!r}; currently supported: {choices}"
         )
     return name
+
+
+def _without_ft_tracking(url):
+    """Remove tracking fields left in a validated FT address by the caller."""
+    parts = urlsplit(url)
+    if parts.hostname not in _FT_HOSTS or not parts.query:
+        return url, []
+
+    # Decode only for comparison. Re-encoding the other fields can change the
+    # address the archive has on file, even when their values mean the same.
+    kept, removed = [], []
+    for field in parts.query.split("&"):
+        raw_name = field.partition("=")[0]
+        name = unquote(raw_name).lower()
+        if name.startswith(_FT_TRACKING_PREFIXES) or name in _FT_TRACKING_NAMES:
+            removed.append(raw_name)
+        elif field:
+            kept.append(field)
+    if not removed:
+        return url, []
+
+    address, marker, fragment = url.partition("#")
+    query = "?" + "&".join(kept) if kept else ""
+    return address.partition("?")[0] + query + marker + fragment, removed
 
 
 def _archive_lookup_url(url):
@@ -523,7 +550,8 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
     formatting, image links, and captions. The image files themselves are not
     downloaded. Metadata is returned only when the archived page identifies a
     source URL on the submitted article's host. `url` is the archive copy URL;
-    the originally submitted URL is recorded in `notes`.
+    `notes` records the submitted URL and, if FT tracking parameters were
+    removed, the address used for the lookup.
 
     Only `archive.is` is implemented. The lookup uses its newest saved copy,
     follows manually validated HTTPS redirects, accepts only its supported
@@ -544,6 +572,7 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
         # This branch becomes useful as additional providers are implemented.
         raise Article2MdError(f"vault {vault!r} is not implemented yet")
 
+    lookup_url, removed = _without_ft_tracking(url)
     if not _acquire_article_lock(cancel_event):
         raise Article2MdError(
             "another article request is running; this request could not acquire the article service"
@@ -551,7 +580,7 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
     try:
         _check_cancelled(cancel_event)
         html, archived_url, deadline, content_type = _fetch_archive_html(
-            url, cancel_event
+            lookup_url, cancel_event
         )
         if time.monotonic() >= deadline:
             raise Article2MdError(
@@ -562,7 +591,7 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
             body, metadata, copy_date, metadata_verified,
             archive_source_mismatch, extraction_notes,
         ) = _extract_archive_content(
-            html, archived_url, url, cancel_event, content_type=content_type
+            html, archived_url, lookup_url, cancel_event, content_type=content_type
         )
 
         body = (body or "").strip()
@@ -574,10 +603,17 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False):
         notes = [
             "Vault used: archive.is.",
             f"Original article URL: {url}",
+        ]
+        if removed:
+            notes.append(
+                f"Removed FT tracking parameters ({', '.join(removed)}) "
+                f"before looking up {lookup_url}"
+            )
+        notes.extend([
             f"Archive copy date: {copy_date or 'unknown'}.",
             "Link and image URLs are extracted from the archived HTML; links the archive sends through its own redirect are given their destination, and the archive copy URL is used to resolve relative destinations.",
             *extraction_notes,
-        ]
+        ])
         if not metadata_verified:
             notes.append(
                 "Article metadata was omitted because the archived page did not identify a source URL on the submitted host."

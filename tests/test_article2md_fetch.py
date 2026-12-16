@@ -160,6 +160,76 @@ def test_unsupported_vault_fails_before_any_archive_request(monkeypatch):
         article2md.fetch_article(URL, "smry.ai")
 
 
+@pytest.mark.parametrize("url, expected, removed", [
+    (
+        "https://www.ft.com/content/story?syn-25a6b1a6=1",
+        "https://www.ft.com/content/story",
+        ["syn-25a6b1a6"],
+    ),
+    (
+        "HTTPS://FT.COM/content/story?SYN-X=1&syn-x=2&Utm_Source=mail&FBCLID"
+        "&gclid=&campaign_id=3&Ad_ID=4#part?utm_source=keep",
+        "HTTPS://FT.COM/content/story#part?utm_source=keep",
+        ["SYN-X", "syn-x", "Utm_Source", "FBCLID", "gclid", "campaign_id", "Ad_ID"],
+    ),
+    (
+        "https://ft.com/content/story?x=a+b%20c&%73yn-x=1&empty=&x=%2f%26a%3Db"
+        "&flag&utm_medium=ad&return=syn-x&ad_id_extra=ok#chart",
+        "https://ft.com/content/story?x=a+b%20c&empty=&x=%2f%26a%3Db"
+        "&flag&return=syn-x&ad_id_extra=ok#chart",
+        ["%73yn-x", "utm_medium"],
+    ),
+])
+def test_ft_tracking_cleanup_preserves_other_fields_verbatim(url, expected, removed):
+    assert article2md._without_ft_tracking(url) == (expected, removed)
+    assert article2md._without_ft_tracking(expected) == (expected, [])
+
+
+@pytest.mark.parametrize("host", [
+    "news.example", "app.ft.com", "notft.com", "ft.com.example",
+])
+def test_ft_tracking_cleanup_is_limited_to_the_two_publisher_hosts(host):
+    url = f"https://{host}/content/story?syn-code=1&utm_source=share&ad_id=a"
+    assert article2md._without_ft_tracking(url) == (url, [])
+
+
+@pytest.mark.parametrize("tagged", [True, False])
+def test_ft_lookup_uses_the_same_address_as_the_copy_check(monkeypatch, tmp_path, tagged):
+    clean = "https://www.ft.com/content/story?edition=uk"
+    submitted = clean + "&syn-code=1&utm_source=mail" if tagged else clean
+    snapshot = f"https://archive.is/20261215002540/{clean}"
+    monkeypatch.setattr(article2md, "_resolve", lambda host: {"8.8.8.8"})
+    _install_fake_trafilatura(monkeypatch, tmp_path, source_url=snapshot)
+    calls = _queue_responses(
+        monkeypatch, FakeResponse(302, {"Location": snapshot}),
+        FakeResponse(200, {"Content-Type": "text/html"}, [HTML]),
+    )
+
+    _, markdown = article2md.build_markdown(submitted)
+
+    assert [url for url, _ in calls] == [article2md._archive_lookup_url(clean), snapshot]
+    assert f"Original article URL: {submitted}\n" in markdown
+    assert "different from the submitted URL" not in markdown
+    assert "metadata was omitted" not in markdown
+    if tagged:
+        assert (
+            f"Removed FT tracking parameters (syn-code, utm_source) before looking up {clean}"
+        ) in markdown
+    else:
+        assert "Removed FT tracking parameters" not in markdown
+
+
+def test_ft_archive_miss_ends_after_one_clean_lookup(monkeypatch):
+    clean = "https://www.ft.com/content/story"
+    monkeypatch.setattr(article2md, "_resolve", lambda host: {"8.8.8.8"})
+    calls = _queue_responses(monkeypatch, FakeResponse(404))
+
+    with pytest.raises(article2md.Article2MdError, match="archive.is returned HTTP 404"):
+        article2md.fetch_article(clean + "?syn-code=1")
+
+    assert [url for url, _ in calls] == [article2md._archive_lookup_url(clean)]
+
+
 def test_archive_lookup_manual_redirects_and_never_fetches_the_article(monkeypatch):
     _archive_validation(monkeypatch)
     first = FakeResponse(302, {"Location": ARCHIVE_COPY})
