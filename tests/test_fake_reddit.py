@@ -23,6 +23,7 @@ import pytest
 
 import reddit2md
 import reddit2md_playwright as backend
+import reddit2md_settings as settings
 from reddit2md_playwright import PlaywrightFetcher
 
 BASE = "/r/test/comments/p1"
@@ -397,7 +398,7 @@ def test_a_request_that_never_finishes_costs_one_wait_not_one_per_pass(monkeypat
     # The thread page asks for a picture that is never answered, so its network
     # never goes quiet. Each pass used to wait the whole timeout for that; three
     # passes here. The wait is shortened so the test does not take ten seconds.
-    monkeypatch.setattr(backend, "EXPANSION_CLICK_TIMEOUT_MS", 1500)
+    monkeypatch.setattr(settings, "EXPANSION_CLICK_TIMEOUT_MS", 1500)
     pages = site()
     pages[f"{BASE}/title/"] = pages[f"{BASE}/title/"].replace(
         "</body>", '<img src="/stalled.png" width="1" height="1"></body>')

@@ -65,7 +65,13 @@ of its own, and the result ends with "## Retrieval Notes" and the same log.
 
 | File | Role |
 | --- | --- |
-| `reddit2md_playwright.py` | The browser backend: load, expand, extract, follow continuation pages, report coverage. |
+| `reddit2md_playwright.py` | The browser backend: owns the browser session and runs a scrape from start to finish (5.22). |
+| `reddit2md_settings.py` | The backend's settings: its waits, its caps, and how the browser presents itself. |
+| `reddit2md_page_js.py` | The scripts run inside the page: read, click, scroll, count, collect links. |
+| `reddit2md_expand.py` | The passes that load one page's comments. |
+| `reddit2md_continuation.py` | The walk over "continue this thread" pages. |
+| `reddit2md_listing.py` | The listing built from what was read: the post, the labels, the tree of comments. |
+| `reddit2md_coverage.py` | What a scrape records as it runs, and the Coverage Notes written from it. |
 | `reddit2md.py` | Command line, the shared Markdown converter, and the legacy JSON backend. |
 | `server.py` | The MCP server and its Reddit and article tools. |
 | `web2md_project_instructions.txt` | What the reading model is told: how to call the tool and how to read its output. |
@@ -634,6 +640,25 @@ copy for every result the model writes the text out once more on each call,
 and a long article may not fit in one reply. How well that holds is for the
 trials to show.
 
+### 5.22 The browser backend in modules
+
+The backend was one file of about 2,100 lines. It is now seven: the settings,
+the scripts run inside the page, the passes that load a page, the walk over
+continuation pages, the listing, the coverage report, and the module that owns
+the browser session and runs a scrape.
+
+The split was a move. One script cut the file along its sections and wrote the
+new files, and a second compared all 76 definitions with the ones they came
+from. The code differs in one way: a setting is read as `settings.NAME` at the
+moment it is needed, so that its value has one home and a test that changes it
+changes it for every module. The two largest methods of the scraper's class
+went, unchanged, into two classes it inherits from.
+
+`reddit2md_playwright.py` still offers the names that the server, the command
+line and the tests took from it. The settings are the exception. A test that
+set one on the old module would now change nothing and still pass, so the old
+module does not offer them, and such a test stops with an error.
+
 ## 6. Testing
 
 There are over 1,200 tests and none of them reaches the network.
@@ -727,10 +752,6 @@ Live pages are loaded sparingly and one at a time.
   Claude's 240. Another client needs another number, and a scrape cannot
   outlast the call that started it. Keeping a scrape's progress on the server
   (section 10) would remove that tie.
-- **One large module.** The browser backend is about 2,000 lines in one file:
-  the script that reads the page, the expansion passes, the walk over
-  continuation pages and the coverage report. Split into modules, each could
-  be read and tested alone.
 
 ## 10. Later
 

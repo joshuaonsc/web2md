@@ -17,6 +17,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 import reddit2md_playwright as backend
+import reddit2md_settings as settings
 from reddit2md_playwright import PlaywrightFetcher
 
 CLICKED_FOR_NOTHING = "some expansion stubs were clicked but loaded no new comments"
@@ -126,7 +127,7 @@ def test_a_count_that_cannot_be_read_is_not_taken_for_a_quiet_pass():
 
 
 def test_the_lighter_figure_is_below_the_full_one():
-    assert 1 <= backend.LIGHT_QUIET_CYCLES_TO_STOP < backend.QUIET_CYCLES_TO_STOP
+    assert 1 <= settings.LIGHT_QUIET_CYCLES_TO_STOP < settings.QUIET_CYCLES_TO_STOP
 
 
 # --- waiting for the page's network to go quiet ------------------------------ #
@@ -147,7 +148,7 @@ def test_a_page_whose_network_goes_quiet_is_waited_on_every_pass():
     page = ScriptedPage([5, 9, 9, 9, 9])
     log = load_logged(page, light=False)
     assert page.passes == 4
-    assert page.quiet_waits == [backend.EXPANSION_CLICK_TIMEOUT_MS] * 4
+    assert page.quiet_waits == [settings.EXPANSION_CLICK_TIMEOUT_MS] * 4
     assert BUSY not in log
 
 
@@ -156,7 +157,7 @@ def test_a_page_that_never_goes_quiet_is_waited_on_once():
     page = ScriptedPage([5, 9, 12, 14, 15, 16, 17, 18, 18, 18, 18], never_quiet=True)
     log = load_logged(page, light=False)
     assert page.passes == 10
-    assert page.quiet_waits == [backend.EXPANSION_CLICK_TIMEOUT_MS]
+    assert page.quiet_waits == [settings.EXPANSION_CLICK_TIMEOUT_MS]
     assert log.count(BUSY) == 1
     assert "[load] network still busy after 10s; not waiting on it again for this page" in log
 
@@ -165,7 +166,7 @@ def test_the_same_holds_on_a_continuation_page_with_its_shorter_wait():
     page = ScriptedPage([3, 3, 3, 3], clicks=[1], never_quiet=True)
     log = load_logged(page, light=True)
     assert page.passes == 3
-    assert page.quiet_waits == [backend.LIGHT_IDLE_TIMEOUT_MS]
+    assert page.quiet_waits == [settings.LIGHT_IDLE_TIMEOUT_MS]
     assert "[load] network still busy after 2.5s; not waiting on it again for this page" in log
 
 
@@ -182,4 +183,4 @@ def test_each_page_gets_its_own_first_wait():
     second = ScriptedPage([2, 2, 2], never_quiet=True)
     load(first, light=True)
     load(second, light=True)
-    assert first.quiet_waits == second.quiet_waits == [backend.LIGHT_IDLE_TIMEOUT_MS]
+    assert first.quiet_waits == second.quiet_waits == [settings.LIGHT_IDLE_TIMEOUT_MS]

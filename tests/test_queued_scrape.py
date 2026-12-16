@@ -9,6 +9,7 @@ import pytest
 
 import reddit2md
 import reddit2md_playwright as backend
+import reddit2md_settings as settings
 from reddit2md_playwright import PlaywrightFetcher, _budget_reason
 
 URL = "https://www.reddit.com/r/python/comments/abc123/title/"
@@ -72,8 +73,8 @@ def _fetch_behind_another_scrape(fetcher, busy_for, **kwargs):
 @pytest.fixture
 def quick(monkeypatch):
     """Scale the thresholds down so the tests wait milliseconds, not seconds."""
-    monkeypatch.setattr(backend, "QUEUE_WAIT_WORTH_REPORTING_S", 0.01)
-    monkeypatch.setattr(backend, "MIN_BUDGET_TO_START_S", 0.15)
+    monkeypatch.setattr(settings, "QUEUE_WAIT_WORTH_REPORTING_S", 0.01)
+    monkeypatch.setattr(settings, "MIN_BUDGET_TO_START_S", 0.15)
 
 
 def test_a_call_with_the_browser_to_itself_starts_its_budget_at_once(quick):

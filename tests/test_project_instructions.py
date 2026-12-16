@@ -11,8 +11,8 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 INSTRUCTIONS = (REPO / "web2md_project_instructions.txt").read_text()
 CODE = "".join(
-    (REPO / name).read_text()
-    for name in ("reddit2md.py", "reddit2md_playwright.py", "server.py")
+    path.read_text()
+    for path in (*sorted(REPO.glob("reddit2md*.py")), REPO / "server.py")
 )
 ARTICLES = INSTRUCTIONS[INSTRUCTIONS.index("\nARTICLES\n"):]
 ARTICLE_CODE = "".join(

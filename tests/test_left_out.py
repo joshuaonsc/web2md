@@ -17,6 +17,7 @@ import pytest
 
 import reddit2md
 import reddit2md_playwright as backend
+import reddit2md_settings as settings
 from reddit2md_playwright import PlaywrightFetcher, _append_coverage_note, _left_out_note
 
 HOME = "https://www.reddit.com/r/python/comments/abc123"
@@ -110,7 +111,7 @@ def test_a_page_that_merely_fails_is_kept_and_the_walk_goes_on():
 
 
 def test_pages_beyond_the_cap_are_kept(monkeypatch):
-    monkeypatch.setattr(backend, "MAX_DEEPLINK_FETCHES", 1)
+    monkeypatch.setattr(settings, "MAX_DEEPLINK_FETCHES", 1)
     opened, state = walk([[link("d1"), link("d2"), link("d3")]])
     assert opened == ["d1"] and state["deeplink_capped"] is True
     assert state["deeplink_unvisited_urls"] == [clean("d2"), clean("d3")]
