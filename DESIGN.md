@@ -5,7 +5,7 @@ These notes describe version 2.0 and the changes since its release.
 web2md turns web pages into Markdown for a language model to read. Its Reddit
 converter, `reddit2md`, turns a thread into one Markdown document. Its article
 converter, `article2md`, reads a saved copy or a Financial Times web app
-article. Both are MCP tools. Decisions 5.17–5.21 and 5.23 cover articles.
+article. Both are MCP tools. Decisions 5.17–5.21 and 5.23–5.24 cover articles.
 The README says how to use the tools.
 
 ## 1. What it is for
@@ -57,7 +57,7 @@ Cloudflare tunnel --> server.py   FastMCP over streamable HTTP, port 3000
         Markdown + "## Coverage Notes" + "## Processing Log"
 ```
 
-For an article, `article2md.py` fetches a saved copy or asks `article2md_ft.py`
+For an article, `article2md.py` selects a saved copy or asks `article2md_ft.py`
 to render the FT article. Both pass the page to `article2md_extract.py` in a
 process of its own. The result ends with "## Retrieval Notes" and the same log.
 
@@ -100,6 +100,7 @@ Each of these has one meaning in the rest of the document.
 - **Coverage Notes.** The section after the comments in every result that says
   how complete the capture is.
 - **Vault.** The source selected for an article, either a public archive or the FT web app.
+- **Snapshot.** A copy of one article saved by the archive at a particular time.
 - **Retrieval Notes.** The section after an article that says where the text
   came from.
 
@@ -433,8 +434,9 @@ Commits: [`6fa49c9`][6fa49c9].
 
 The caller chooses one source through the `vault` argument of
 `article_to_markdown`. The default is the newest saved copy at [archive.is].
-For a Financial Times article the caller can select `ft_app` (5.23). A
-failure ends that call. The reader needs to know which version was read, so
+The caller can ask for an earlier copy from that archive (5.24).
+For a Financial Times article the caller can select `ft_app` (5.23).
+A failure never switches sources. The reader needs to know which version was read, so
 the result names the source, the address submitted and the address read.
 
 The archive can give different answers for two addresses of the same story.
@@ -453,7 +455,8 @@ the names it removed and the address it looked up.
 
 An archive lookup contacts only the archive's own hosts. Each redirect is checked
 against them before it is followed. One article is fetched at a time. An error
-page or a human-check page is reported as what it is, and nothing is retried.
+or human check from the archive itself ends the call. A check saved inside a
+copy can lead to an earlier copy when the caller asks for it (5.24).
 In trial 10 the archive's copy was Cloudflare's "One more step" check page,
 and the tool passed it on as the article. A check page is now also known by
 its wording alone, two of its phrases on a short page, because a saved copy
@@ -536,7 +539,7 @@ Commits: [`b6e7614`][b6e7614], [`613e2e1`][613e2e1], [`5cbe042`][5cbe042].
 
 Article pages have no common markup, so the text is picked out by
 [Trafilatura], a library made for pages in general. It runs in a process
-started for each article and stopped after 15 seconds. A page that hangs the
+started for each page and stopped after 15 seconds. A page that hangs the
 parser or crashes it ends that process, and the server carries on. A cancelled
 call ends it too.
 
@@ -719,6 +722,52 @@ date to report.
 
 Commit: [`a6b7bd5`][a6b7bd5].
 
+### 5.24 A failed archive copy can have a readable predecessor
+
+Three Wall Street Journal links gave three different results. One had
+only a saved bot check. A second held the archive's own timeout message
+and later had a readable save. Asking for the old time then led to the
+new one. A third had two readable saves with different amounts of text.
+A link to the newest save alone cannot say which version a reader saw.
+
+The caller chooses a copy with `snapshot` on the existing article tool.
+Omitting it still means `newest`. A 14-digit UTC time asks for that exact
+save. The project instructions choose `latest_readable` for an ordinary
+archive read. In that mode the tool tries at most three copies, newest
+first, in one call. The limit bounds the work when several saves in a row
+hold the same failure. All share the article lock, cancellation signal and
+90-second network budget. No choice creates a save or changes vaults.
+
+The extractor checks the archive's frame before removing it. A dated
+address gives the save time and the original article address. A short
+link identifies the same pair through the archive's canonical address.
+The banner's source and time must agree where present. An exact request
+rejects a different time even when the archive redirects to it.
+
+Only a verified save with a known check or error, no article text or a
+likely preview leads to the banner's “←prior” link. Only a short capture
+link on a supported HTTPS archive host qualifies. Each earlier save must
+identify the same publisher address, including its query, and have an
+earlier time. A repeated link, a live archive challenge, a network error
+or a copy that cannot be verified ends the search. The Retrieval Notes or
+failure message give the date and reason for each skipped save. An older
+version may lack later corrections.
+
+The archive's inactivity timeout came back as a 52-character article.
+The extractor now recognises the notice when it occupies the saved page
+by itself, allowing for the archive's percentage ruler. A story quoting
+the notice still reads as a story.
+
+A publisher page saved in a browser held two paragraphs of prose yet
+produced 986 characters of Markdown. Counting the whole result missed
+the preview. The extractor now looks for a paid access marker together
+with one or two article paragraphs totalling at most 100 words. This is
+a warning, since a paid brief can be short too. A single-copy request
+keeps the text and flags it. A recovery request skips that copy. Length
+alone never sends the reader to another save.
+
+Commit: [`cefa64d`][cefa64d].
+
 ## 6. Testing
 
 There are over 1,200 tests and none of them reaches the network.
@@ -733,6 +782,10 @@ There are over 1,200 tests and none of them reaches the network.
   extraction are run against the same saved page and compared. The indentation
   change was checked this way on 160 comment and post bodies, and the change to
   article pictures on nineteen article pages (5.20).
+- **Archive history on made-up pages**, including a chain of failed saves,
+  a readable earlier copy, wrong dates and addresses, and a preview that
+  passes the length check. The tests also exercise cancellation and the
+  shared deadline.
 - **The real article extractor on made-up pages**, including an FT app page
   rendered in Chromium with a delayed article, a neighboring story and
   separate publication and update times. Browser requests are answered or
@@ -805,9 +858,9 @@ Live pages are loaded sparingly and one at a time.
   nothing of the kind.
 - **FT app articles** depend on the signed-out app and its layout. A change
   in what the app shows or how it marks a story may stop a read (5.23).
-- **Archived articles** come from one archive. If it has no copy, if its copy holds an
-  error or a human-check page, or if it answers with one itself, the tool says
-  so and stops (5.17). A check page
+- **Archived articles** come from one archive. At most three linked copies
+  are checked, and only when requested (5.24). A failure to find readable text
+  tells us about those copies alone. A check page
   is known by its wording, and one in other words comes back as a few words
   that the Retrieval Notes call very short. What text was left out of an article is not known (5.18), and a
   picture that stands apart from the text is named only when it has a caption
@@ -836,6 +889,7 @@ Live pages are loaded sparingly and one at a time.
 - What to do with a result larger than the client's limit (5.14).
 
 [archive.is]: https://archive.is/
+[cefa64d]: https://github.com/joshuaonsc/web2md/commit/cefa64d6224c7db7138e05c26282c3e72ca1a31d
 [a6b7bd5]: https://github.com/joshuaonsc/web2md/commit/a6b7bd53eb310537b5f49458bbb8a3b96591f2c3
 [Trafilatura]: https://trafilatura.readthedocs.io/
 [74a29e5]: https://github.com/joshuaonsc/web2md/commit/74a29e5
