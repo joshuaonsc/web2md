@@ -383,7 +383,11 @@ atexit.register(stop_active_extractors)
 
 
 def _run_worker(filename, request, html, seconds, stage, cancel_event):
-    """Bound both rendering and extraction, including startup and shutdown."""
+    """Bound both rendering and extraction, including startup and shutdown.
+
+    `stage` names the work that stopped in each failure reason and log
+    line. The same function runs the extractor and the FT browser.
+    """
     _check_cancelled(cancel_event)
     header = json.dumps(request).encode("utf-8") + b"\n"
     extractor = Path(__file__).with_name(filename)
@@ -402,7 +406,7 @@ def _run_worker(filename, request, html, seconds, stage, cancel_event):
                 close_fds=True,
             )
         except OSError as e:
-            raise Article2MdError("could not start the article extractor") from e
+            raise Article2MdError(f"could not start {stage}") from e
 
         with _EXTRACTOR_LOCK:
             _ACTIVE_EXTRACTORS.add(process)
@@ -425,18 +429,18 @@ def _run_worker(filename, request, html, seconds, stage, cancel_event):
             error_file.seek(0)
             stderr_text = error_file.read(100_000).decode("utf-8", errors="replace")
             if process.returncode != 0:
-                _log_extractor_output(stderr_text)
+                _log_worker_output(stderr_text, stage)
                 raise Article2MdError(
-                    f"article extractor stopped without a result (exit {process.returncode})"
+                    f"{stage} stopped without a result (exit {process.returncode})"
                 )
             try:
                 result = json.loads(output.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as e:
-                _log_extractor_output(stderr_text)
-                raise Article2MdError("article extractor returned an invalid result") from e
+                _log_worker_output(stderr_text, stage)
+                raise Article2MdError(f"{stage} returned an invalid result") from e
             if not isinstance(result, dict):
-                raise Article2MdError("article extractor returned an invalid result")
-            _log_extractor_output(result.get("stderr", ""))
+                raise Article2MdError(f"{stage} returned an invalid result")
+            _log_worker_output(result.get("stderr", ""), stage)
             if result.get("stdout_chars"):
                 print(
                     f"[article2md] suppressed {result['stdout_chars']} extractor stdout characters",
@@ -481,7 +485,7 @@ def _extract_content(
             )
         raise Article2MdError(result.get("error", "archive response was not an article copy"))
     if status != "ok":
-        raise Article2MdError("article extractor returned an invalid result")
+        raise Article2MdError("article extraction returned an invalid result")
     return (
         result.get("body"),
         result.get("metadata", {}),
@@ -503,12 +507,27 @@ def _extraction_notes(result):
     return []
 
 
-def _log_extractor_output(stderr_text):
+def _once_each(notes):
+    """Each different note once, in the order given, with a count where one repeats.
+
+    The FT page script writes one identical line for each picture it has no
+    address for.
+    """
+    counts = {}
+    for note in notes:
+        counts[note] = counts.get(note, 0) + 1
+    return [
+        note if count == 1 else f"{note} This happened {count} times."
+        for note, count in counts.items()
+    ]
+
+
+def _log_worker_output(stderr_text, stage):
     lines = stderr_text.splitlines()
     if not lines:
         return
     print(
-        f"[article2md] extractor emitted {len(lines)} stderr lines",
+        f"[article2md] {stage} emitted {len(lines)} stderr lines",
         file=sys.stderr,
         flush=True,
     )
@@ -517,7 +536,7 @@ def _log_extractor_output(stderr_text):
     detail_stream = getattr(sys.stderr, "_real", sys.stderr)
     for line in lines[:50]:
         print(
-            f"[article2md] extractor: {line[:500]}",
+            f"[article2md] {stage}: {line[:500]}",
             file=detail_stream,
             flush=True,
         )
@@ -594,7 +613,7 @@ def _read_ft_app(url, app_url, cancel_event):
         f"Original article URL: {url}",
         f"Read directly from the Financial Times web app at {app_url}",
         "Links and image addresses come from the rendered article.",
-        *_extraction_notes(rendered), *extra,
+        *_once_each(_extraction_notes(rendered)), *extra,
     ]
     return body.strip(), metadata, app_url, notes
 

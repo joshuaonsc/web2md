@@ -11,7 +11,7 @@ import article2md as article
 import article2md_ft as ft
 
 
-ID = "f8922b91-410c-4b73-beb6-da307d53bbb7"
+ID = "12345678-90ab-4cde-8f01-234567890abc"
 OTHER = "11111111-2222-3333-4444-555555555555"
 URL = "https://www.ft.com/content/" + ID
 APP = "https://app.ft.com/content/" + ID
@@ -169,6 +169,97 @@ def test_ft_obeys_the_render_budget_and_cleans_up(monkeypatch, tmp_path):
         article.fetch_article(URL, vault="ft_app")
     assert not article._ACTIVE_EXTRACTORS
     assert not article._ARTICLE_LOCK.locked()
+
+
+def _stand_in_browser(monkeypatch, tmp_path, lines):
+    """Run `lines` where the article module would run its browser worker."""
+    (tmp_path / "article2md_ft.py").write_text("".join(line + chr(10) for line in lines))
+    monkeypatch.setattr(article, "__file__", str(tmp_path / "article2md.py"))
+
+
+@pytest.mark.parametrize("lines, reason", [
+    (["raise SystemExit(3)"], r"^FT app rendering stopped without a result \(exit 3\)$"),
+    (["print('no result here')"], "^FT app rendering returned an invalid result$"),
+    (["print('[1, 2]')"], "^FT app rendering returned an invalid result$"),
+])
+def test_a_browser_that_stops_is_reported_as_the_browser(monkeypatch, tmp_path, lines, reason):
+    """One function runs the browser and the extractor. Its failures named the
+    extractor whichever of them had stopped, so a browser that crashed read as
+    a fault in the extraction."""
+    _stand_in_browser(monkeypatch, tmp_path, lines)
+    with pytest.raises(article.Article2MdError, match=reason):
+        article.fetch_article(URL, vault="ft_app")
+    assert not article._ACTIVE_EXTRACTORS
+    assert not article._ARTICLE_LOCK.locked()
+
+
+def test_a_browser_that_cannot_start_is_reported_as_the_browser(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError("no such program")
+
+    monkeypatch.setattr(article.subprocess, "Popen", refuse)
+    with pytest.raises(article.Article2MdError, match="^could not start FT app rendering$"):
+        article.fetch_article(URL, vault="ft_app")
+    assert not article._ARTICLE_LOCK.locked()
+
+
+def test_what_the_browser_prints_is_logged_under_its_name(monkeypatch, tmp_path, capsys):
+    _stand_in_browser(monkeypatch, tmp_path, [
+        "import sys",
+        "print('first', file=sys.stderr)",
+        "print('second', file=sys.stderr)",
+        "raise SystemExit(1)",
+    ])
+    with pytest.raises(article.Article2MdError, match="^FT app rendering stopped"):
+        article.fetch_article(URL, vault="ft_app")
+    err = capsys.readouterr().err
+    assert "[article2md] FT app rendering emitted 2 stderr lines" in err
+    assert "[article2md] FT app rendering: first" in err
+    assert "extract" not in err
+
+
+def test_a_note_that_repeats_is_given_once_with_its_count(monkeypatch):
+    """The page script writes one identical line for each picture it has no
+    address for, and the Retrieval Notes repeated it as often."""
+    no_link = "An FT figure had no usable image link. Its caption is included in the text."
+    media = "An interactive or media element in the FT article was left out."
+    assert article._once_each([no_link, media, no_link, no_link]) == [
+        no_link + " This happened 3 times.", media,
+    ]
+    assert article._once_each([media]) == [media]
+    assert article._once_each([]) == []
+
+    paragraphs = "".join(f"<p>{words}</p>" for words in (
+        "Traffic crossed the river this morning for the first time in two years, "
+        "after the work on the bridge was finished ahead of schedule.",
+        "The council said that the footpath on the north bank will stay open "
+        "throughout the winter for people who walk to school.",
+        "Engineers are still working on the last stretch of the road and expect "
+        "it to be finished before the end of next month.",
+    ))
+    rendered = {
+        "status": "ok",
+        "metadata": {
+            "title": "The bridge opens", "author": "Jean Example",
+            "published": "2026-12-13T21:00:07.986Z",
+        },
+        "html": "<html><body><article>" + paragraphs + "</article></body></html>",
+        "notes": [no_link, media, no_link, no_link],
+    }
+    run = article._run_worker
+
+    def worker(filename, request, html, seconds, stage, cancel):
+        if filename == "article2md_ft.py":
+            return rendered
+        return run(filename, request, html, seconds, stage, cancel)
+
+    monkeypatch.setattr(article, "_run_worker", worker)
+    _, md = article.build_markdown(URL, vault="ft_app")
+    notes = md.split("## Retrieval Notes")[1].splitlines()
+    assert "- " + no_link + " This happened 3 times." in notes
+    assert "- " + media in notes
+    assert sum("no usable image link" in line for line in notes) == 1
+    assert "the end of next month" in md
 
 
 def test_cli_accepts_the_same_vault(monkeypatch):

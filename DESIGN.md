@@ -683,7 +683,7 @@ the clue. Its “open full article (app)” link led to the same article ID on
 link to the FT web app. Its archive lookup was a separate operation.
 
 In two fresh Chromium sessions with no sign-in or extensions, the standard
-page asked for a subscription and the [app page][ft-app-trial] showed 30
+page asked for a subscription and the app page showed 30
 paragraphs. That observation applies to the story tested. It does not
 establish that every FT article is available to a signed-out reader.
 The source is named `ft_app` for the site that supplied the text. BPC played
@@ -695,7 +695,9 @@ chooses a different source. Only the UUID from a `/content/<UUID>` path on
 `ft.com`, `www.ft.com` or `app.ft.com` goes into the app URL. A short-lived
 Playwright browser opens that HTTPS address. It permits read requests to the
 app and its API, blocks redirects, other stories' preloads, service workers
-and WebSockets, and stays within the article fetch budget.
+and WebSockets, and stays within the article fetch budget. The browser runs
+in a process of its own, as the extractor does (5.19). When either stops
+without a result, the failure names the one that stopped.
 
 The app may render three articles side by side. The first one in the
 document can be a different story. The browser waits for one visible
@@ -709,7 +711,8 @@ The browser hands just that article to the usual extractor in a minimal HTML
 document. With a bare fragment the extractor dropped all three image links
 in the trial. The document kept them and the captions. Where the app showed
 a caption without a usable picture address, the caption stayed in the text
-and the Retrieval Notes recorded the omission. Both sources use the same
+and the Retrieval Notes recorded the omission. A note that holds for several
+pictures is given once, with the count. Both sources use the same
 Markdown layout, size limits, processing log and reading-copy rules. The FT
 result gives the app address and the time of the call. There is no archive
 date to report.
@@ -834,7 +837,6 @@ Live pages are loaded sparingly and one at a time.
 
 [archive.is]: https://archive.is/
 [a6b7bd5]: https://github.com/joshuaonsc/web2md/commit/a6b7bd53eb310537b5f49458bbb8a3b96591f2c3
-[ft-app-trial]: https://app.ft.com/content/f8922b91-410c-4b73-beb6-da307d53bbb7
 [Trafilatura]: https://trafilatura.readthedocs.io/
 [74a29e5]: https://github.com/joshuaonsc/web2md/commit/74a29e5
 [0ac62e6]: https://github.com/joshuaonsc/web2md/commit/0ac62e6

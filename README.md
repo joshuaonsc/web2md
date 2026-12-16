@@ -59,7 +59,7 @@ For an article page, use:
 
 ```bash
 python article2md.py URL [-o DIR] [--vault {archive.is,ft_app}]
-python article2md.py "https://www.ft.com/content/f8922b91-410c-4b73-beb6-da307d53bbb7" --vault ft_app
+python article2md.py "https://www.ft.com/content/12345678-90ab-4cde-8f01-234567890abc" --vault ft_app
 ```
 
 Both the CLI and `article_to_markdown` read exactly one source per call.

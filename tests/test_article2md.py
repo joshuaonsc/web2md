@@ -368,7 +368,7 @@ def test_tool_schema_rejects_an_unlisted_vault_before_calling_the_handler():
 
 
 def test_ft_app_uses_the_same_mcp_tool_and_output(monkeypatch):
-    url = "https://www.ft.com/content/f8922b91-410c-4b73-beb6-da307d53bbb7"
+    url = "https://www.ft.com/content/12345678-90ab-4cde-8f01-234567890abc"
     _points_to(monkeypatch, PUBLIC)
     app_url = url.replace("www.", "app.")
 
@@ -489,8 +489,9 @@ def test_extractor_diagnostics_keep_local_paths_out_of_client_results(
     local_path = "/private/tmp/article2md-fixture/lib.py"
 
     def build(url, **kwargs):
-        article2md._log_extractor_output(
-            f"Traceback (most recent call last):\n  File \"{local_path}\", line 1"
+        article2md._log_worker_output(
+            f"Traceback (most recent call last):\n  File \"{local_path}\", line 1",
+            "article extraction",
         )
         if fails:
             raise article2md.Article2MdError("could not inspect the archive.is response")
@@ -501,12 +502,43 @@ def test_extractor_diagnostics_keep_local_paths_out_of_client_results(
     text = result.content[0].text
 
     assert result.isError is fails
-    assert "extractor emitted 2 stderr lines" in text
+    assert "article extraction emitted 2 stderr lines" in text
     assert local_path not in text
     assert "Traceback" not in text
     out, err = capsys.readouterr()
     assert out == ""
     assert local_path in err
+
+
+@pytest.mark.parametrize("lines, reason", [
+    (["raise SystemExit(3)"], r"^article extraction stopped without a result \(exit 3\)$"),
+    (["print('no result here')"], "^article extraction returned an invalid result$"),
+    (["print('[1, 2]')"], "^article extraction returned an invalid result$"),
+    (["import json", "print(json.dumps({'status': 'odd'}))"],
+     "^article extraction returned an invalid result$"),
+])
+def test_an_extractor_that_stops_is_reported_as_the_extraction(
+        monkeypatch, tmp_path, lines, reason):
+    """The same function runs the FT browser, and each failure names the work
+    that stopped."""
+    (tmp_path / "article2md_extract.py").write_text(
+        "".join(line + chr(10) for line in lines))
+    monkeypatch.setattr(article2md, "__file__", str(tmp_path / "article2md.py"))
+    with pytest.raises(article2md.Article2MdError, match=reason):
+        article2md._extract_archive_content(
+            b"<html></html>", f"https://archive.is/20260302080000/{URL}", URL)
+    assert not article2md._ACTIVE_EXTRACTORS
+
+
+def test_an_extractor_that_cannot_start_is_reported_as_the_extraction(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError("no such program")
+
+    monkeypatch.setattr(article2md.subprocess, "Popen", refuse)
+    with pytest.raises(
+            article2md.Article2MdError, match="^could not start article extraction$"):
+        article2md._extract_archive_content(
+            b"<html></html>", f"https://archive.is/20260302080000/{URL}", URL)
 
 
 def test_server_trims_to_the_configured_result_cap(monkeypatch):
