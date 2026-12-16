@@ -439,6 +439,19 @@ move on to another, because the reader has to know which copy the text came
 from. The result names the vault, the address that was asked for and the
 address of the copy.
 
+The archive can give different answers for two addresses of the same story.
+Once a Financial Times article had been saved, its shared link still gave a
+404 while the same address without the `syn-` parameter found the copy. An
+earlier call had already used the clean address and failed because the copy
+did not exist yet.
+
+The reading model removes known tracking parameters before it calls the
+tool. For `ft.com` and `www.ft.com` the tool also removes any it still finds,
+leaving other fields in their original order and spelling. It uses that one
+address for both the lookup and the check against the copy's address (5.18).
+When the tool changes a link, the Retrieval Notes give the submitted address,
+the names it removed and the address it looked up.
+
 Only the archive's own hosts are contacted, and each redirect is checked
 against them before it is followed. One article is fetched at a time. An error
 page or a human-check page is reported as what it is, and nothing is retried.
@@ -471,7 +484,7 @@ access was blocked and an error page are reported in the same two ways. The
 reason carries no address, because the server writes its first line to the
 call log, where an article is named by its host.
 
-Commits: [`74a29e5`][74a29e5], [`0ac62e6`][0ac62e6].
+Commits: [`74a29e5`][74a29e5], [`0ac62e6`][0ac62e6], [`e445f84`][e445f84].
 
 ### 5.18 An article result says only what the copy establishes
 
@@ -778,6 +791,7 @@ Live pages are loaded sparingly and one at a time.
 [Trafilatura]: https://trafilatura.readthedocs.io/
 [74a29e5]: https://github.com/joshuaonsc/web2md/commit/74a29e5
 [0ac62e6]: https://github.com/joshuaonsc/web2md/commit/0ac62e6
+[e445f84]: https://github.com/joshuaonsc/web2md/commit/e445f8427c657da2740835baf557e6e55531fb45
 [f1f7c34]: https://github.com/joshuaonsc/web2md/commit/f1f7c34
 [86ecc93]: https://github.com/joshuaonsc/web2md/commit/86ecc93
 [c0bcb7f]: https://github.com/joshuaonsc/web2md/commit/c0bcb7f

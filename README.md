@@ -63,6 +63,12 @@ The `--vault` option defaults to `archive.is`. It is exposed so callers can
 choose a provider as additional vaults are implemented; currently, only
 `archive.is` is accepted. Other values return an error.
 
+For `ft.com` and `www.ft.com`, the project instructions ask the model to
+remove tracking parameters before calling the tool. Both the CLI and MCP
+tool remove any remaining `syn-*`, `utm_*`, `fbclid`, `gclid`, `campaign_id`
+and `ad_id` parameters before the archive lookup. When they do, the Retrieval
+Notes show the submitted URL, the names removed and the URL used for lookup.
+
 ### Flags
 
 | Flag | Default | Meaning |
