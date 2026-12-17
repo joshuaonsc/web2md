@@ -930,6 +930,19 @@ Live pages are loaded sparingly and one at a time.
 ## 11. Not yet decided
 
 - What to do with a result larger than the client's limit (5.14).
+- A direct New York Times article source. BPC identifies itself as Google's
+  inspection crawler and blocks specific metering scripts. The reader saw a
+  full article while signed out in their usual browser with BPC enabled, but
+  fresh automated requests encountered a bot check. The browser may also have
+  site state that a fresh session lacks; the effective request method is not
+  yet established. In an offline check of the reader's saved page, the shared
+  extractor retained all 37 article-body paragraphs, the metadata and three
+  image links. That one example does not establish how other Times pages or
+  previews behave. The page marks the article as paid in JSON-LD, whereas the
+  existing possible-preview check recognizes other paid markers. Do not treat
+  a short Times result as complete on the strength of that check alone.
+  No new source or automatic fallback is enabled by this investigation.
+  Offline formatting test: [`9fe77ef`](https://github.com/joshuaonsc/web2md/commit/9fe77ef18eab51fa2752ba39b6a5e4c30350b32e).
 
 [archive.is]: https://archive.is/
 [82e3590]: https://github.com/joshuaonsc/web2md/commit/82e35901f7e54e33c0acc9ba454669906697343f
