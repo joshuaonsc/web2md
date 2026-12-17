@@ -2,7 +2,7 @@
 
 Web pages to Markdown, for archiving or LLM ingestion. Each converter works from the command line and as a tool on the project's MCP server, so an assistant such as Claude can run it on demand.
 
-web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** returns an article’s text and metadata as Markdown. It reads a saved copy from `archive.is` by default, the Financial Times web app with `ft_app`, or the Wall Street Journal directly with `wsj_referrer`. Neither converter needs a Reddit account, API key, or OAuth setup.
+web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** returns an article’s text and metadata as Markdown. It can read saved copies and direct publisher sources, with a selectable source per call. Neither converter needs a Reddit account, API key, or OAuth setup.
 
 [DESIGN.md](DESIGN.md) records why it is built the way it is: the constraints, each design decision with the commits that carry it, a sample result, and the trials that led to them.
 
@@ -63,11 +63,16 @@ python article2md.py "https://news.example.com/city/a-story" --snapshot latest_r
 python article2md.py "https://www.ft.com/content/12345678-90ab-4cde-8f01-234567890abc" --vault ft_app
 ```
 
-Both the CLI and `article_to_markdown` read exactly one source per call.
+Both the CLI and `article_to_markdown` read exactly one source per call. If
+`vault` is omitted, they choose an installed direct source for a recognized
+publication, or `archive.is` for other links. An explicit `vault` overrides
+that choice. Specifying `latest_readable` or a timestamp without a vault
+selects the archive. For its newest copy on a recognized publication, select
+`archive.is` explicitly. A failed request never switches sources.
 
 | `vault` | What it reads |
 | --- | --- |
-| `archive.is` (default) | One saved copy selected by `snapshot`. |
+| `archive.is` | One saved copy selected by `snapshot`. |
 | `ft_app` | The article in the Financial Times web app, in a fresh signed-out Chromium session. |
 | `wsj_referrer` | A direct WSJ request with the news-aggregator referrer identified by BPC. |
 
@@ -104,8 +109,8 @@ the request or change its page, and preview detection cannot guarantee that
 every article is complete. A failure does not switch to the archive.
 
 The project instructions select `wsj_referrer` for WSJ links unless another
-source is requested. The CLI and MCP defaults remain `archive.is` when the
-vault argument is omitted.
+source is requested. The CLI and MCP tool make the same choice when `vault`
+is omitted.
 
 For `ft_app`, supply an HTTP or HTTPS address on `ft.com`, `www.ft.com`
 or `app.ft.com` with the path `/content/<UUID>`. Only the article ID goes
@@ -160,7 +165,7 @@ python reddit2md.py "https://www.reddit.com/r/python/comments/abc123/post_title/
 
 ## MCP Server
 
-`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes `reddit_to_markdown` for Reddit threads and `article_to_markdown` for article pages. The Reddit tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns Markdown plus its coverage notes and processing log. The article tool takes `url`, optional `vault` (default `"archive.is"`) and optional `snapshot` (default `"newest"`). It returns article Markdown with available metadata, image links, retrieval notes, and a processing log ending in the total result size. For an FT article, set `vault="ft_app"` to read the app directly. For a direct WSJ request, use `vault="wsj_referrer"`. Both tools are annotated as read-only, and failures are returned as flagged MCP tool errors.
+`server.py` is the web2md [MCP](https://modelcontextprotocol.io) server, built on FastMCP. It exposes `reddit_to_markdown` for Reddit threads and `article_to_markdown` for article pages. The Reddit tool takes the same parameters as the CLI — `url`, `expand_deep`, `expand_wide`, `full`, `delay`, `buffer`, and `backend` (default `"playwright"`) — and returns Markdown plus its coverage notes and processing log. The article tool takes `url`, optional `vault` (selected by publication when omitted) and optional `snapshot` (default `"newest"`). It returns article Markdown with available metadata, image links, retrieval notes, and a processing log ending in the total result size. For an FT article, set `vault="ft_app"` to read the app directly. For a direct WSJ request, use `vault="wsj_referrer"`. Both tools are annotated as read-only, and failures are returned as flagged MCP tool errors.
 
 ```bash
 pip install -r requirements-server.txt   # installs mcp on top of requirements.txt

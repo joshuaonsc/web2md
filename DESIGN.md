@@ -432,8 +432,9 @@ Commits: [`6fa49c9`][6fa49c9].
 
 ### 5.17 An article is read from one named vault
 
-The caller chooses one source through the `vault` argument of
-`article_to_markdown`. The default is the newest saved copy at [archive.is].
+The caller can choose one source through the `vault` argument of
+`article_to_markdown`. Otherwise the tool chooses an available direct source
+for a known publication or the newest saved copy at [archive.is] (5.24.1).
 The caller can ask for an earlier copy from that archive (5.24).
 For a Financial Times article the caller can select `ft_app` (5.23).
 A direct WSJ request can use `wsj_referrer` (5.25).
@@ -768,6 +769,20 @@ keeps the text and flags it. A recovery request skips that copy. Length
 alone never sends the reader to another save.
 
 Commit: [`cefa64d`][cefa64d].
+
+### 5.24.1 The default source follows the publication
+
+The project instructions already select direct FT and WSJ sources, but another
+client can omit `vault`. The CLI and server now choose one available source
+from the validated publisher host and article path before making a request.
+Other links use archive.is. A source that is not installed is not selected.
+The caller's named `vault` always wins. An omitted vault with `latest_readable`
+or an exact archive time selects the archive; requesting `newest` alone does
+not override a direct source. The selection never retries another source on
+failure, and the Retrieval Notes still name the source actually read.
+Earlier statements that call archive.is the default describe the prior behavior.
+
+Commit: [`5c9c96d`](https://github.com/joshuaonsc/web2md/commit/5c9c96d5ef2a5e56fac61d827729c9ed58b929c6).
 
 ### 5.25 A WSJ article can be read with a news-aggregator referrer
 

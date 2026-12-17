@@ -190,6 +190,32 @@ def _normalise_vault(vault):
     return name
 
 
+def _select_vault(url, vault, snapshot):
+    """Choose one installed source for an omitted vault, never a fallback."""
+    if vault is not None:
+        return _normalise_vault(vault)
+    # A request for a particular archive copy is itself an archive choice.
+    if snapshot != DEFAULT_SNAPSHOT:
+        return DEFAULT_VAULT
+    try:
+        parts = urlsplit(url.strip())
+    except (AttributeError, ValueError):
+        return DEFAULT_VAULT
+    if (parts.scheme not in {"http", "https"}
+            or any(ord(char) < 32 or ord(char) == 127 for char in url)):
+        return DEFAULT_VAULT
+    host = parts.netloc.lower()  # An exact match excludes credentials and ports.
+    if host in _FT_HOSTS | {"app.ft.com"} and _FT_ARTICLE.fullmatch(parts.path):
+        return "ft_app"
+    article_path = re.fullmatch(r"/[A-Za-z0-9._~%-]+(?:/[A-Za-z0-9._~%-]+)+/?", parts.path)
+    if article_path and host in _WSJ_HOSTS:
+        return "wsj_referrer"
+    if (article_path and host in {"washingtonpost.com", "www.washingtonpost.com"}
+            and "wapo_crawler" in SUPPORTED_VAULTS):
+        return "wapo_crawler"
+    return DEFAULT_VAULT
+
+
 def _without_ft_tracking(url):
     """Remove tracking fields left in a validated FT address by the caller."""
     parts = urlsplit(url)
@@ -961,12 +987,12 @@ def _read_archive(url, cancel_event, snapshot):
     return body, result["metadata"], archived_url, notes
 
 
-def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAULT_SNAPSHOT):
+def fetch_article(url, vault=None, *, allow_local=False, snapshot=DEFAULT_SNAPSHOT):
     """Read one source under the article lock and return the common article fields."""
     url = (url or "").strip()
     cancel_event = _CANCEL_EVENT.get()
     _check_cancelled(cancel_event)
-    vault = _normalise_vault(vault)
+    vault = _select_vault(url, vault, snapshot)
     _validate_snapshot(snapshot, vault)
     app_url = _ft_app_url(url) if vault == "ft_app" else None
     wsj_url = _wsj_url(url) if vault == "wsj_referrer" else None
@@ -1036,7 +1062,7 @@ def to_md(article, requested_url=None):
     return title, "\n".join(out)
 
 
-def build_markdown(url, allow_local=False, vault=DEFAULT_VAULT, *,
+def build_markdown(url, allow_local=False, vault=None, *,
                    snapshot=DEFAULT_SNAPSHOT, cancel_event=None):
     """Validate, fetch through `vault`, and return (title, markdown)."""
     token = _CANCEL_EVENT.set(cancel_event)
@@ -1045,7 +1071,7 @@ def build_markdown(url, allow_local=False, vault=DEFAULT_VAULT, *,
             _ACTIVE_CALLS.add(cancel_event)
     try:
         _check_cancelled(cancel_event)
-        vault = _normalise_vault(vault)
+        vault = _select_vault(url, vault, snapshot)
         _validate_snapshot(snapshot, vault)
         if vault not in {"ft_app", "wsj_referrer"}:
             validate_url(url, allow_local=allow_local)
@@ -1112,9 +1138,9 @@ def parse_args():
     )
     parser.add_argument(
         "--vault",
-        default=DEFAULT_VAULT,
+        default=None,
         choices=SUPPORTED_VAULTS,
-        help="article source (default: archive.is, ft_app for FT, wsj_referrer for WSJ)",
+        help="article source (see supported choices)",
     )
     parser.add_argument(
         "--snapshot", default=DEFAULT_SNAPSHOT, metavar="COPY",

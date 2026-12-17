@@ -414,6 +414,7 @@ async def reddit_to_markdown(
 
 _ARTICLE_TITLE = "Article to Markdown"
 _ARTICLE_MAX_RESULT_CHARS = article2md._MAX_TOOL_RESULT_CHARS
+_ARTICLE_VAULT = Literal[article2md.SUPPORTED_VAULTS]
 
 
 def _article_label(url):
@@ -425,14 +426,15 @@ def _article_label(url):
 
 
 async def article_to_markdown(
-    url: str, vault: Literal["archive.is", "ft_app", "wsj_referrer"] = article2md.DEFAULT_VAULT,
+    url: str, vault: _ARTICLE_VAULT | None = None,
     snapshot: str = article2md.DEFAULT_SNAPSHOT,
 ) -> str:
     """Convert one article to Markdown from the selected source.
 
     Args:
         url: The article's web address (http or https).
-        vault: Use `archive.is` (default) for a saved copy, or
+        vault: Omit to choose one source by publication, or use `archive.is`
+            for a saved copy, or
             `ft_app` for a Financial Times /content/<UUID> link on ft.com,
             www.ft.com or app.ft.com. The latter reads the FT web app in a
             fresh signed-out browser. `wsj_referrer` requests a WSJ article
