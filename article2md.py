@@ -69,6 +69,10 @@ class Article2MdError(Exception):
     """
 
 
+class _WSJBrowserNeeded(Article2MdError):
+    """A direct WSJ response can be retried in the same source's browser."""
+
+
 _GLOBAL_UNICAST_V6 = ipaddress.ip_network("2000::/3")
 _PLAIN_IPV4_RE = re.compile(r"(?:(?:0|[1-9][0-9]{0,2})\.){3}(?:0|[1-9][0-9]{0,2})")
 
@@ -522,6 +526,10 @@ def _extract_content(
         raise Article2MdError(
             "article extraction is unavailable; install dependencies from requirements.txt"
         )
+    if wsj_direct and status == "human_check":
+        raise _WSJBrowserNeeded(
+            result.get("error", "the Wall Street Journal returned a human-check page")
+        )
     if status in {"human_check", "error_page", "parser_error"}:
         if status == "parser_error":
             print(
@@ -647,19 +655,27 @@ def _wsj_url(url):
 
 
 def _same_wsj_page(first, second):
-    """Keep redirects on the same article, allowing www and a removed query."""
+    """Identify the same WSJ article across its section and /articles/ URLs."""
     first, second = urlsplit(first), urlsplit(second)
+    first_path, second_path = first.path.rstrip("/"), second.path.rstrip("/")
+    first_name, second_name = first_path.rsplit("/", 1)[-1], second_path.rsplit("/", 1)[-1]
+    same_path = first_path == second_path
+    same_named_article = (
+        first_name == second_name
+        and bool(re.fullmatch(r"[A-Za-z0-9._~%-]+-[a-fA-F0-9]{8}", first_name))
+    )
     return (
         first.netloc.lower() in _WSJ_HOSTS and second.netloc.lower() in _WSJ_HOSTS
-        and first.path.rstrip("/") == second.path.rstrip("/")
+        and (same_path or same_named_article)
         and (first.query == second.query or not first.query)
     )
 
 
-def _fetch_wsj_html(url, cancel_event):
+def _fetch_wsj_html(url, cancel_event, *, deadline=None):
     """Read one article with BPC's referral header and no persistent browser state."""
     current = _wsj_url(url)
-    deadline = time.monotonic() + _MAX_FETCH_SECONDS
+    if deadline is None:
+        deadline = time.monotonic() + _MAX_FETCH_SECONDS
     headers = {
         "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
         "User-Agent": _WSJ_USER_AGENT,
@@ -705,7 +721,8 @@ def _fetch_wsj_html(url, cancel_event):
                     current = target
                     continue
                 if response.status_code != 200:
-                    raise Article2MdError(
+                    error_type = _WSJBrowserNeeded if response.status_code in {401, 403} else Article2MdError
+                    raise error_type(
                         f"the Wall Street Journal returned HTTP {response.status_code}; "
                         "the direct request may have been blocked"
                     )
@@ -728,11 +745,54 @@ def _fetch_wsj_html(url, cancel_event):
 
 
 def _read_wsj(url, cancel_event):
-    html, source_url, content_type = _fetch_wsj_html(url, cancel_event)
-    result = _extract_content(
-        html, source_url, source_url, cancel_event, content_type=content_type,
-        wsj_direct=True,
-    )
+    deadline = time.monotonic() + _MAX_FETCH_SECONDS
+    browser_reason = None
+    try:
+        html, source_url, content_type = _fetch_wsj_html(
+            url, cancel_event, deadline=deadline
+        )
+        result = _extract_content(
+            html, source_url, source_url, cancel_event, content_type=content_type,
+            wsj_direct=True,
+        )
+        if not (result.get("body") or "").strip():
+            raise _WSJBrowserNeeded("the direct WSJ response contained no article text")
+        if result.get("possible_preview"):
+            raise _WSJBrowserNeeded("the direct WSJ response contained a possible preview")
+    except _WSJBrowserNeeded as exc:
+        browser_reason = str(exc)
+        _check_cancelled(cancel_event)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Article2MdError(
+                "WSJ fetch budget expired before browser rendering could start"
+            ) from exc
+        print(
+            "[article2md] wsj_referrer trying a fresh Chromium session",
+            file=sys.stderr, flush=True,
+        )
+        rendered = _run_worker(
+            "article2md_wsj.py", {"url": _wsj_url(url)}, b"",
+            remaining, "WSJ browser rendering", cancel_event,
+        )
+        if rendered.get("status") != "ok":
+            reason = rendered.get("error") or "WSJ browser could not render the article"
+            raise Article2MdError(f"{reason} (initial request: {browser_reason})") from exc
+        source_url = rendered.get("url")
+        content = rendered.get("html")
+        try:
+            valid_source = _same_wsj_page(_wsj_url(source_url), _wsj_url(url))
+        except (Article2MdError, TypeError, ValueError):
+            valid_source = False
+        if not valid_source or not isinstance(content, str) or not content:
+            raise Article2MdError("WSJ browser returned an invalid article result")
+        html = content.encode("utf-8")
+        if len(html) > _MAX_RESPONSE_BYTES:
+            raise Article2MdError("WSJ browser returned an article that is too large to read")
+        result = _extract_content(
+            html, source_url, source_url, cancel_event,
+            content_type="text/html; charset=utf-8", wsj_direct=True,
+        )
     body = (result.get("body") or "").strip()
     if not body:
         raise Article2MdError("the Wall Street Journal returned no readable article text")
@@ -741,9 +801,16 @@ def _read_wsj(url, cancel_event):
         f"Original article URL: {url}",
         f"Read directly from the Wall Street Journal at {source_url}",
         "The request used the news-aggregator referrer identified by BPC.",
+    ]
+    if browser_reason:
+        notes.append(
+            f"The initial HTTP request could not return the full article: {browser_reason}. "
+            "The page was rendered in a fresh Chromium session."
+        )
+    notes.extend([
         "Link and image URLs are extracted from the publisher's HTML.",
         *_extraction_notes(result),
-    ]
+    ])
     return body, result["metadata"], source_url, notes
 
 
