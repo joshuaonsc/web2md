@@ -37,10 +37,6 @@ _FT_TRACKING_PREFIXES = ("syn-", "utm_")
 _FT_TRACKING_NAMES = {"fbclid", "gclid", "campaign_id", "ad_id"}
 _WSJ_HOSTS = {"wsj.com", "www.wsj.com"}
 _WSJ_REFERRER = "https://www.drudgereport.com/"
-_WSJ_USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
-)
 _REDIRECT_CODES = {301, 302, 303, 307, 308}
 _MAX_REDIRECTS = _limits.MAX_REDIRECTS
 _MAX_FETCH_SECONDS = _limits.MAX_FETCH_SECONDS
@@ -67,10 +63,6 @@ class Article2MdError(Exception):
     The command line prints it as `error: ...`; the MCP tool returns it as
     `FAILED: ...`.
     """
-
-
-class _WSJBrowserNeeded(Article2MdError):
-    """A direct WSJ response can be retried in the same source's browser."""
 
 
 _GLOBAL_UNICAST_V6 = ipaddress.ip_network("2000::/3")
@@ -526,10 +518,6 @@ def _extract_content(
         raise Article2MdError(
             "article extraction is unavailable; install dependencies from requirements.txt"
         )
-    if wsj_direct and status == "human_check":
-        raise _WSJBrowserNeeded(
-            result.get("error", "the Wall Street Journal returned a human-check page")
-        )
     if status in {"human_check", "error_page", "parser_error"}:
         if status == "parser_error":
             print(
@@ -671,128 +659,29 @@ def _same_wsj_page(first, second):
     )
 
 
-def _fetch_wsj_html(url, cancel_event, *, deadline=None):
-    """Read one article with BPC's referral header and no persistent browser state."""
-    current = _wsj_url(url)
-    if deadline is None:
-        deadline = time.monotonic() + _MAX_FETCH_SECONDS
-    headers = {
-        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
-        "User-Agent": _WSJ_USER_AGENT,
-        "Referer": _WSJ_REFERRER,
-    }
-    with requests.Session() as session:
-        for redirects in range(_MAX_REDIRECTS + 1):
-            _check_cancelled(cancel_event)
-            validate_url(current)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise Article2MdError("timed out while contacting the Wall Street Journal")
-            try:
-                response = session.get(
-                    current, headers=headers, allow_redirects=False, stream=True,
-                    timeout=(min(_CONNECT_TIMEOUT_SECONDS, remaining),
-                             min(_READ_TIMEOUT_SECONDS, remaining)),
-                )
-            except requests.Timeout as exc:
-                _check_cancelled(cancel_event)
-                raise Article2MdError("timed out while contacting the Wall Street Journal") from exc
-            except requests.RequestException as exc:
-                _check_cancelled(cancel_event)
-                raise Article2MdError("could not contact the Wall Street Journal") from exc
-            try:
-                _check_cancelled(cancel_event)
-                print(
-                    f"[article2md] wsj_referrer request host={_request_host(current)} "
-                    f"status={response.status_code}", file=sys.stderr, flush=True,
-                )
-                if response.status_code in _REDIRECT_CODES:
-                    if redirects == _MAX_REDIRECTS:
-                        raise Article2MdError("the Wall Street Journal redirected too many times")
-                    location = response.headers.get("Location")
-                    if not location:
-                        raise Article2MdError("the Wall Street Journal returned a redirect without a destination")
-                    try:
-                        target = _wsj_url(urljoin(current, location))
-                    except ValueError as exc:
-                        raise Article2MdError("the Wall Street Journal returned an invalid redirect") from exc
-                    if not _same_wsj_page(target, current):
-                        raise Article2MdError("the Wall Street Journal redirected to a different article")
-                    current = target
-                    continue
-                if response.status_code != 200:
-                    error_type = _WSJBrowserNeeded if response.status_code in {401, 403} else Article2MdError
-                    raise error_type(
-                        f"the Wall Street Journal returned HTTP {response.status_code}; "
-                        "the direct request may have been blocked"
-                    )
-                content_type = response.headers.get("Content-Type", "")
-                if content_type and "html" not in content_type.lower():
-                    raise Article2MdError("the Wall Street Journal did not return an HTML article page")
-                try:
-                    body = _read_response_body(
-                        response, deadline, cancel_event, source="Wall Street Journal"
-                    )
-                except requests.Timeout as exc:
-                    raise Article2MdError("timed out while reading the Wall Street Journal page") from exc
-                except requests.RequestException as exc:
-                    raise Article2MdError("could not read the Wall Street Journal page") from exc
-                _check_cancelled(cancel_event)
-                return body, current, content_type
-            finally:
-                response.close()
-    raise Article2MdError("the Wall Street Journal could not resolve the article")
-
-
 def _read_wsj(url, cancel_event):
-    deadline = time.monotonic() + _MAX_FETCH_SECONDS
-    browser_reason = None
+    print("[article2md] wsj_referrer using headless Chromium", file=sys.stderr, flush=True)
+    rendered = _run_worker(
+        "article2md_wsj.py", {"url": _wsj_url(url)}, b"",
+        _MAX_FETCH_SECONDS, "WSJ browser rendering", cancel_event,
+    )
+    if rendered.get("status") != "ok":
+        raise Article2MdError(rendered.get("error") or "WSJ browser could not render the article")
+    source_url = rendered.get("url")
+    content = rendered.get("html")
     try:
-        html, source_url, content_type = _fetch_wsj_html(
-            url, cancel_event, deadline=deadline
-        )
-        result = _extract_content(
-            html, source_url, source_url, cancel_event, content_type=content_type,
-            wsj_direct=True,
-        )
-        if not (result.get("body") or "").strip():
-            raise _WSJBrowserNeeded("the direct WSJ response contained no article text")
-        if result.get("possible_preview"):
-            raise _WSJBrowserNeeded("the direct WSJ response contained a possible preview")
-    except _WSJBrowserNeeded as exc:
-        browser_reason = str(exc)
-        _check_cancelled(cancel_event)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise Article2MdError(
-                "WSJ fetch budget expired before browser rendering could start"
-            ) from exc
-        print(
-            "[article2md] wsj_referrer trying a fresh Chromium session",
-            file=sys.stderr, flush=True,
-        )
-        rendered = _run_worker(
-            "article2md_wsj.py", {"url": _wsj_url(url)}, b"",
-            remaining, "WSJ browser rendering", cancel_event,
-        )
-        if rendered.get("status") != "ok":
-            reason = rendered.get("error") or "WSJ browser could not render the article"
-            raise Article2MdError(f"{reason} (initial request: {browser_reason})") from exc
-        source_url = rendered.get("url")
-        content = rendered.get("html")
-        try:
-            valid_source = _same_wsj_page(_wsj_url(source_url), _wsj_url(url))
-        except (Article2MdError, TypeError, ValueError):
-            valid_source = False
-        if not valid_source or not isinstance(content, str) or not content:
-            raise Article2MdError("WSJ browser returned an invalid article result")
-        html = content.encode("utf-8")
-        if len(html) > _MAX_RESPONSE_BYTES:
-            raise Article2MdError("WSJ browser returned an article that is too large to read")
-        result = _extract_content(
-            html, source_url, source_url, cancel_event,
-            content_type="text/html; charset=utf-8", wsj_direct=True,
-        )
+        valid_source = _same_wsj_page(_wsj_url(source_url), _wsj_url(url))
+    except (Article2MdError, TypeError, ValueError):
+        valid_source = False
+    if not valid_source or not isinstance(content, str) or not content:
+        raise Article2MdError("WSJ browser returned an invalid article result")
+    html = content.encode("utf-8")
+    if len(html) > _MAX_RESPONSE_BYTES:
+        raise Article2MdError("WSJ browser returned an article that is too large to read")
+    result = _extract_content(
+        html, source_url, source_url, cancel_event,
+        content_type="text/html; charset=utf-8", wsj_direct=True,
+    )
     body = (result.get("body") or "").strip()
     if not body:
         raise Article2MdError("the Wall Street Journal returned no readable article text")
@@ -800,17 +689,10 @@ def _read_wsj(url, cancel_event):
         "Vault used: wsj_referrer.",
         f"Original article URL: {url}",
         f"Read directly from the Wall Street Journal at {source_url}",
-        "The request used the news-aggregator referrer identified by BPC.",
-    ]
-    if browser_reason:
-        notes.append(
-            f"The initial HTTP request could not return the full article: {browser_reason}. "
-            "The page was rendered in a fresh Chromium session."
-        )
-    notes.extend([
+        "The page was rendered in a fresh headless Chromium session using the news-aggregator referrer identified by BPC.",
         "Link and image URLs are extracted from the publisher's HTML.",
         *_extraction_notes(result),
-    ])
+    ]
     return body, result["metadata"], source_url, notes
 
 

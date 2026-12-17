@@ -94,14 +94,12 @@ or two short paragraphs may be a preview. Single-copy requests keep that text
 with a warning. None of these checks can establish that an article is complete.
 
 `wsj_referrer` requests an article directly from `wsj.com` or
-`www.wsj.com` using the referrer identified by BPC. If the HTTP request is
-blocked or yields a likely preview, the tool renders the same article in a
-fresh, signed-out Chromium session and uses the shared Markdown extractor.
-It does not use your Chrome profile or require BPC to be installed. This
-fallback opens a visible browser and requires a graphical display; headless
-Chromium received a publisher check in testing. The publisher can still block
-the request or change its page, and preview detection cannot guarantee that
-every article is complete. A failure does not switch to the archive.
+`www.wsj.com` in a fresh, signed-out headless Chromium session using the
+referrer identified by BPC. It uses the shared Markdown extractor and does not
+use your Chrome profile or require BPC to be installed. The publisher can
+still block the request or change its page, and preview detection cannot
+guarantee that every article is complete. A failure does not switch to the
+archive.
 
 The project instructions select `wsj_referrer` for WSJ links unless another
 source is requested. The CLI and MCP defaults remain `archive.is` when the

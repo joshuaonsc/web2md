@@ -1,4 +1,4 @@
-"""Offline browser tests for rendering a WSJ article after the HTTP preview."""
+"""Offline browser tests for rendering a WSJ article."""
 
 import json
 from types import SimpleNamespace
@@ -216,6 +216,38 @@ def serve(page, markup, *, status=200):
 
     page.route(URL, answer)
     return observed
+
+
+def test_render_uses_headless_chromium_with_a_desktop_user_agent_and_referrer(monkeypatch):
+    pytest.importorskip("playwright.sync_api")
+    observed = []
+    monkeypatch.setattr(wsj, "validate_url", lambda url: None)
+    monkeypatch.setattr(wsj, "_RENDER_SECONDS", 1.5)
+    monkeypatch.setattr(wsj, "_MIN_RENDER_SECONDS", 0.12)
+    monkeypatch.setattr(wsj, "_SETTLE_SECONDS", 0.05)
+
+    def guard(context, page, url):
+        context.route("**/*", lambda route: route.abort())
+
+        def answer(route):
+            observed.append(route.request.headers)
+            route.fulfill(status=200, content_type="text/html", body=document(count=12))
+
+        page.route(url, answer)
+        return lambda: None
+
+    monkeypatch.setattr(wsj, "_guard", guard)
+    try:
+        result = wsj.render(URL)
+    except article.Article2MdError as exc:
+        if "requires Chromium" in str(exc):
+            pytest.skip("Playwright Chromium is not installed")
+        raise
+    assert result["url"] == URL
+    assert len(observed) == 1
+    assert observed[0]["referer"] == article._WSJ_REFERRER
+    assert "Chrome/" in observed[0]["user-agent"]
+    assert "HeadlessChrome/" not in observed[0]["user-agent"]
 
 
 def test_waits_for_full_text_and_uses_the_shared_markdown_extractor(page):

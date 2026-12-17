@@ -231,13 +231,21 @@ def render(url):
         validate_url("https://" + host)
     try:
         with sync_playwright() as pw:
-            # Headless sessions received the publisher's bot check in testing.
-            # This browser and its context are disposable and use no extension.
-            browser = pw.chromium.launch(channel="chromium", headless=False)
+            # Use the browser's own platform and version in a desktop user agent.
+            # The unmodified headless user agent received a publisher check.
+            browser = pw.chromium.launch(channel="chromium", headless=True)
             try:
+                session = browser.new_browser_cdp_session()
+                try:
+                    user_agent = session.send("Browser.getVersion")["userAgent"].replace(
+                        "HeadlessChrome/", "Chrome/"
+                    )
+                finally:
+                    session.detach()
                 context = browser.new_context(
                     service_workers="block", accept_downloads=False,
                     extra_http_headers={"Referer": _WSJ_REFERRER},
+                    user_agent=user_agent,
                 )
                 page = context.new_page()
                 stop_intercepting = _guard(context, page, article_url)
@@ -253,8 +261,6 @@ def render(url):
     except Error as exc:
         if "Executable doesn't exist" in str(exc):
             raise Article2MdError("wsj_referrer requires Chromium. Run playwright install chromium") from exc
-        if "XServer" in str(exc) or "DISPLAY" in str(exc):
-            raise Article2MdError("wsj_referrer needs a display for its Chromium session") from exc
         raise Article2MdError("WSJ browser could not open the requested article") from exc
 
 
