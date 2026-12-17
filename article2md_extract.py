@@ -6,11 +6,13 @@ object on stdout.
 """
 
 import codecs
+import copy
 import contextlib
 import io
 import json
 import re
 import sys
+import unicodedata
 import warnings
 from datetime import datetime, timezone
 from email.message import Message
@@ -1667,11 +1669,197 @@ def _drop_closing_furniture(body, author=None, site=None):
     )
 
 
+def _wapo_same_article(address, requested_url):
+    """Verify an absolute or publisher-relative address before using its data."""
+    if not isinstance(address, str) or not address.strip():
+        return False
+    try:
+        expected = urlsplit(requested_url)
+        found = urlsplit(urljoin(requested_url, address))
+        return (
+            expected.scheme == found.scheme == "https"
+            and expected.netloc.lower() in {"washingtonpost.com", "www.washingtonpost.com"}
+            and found.netloc.lower() in {"washingtonpost.com", "www.washingtonpost.com"}
+            and found.path.rstrip("/") == expected.path.rstrip("/")
+            and (not found.query or found.query == expected.query)
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def _wapo_plain_comparison(value):
+    """Compare article words through Markdown's link and punctuation changes."""
+    value = value or ""
+    kept, index = [], 0
+    while index < len(value):
+        if value[index:index + 2] == "](":
+            end, depth = index + 2, 1
+            while end < len(value) and depth:
+                if value[end] == "\\" and end + 1 < len(value):
+                    end += 2
+                    continue
+                if value[end] == "(":
+                    depth += 1
+                elif value[end] == ")":
+                    depth -= 1
+                end += 1
+            if not depth:
+                kept.append("]")
+                index = end
+                continue
+        kept.append(value[index])
+        index += 1
+    value = unicodedata.normalize("NFKC", "".join(kept)).casefold()
+    return "".join(char for char in value if char.isalnum())
+
+
+def _wapo_article_tree(tree, requested_url, lxml_html):
+    """Build an article from the Post's ID-checked, unrestricted page data."""
+    canonical = tree.xpath("/html/head/link[@rel='canonical']/@href")
+    scripts = tree.xpath("//script[@id='__NEXT_DATA__']/text()")
+    if len(canonical) != 1 or not _wapo_same_article(canonical[0], requested_url) or len(scripts) != 1:
+        raise ValueError("the Washington Post page did not identify the requested article")
+    try:
+        data = json.loads(scripts[0])["props"]["pageProps"]["globalContent"]
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("the Washington Post page did not contain verifiable article data") from None
+    if (not isinstance(data, dict) or data.get("type") != "story"
+            or not isinstance(data.get("_id"), str) or not data["_id"]
+            or not _wapo_same_article(data.get("canonical_url"), requested_url)):
+        raise ValueError("the Washington Post page did not identify the requested article")
+    if data.get("restricted") is True:
+        raise ValueError("the Washington Post returned a restricted article preview")
+    if data.get("restricted") is not False:
+        raise ValueError("the Washington Post did not say whether the article was restricted")
+    elements = data.get("content_elements")
+    if not isinstance(elements, list) or not elements:
+        raise ValueError("the Washington Post page contained no article content")
+
+    root = lxml_html.Element("html")
+    head = tree.find("head")
+    if head is None:
+        raise ValueError("the Washington Post page did not contain article metadata")
+    root.append(copy.deepcopy(head))
+    body = lxml_html.Element("body")
+    root.append(body)
+    main = lxml_html.Element("main")
+    body.append(main)
+    article = lxml_html.Element("article")
+    main.append(article)
+    header = lxml_html.Element("header")
+    article.append(header)
+    headings = tree.xpath("//h1")
+    if len(headings) == 1:
+        header.append(copy.deepcopy(headings[0]))
+    elif isinstance(data.get("headlines"), dict) and isinstance(data["headlines"].get("basic"), str):
+        title = lxml_html.Element("h1")
+        title.text = data["headlines"]["basic"]
+        header.append(title)
+    subheadings = tree.xpath('//*[@data-testid="subheadline"]')
+    if len(subheadings) == 1:
+        header.append(copy.deepcopy(subheadings[0]))
+
+    expected, omitted, missing_images = [], 0, 0
+
+    def append_text(tag, value):
+        if not isinstance(value, str):
+            raise ValueError("the Washington Post returned invalid article text")
+        try:
+            fragment = lxml_html.fragment_fromstring(value, create_parent="div")
+        except (ValueError, TypeError, lxml_html.etree.LxmlError):
+            raise ValueError("the Washington Post returned invalid article text") from None
+        for unwanted in fragment.xpath(".//script|.//style|.//iframe|.//form|.//object|.//embed"):
+            unwanted.drop_tree()
+        for link in fragment.xpath(".//a[@href]"):
+            href = link.get("href")
+            try:
+                target = urlsplit(urljoin(requested_url, href))
+                safe = (not any(ord(char) < 32 or ord(char) == 127 for char in href)
+                        and target.scheme in {"http", "https"} and bool(target.hostname)
+                        and not target.username and not target.password)
+            except (TypeError, ValueError):
+                safe = False
+            if not safe:
+                del link.attrib["href"]
+        node = lxml_html.Element(tag)
+        node.text = fragment.text
+        for child in list(fragment):
+            node.append(child)
+        article.append(node)
+        words = " ".join(node.itertext())
+        if _wapo_plain_comparison(words):
+            expected.append(words)
+
+    for element in elements:
+        if not isinstance(element, dict):
+            raise ValueError("the Washington Post returned invalid article data")
+        kind = element.get("type")
+        if kind == "text":
+            append_text("p", element.get("content"))
+        elif kind == "header":
+            level = element.get("level")
+            append_text("h" + str(level if type(level) is int and 2 <= level <= 4 else 2),
+                        element.get("content"))
+        elif kind == "image":
+            address = element.get("url")
+            try:
+                parts = urlsplit(address)
+                valid = parts.scheme in {"http", "https"} and bool(parts.hostname) and not parts.username and not parts.password
+            except (TypeError, ValueError):
+                valid = False
+            if not valid:
+                missing_images += 1
+                continue
+            figure = lxml_html.Element("figure")
+            image = lxml_html.Element("img", src=address)
+            if isinstance(element.get("alt_text"), str):
+                image.set("alt", element["alt_text"])
+            figure.append(image)
+            caption = element.get("caption") or element.get("credits_caption_display")
+            if isinstance(caption, str) and caption.strip():
+                text = lxml_html.Element("figcaption")
+                text.text = caption
+                figure.append(text)
+            article.append(figure)
+        elif kind in {"inline-ad", "rail-ad", "subscribe-cta"}:
+            continue
+        elif kind == "custom_embed" and element.get("subtype") == "magnet":
+            continue
+        elif (kind == "link_list" and isinstance(element.get("title"), str)
+              and re.search(r"^\s*(?:sign up|subscribe)\b.*\bnewsletter\b", element["title"], re.I)):
+            continue
+        elif kind == "oembed_response":
+            raw = element.get("raw_oembed")
+            if isinstance(raw, dict) and isinstance(raw.get("html"), str) and raw["html"].strip():
+                append_text("blockquote", raw["html"])
+            else:
+                omitted += 1
+        else:
+            omitted += 1
+    if not expected:
+        raise ValueError("the Washington Post page contained no article text")
+    notes = []
+    if missing_images:
+        notes.append(f"Left out of the text: {missing_images} picture(s) without a usable image link.")
+    if omitted:
+        notes.append(f"The publisher included {omitted} embedded element(s) that were not included in the text.")
+    credits = data.get("credits") if isinstance(data.get("credits"), dict) else {}
+    bylines = credits.get("by") if isinstance(credits.get("by"), list) else []
+    authors = [entry.get("name").strip() for entry in bylines
+               if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+               and entry["name"].strip()]
+    published = _normalise_publication_date(data.get("first_publish_date"))
+    if not published:
+        published = _normalise_publication_date(data.get("publish_date"))
+    return root, expected, notes, "; ".join(authors), published
+
+
 def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadata=None,
-             inspect_snapshot=False, wsj_direct=False):
+             inspect_snapshot=False, wsj_direct=False, wapo_direct=False):
     """Use the same text and picture rules for a saved page and a rendered FT article."""
     is_ft = ft_metadata is not None
-    source = "ft_app" if is_ft else ("Wall Street Journal" if wsj_direct else "archive.is")
+    source = ("ft_app" if is_ft else "Wall Street Journal" if wsj_direct
+              else "Washington Post" if wapo_direct else "archive.is")
     try:
         from lxml import etree
         from lxml import html as lxml_html
@@ -1696,6 +1884,7 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
     evidence_url = archived_url
     preview = False
     details = {}
+    expected_wapo, wapo_notes, wapo_author, wapo_published = [], [], "", None
     if not is_ft:
         title, sample, challenge_markup = _page_signals(tree)
         saved = _saved_page(tree, archived_url)
@@ -1716,9 +1905,9 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
             ),
         )
         if status:
-            if wsj_direct:
+            if wsj_direct or wapo_direct:
                 description = "a human-check page" if status == "human_check" else "an error page"
-                message = f"the Wall Street Journal returned {description} instead of an article"
+                message = f"the {source} returned {description} instead of an article"
             return {"status": status, "error": message, **details}
         if wsj_direct:
             try:
@@ -1738,7 +1927,15 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                 return {"status": "error_page", "error": (
                     "the Wall Street Journal page did not identify the requested article"
                 )}
-        preview = _possible_preview(tree)
+        if wapo_direct:
+            try:
+                tree, expected_wapo, wapo_notes, wapo_author, wapo_published = _wapo_article_tree(
+                    tree, requested_url, lxml_html
+                )
+            except ValueError as exc:
+                return {"status": "error_page", "error": str(exc)}
+        else:
+            preview = _possible_preview(tree)
 
     page_title = " ".join(" ".join(tree.xpath("//head/title//text()")).split())
     pictures = _prepare_page(tree, archived_url, is_ft=is_ft)
@@ -1797,9 +1994,13 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
             )
             if not article_metadata["author"]:
                 article_metadata["author"] = _byline_author(tree)
-    notes = []
+            if wapo_direct:
+                article_metadata["site"] = "The Washington Post"
+                if wapo_author:
+                    article_metadata["author"] = wapo_author
+    notes = list(wapo_notes)
     if body:
-        notes = _left_out_pictures(body, pictures)
+        notes.extend(_left_out_pictures(body, pictures))
         if preview:
             notes.append(
                 "Possible article preview: the page marks the article as paid and "
@@ -1819,10 +2020,21 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         short = _short_text_note(body, is_ft=is_ft)
         if short:
             notes.append(short)
+    if wapo_direct:
+        combined = _wapo_plain_comparison(body)
+        cursor = 0
+        for text in expected_wapo:
+            expected = _wapo_plain_comparison(text)
+            position = combined.find(expected, cursor)
+            if position < 0:
+                return {"status": "error_page", "error": (
+                    "the Washington Post article could not be extracted without dropping text"
+                )}
+            cursor = position + len(expected)
     if metadata_verified and not is_ft:
         article_metadata["published"] = _article_published_date(
             tree, evidence_url, requested_url
-        )
+        ) or wapo_published
     archive_source = None if is_ft else _archive_source_url(evidence_url)
     return {
         **details,
@@ -1860,6 +2072,7 @@ def main():
             ft_metadata=request.get("ft_metadata"),
             inspect_snapshot=request.get("inspect_snapshot", False),
             wsj_direct=request.get("wsj_direct", False),
+            wapo_direct=request.get("wapo_direct", False),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
         print(f"invalid extractor request: {type(e).__name__}", file=sys.stderr)

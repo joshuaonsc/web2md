@@ -425,7 +425,7 @@ def _article_label(url):
 
 
 async def article_to_markdown(
-    url: str, vault: Literal["archive.is", "ft_app", "wsj_referrer"] = article2md.DEFAULT_VAULT,
+    url: str, vault: Literal["archive.is", "ft_app", "wsj_referrer", "wapo_crawler"] = article2md.DEFAULT_VAULT,
     snapshot: str = article2md.DEFAULT_SNAPSHOT,
 ) -> str:
     """Convert one article to Markdown from the selected source.
@@ -439,11 +439,12 @@ async def article_to_markdown(
             directly with a news-aggregator referrer, then renders it in a
             fresh, visible Chromium session if the HTTP response is blocked
             or appears to be a preview. Browser rendering needs a display.
-            A publisher check may still block it. Sources do not switch
-            automatically.
+            `wapo_crawler` reads a Washington Post article directly with
+            the crawler headers identified by BPC. A publisher check may
+            still block a direct source. Sources do not switch automatically.
         snapshot: For archive.is, use newest (default), latest_readable to
             check up to three copies newest first, or an exact 14-digit UTC
-            timestamp (YYYYMMDDhhmmss). Omit for ft_app and wsj_referrer.
+            timestamp (YYYYMMDDhhmmss). Omit for direct publisher sources.
 
     The tool returns Markdown with article metadata, retrieval notes, a
     processing log, and the total result size. Article calls are serialized.

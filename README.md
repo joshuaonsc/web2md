@@ -2,7 +2,7 @@
 
 Web pages to Markdown, for archiving or LLM ingestion. Each converter works from the command line and as a tool on the project's MCP server, so an assistant such as Claude can run it on demand.
 
-web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** returns an article’s text and metadata as Markdown. It reads a saved copy from `archive.is` by default, the Financial Times web app with `ft_app`, or the Wall Street Journal directly with `wsj_referrer`. Neither converter needs a Reddit account, API key, or OAuth setup.
+web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** returns an article’s text and metadata as Markdown. It reads a saved copy from `archive.is` by default, the Financial Times web app with `ft_app`, the Wall Street Journal with `wsj_referrer`, or the Washington Post with `wapo_crawler`. Neither converter needs a Reddit account, API key, or OAuth setup.
 
 [DESIGN.md](DESIGN.md) records why it is built the way it is: the constraints, each design decision with the commits that carry it, a sample result, and the trials that led to them.
 
@@ -58,7 +58,7 @@ Quote the URL to prevent shell interpretation of special characters. The script 
 For an article page, use:
 
 ```bash
-python article2md.py URL [-o DIR] [--vault {archive.is,ft_app,wsj_referrer}] [--snapshot COPY]
+python article2md.py URL [-o DIR] [--vault {archive.is,ft_app,wsj_referrer,wapo_crawler}] [--snapshot COPY]
 python article2md.py "https://news.example.com/city/a-story" --snapshot latest_readable
 python article2md.py "https://www.ft.com/content/12345678-90ab-4cde-8f01-234567890abc" --vault ft_app
 ```
@@ -70,9 +70,10 @@ Both the CLI and `article_to_markdown` read exactly one source per call.
 | `archive.is` (default) | One saved copy selected by `snapshot`. |
 | `ft_app` | The article in the Financial Times web app, in a fresh signed-out Chromium session. |
 | `wsj_referrer` | A direct WSJ request with the news-aggregator referrer identified by BPC. |
+| `wapo_crawler` | A direct Washington Post request with the crawler headers identified by BPC. |
 
 Choose an archive copy with `--snapshot` on the CLI or `snapshot` on
-`article_to_markdown`. Omit it for `ft_app` and `wsj_referrer`.
+`article_to_markdown`. Omit it for direct publisher sources.
 
 | `snapshot` | What the tool does |
 | --- | --- |
@@ -106,6 +107,14 @@ every article is complete. A failure does not switch to the archive.
 The project instructions select `wsj_referrer` for WSJ links unless another
 source is requested. The CLI and MCP defaults remain `archive.is` when the
 vault argument is omitted.
+
+`wapo_crawler` reads a Washington Post article directly using BPC's Googlebot
+user agent, Google referrer and `X-Forwarded-For` header. It extracts the
+publisher's verified, unrestricted article data and reports a restricted
+preview or a publisher check as an error. The request does not need a browser,
+an installed extension or a saved archive copy. The project instructions
+select this source for Post links unless another source is requested. A
+failure does not automatically switch to the archive.
 
 For `ft_app`, supply an HTTP or HTTPS address on `ft.com`, `www.ft.com`
 or `app.ft.com` with the path `/content/<UUID>`. Only the article ID goes
