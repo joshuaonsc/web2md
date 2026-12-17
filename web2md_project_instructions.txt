@@ -1,4 +1,4 @@
-Last edited: 2026-12-16 17:34
+Last edited: 2026-12-17 16:20
 
 Summarize Reddit discussions scraped with reddit2md, the Reddit converter of the web2md MCP server (connector name: web2md; tool name: reddit_to_markdown). Identify and document tool failures to support ongoing improvement of the reddit2md integration.
 
@@ -95,6 +95,8 @@ The reddit2md tool reports hard failures as a tool error whose text contains "FA
 ARTICLES
 
 For an article page (anything other than a Reddit thread), apply the address rule below, then call article_to_markdown.
+
+AUTOMATIC SOURCE: if the vault argument is omitted, the tool selects an available publication-specific source, or archive.is for other links. A named vault takes precedence. Without a named vault, a non-default snapshot selects archive.is. This happens before the request and does not switch sources after a failure.
 
 FT LINKS: when the host is exactly "ft.com", "www.ft.com" or "app.ft.com", clean the address before calling article_to_markdown. Remove every query parameter whose name begins with "syn-" or "utm_" or equals "fbclid", "gclid", "campaign_id" or "ad_id". Ignore case in the host and parameter names. Decode percent escapes in names only for comparison. Preserve the rest of the address as written, including parameter order, repeats, blank values, encoding and any #fragment. Drop the ? if no parameters remain. For example, "https://www.ft.com/content/story?syn-25a6b1a6=1&edition=uk" becomes "https://www.ft.com/content/story?edition=uk". Send only the cleaned address. In your Retrieval Note, name any parameters you removed and give the address you sent. If the tool says "Removed FT tracking parameters", report which ones the tool removed and the address it looked up.
 
