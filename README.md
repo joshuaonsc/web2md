@@ -2,7 +2,7 @@
 
 Web pages to Markdown, for archiving or LLM ingestion. Each converter works from the command line and as a tool on the project's MCP server, so an assistant such as Claude can run it on demand.
 
-web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** returns an article’s text and metadata as Markdown. It reads a saved copy from `archive.is` by default, the Financial Times web app with `ft_app`, the Wall Street Journal with `wsj_referrer`, or the Washington Post with `wapo_crawler`. Neither converter needs a Reddit account, API key, or OAuth setup.
+web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **article2md** returns an article’s text and metadata as Markdown. It can read saved copies and direct publisher sources, with a selectable source per call. Neither converter needs a Reddit account, API key, or OAuth setup.
 
 [DESIGN.md](DESIGN.md) records why it is built the way it is: the constraints, each design decision with the commits that carry it, a sample result, and the trials that led to them.
 

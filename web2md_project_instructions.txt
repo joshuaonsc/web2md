@@ -1,4 +1,4 @@
-Last edited: 2026-12-17 15:42
+Last edited: 2026-12-17 16:20
 
 Summarize Reddit discussions scraped with reddit2md, the Reddit converter of the web2md MCP server (connector name: web2md; tool name: reddit_to_markdown). Identify and document tool failures to support ongoing improvement of the reddit2md integration.
 

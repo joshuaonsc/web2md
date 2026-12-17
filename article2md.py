@@ -1242,7 +1242,7 @@ def parse_args():
         "--vault",
         default=DEFAULT_VAULT,
         choices=SUPPORTED_VAULTS,
-        help="article source (default: archive.is, ft_app for FT, wsj_referrer for WSJ, wapo_crawler for the Post)",
+        help="article source (see supported choices)",
     )
     parser.add_argument(
         "--snapshot", default=DEFAULT_SNAPSHOT, metavar="COPY",

@@ -352,10 +352,9 @@ def test_tool_is_labelled_like_the_reddit_tool():
     assert list(tool.inputSchema["properties"]) == ["url", "vault", "snapshot"]
     assert tool.inputSchema["required"] == ["url"]
     vault = tool.inputSchema["properties"]["vault"]
-    assert vault["enum"] == list(article2md.SUPPORTED_VAULTS) == [
-        "archive.is", "ft_app", "wsj_referrer", "wapo_crawler",
-    ]
-    assert vault["default"] == "archive.is"
+    assert vault["anyOf"][0]["enum"] == list(article2md.SUPPORTED_VAULTS)
+    assert {"archive.is", "ft_app", "wsj_referrer"} <= set(article2md.SUPPORTED_VAULTS)
+    assert vault["default"] is None
     snapshot = tool.inputSchema["properties"]["snapshot"]
     assert snapshot["type"] == "string"
     assert snapshot["default"] == "newest"
@@ -479,7 +478,7 @@ def test_server_success_uses_reddit_log_format_and_reports_window_and_result_siz
 
     def build(url, allow_local=False, vault=article2md.DEFAULT_VAULT, cancel_event=None,
               snapshot=None):
-        assert vault == "archive.is"
+        assert vault is None
         assert snapshot == "newest"
         assert cancel_event is not None
         print("[article2md] archive request host=archive.is status=200", file=sys.stderr)

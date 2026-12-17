@@ -414,6 +414,7 @@ async def reddit_to_markdown(
 
 _ARTICLE_TITLE = "Article to Markdown"
 _ARTICLE_MAX_RESULT_CHARS = article2md._MAX_TOOL_RESULT_CHARS
+_ARTICLE_VAULT = Literal[article2md.SUPPORTED_VAULTS]
 
 
 def _article_label(url):
@@ -425,7 +426,7 @@ def _article_label(url):
 
 
 async def article_to_markdown(
-    url: str, vault: Literal["archive.is", "ft_app", "wsj_referrer", "wapo_crawler"] = article2md.DEFAULT_VAULT,
+    url: str, vault: _ARTICLE_VAULT | None = None,
     snapshot: str = article2md.DEFAULT_SNAPSHOT,
 ) -> str:
     """Convert one article to Markdown from the selected source.
