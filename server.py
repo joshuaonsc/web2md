@@ -439,12 +439,14 @@ async def article_to_markdown(
             directly with a news-aggregator referrer, then renders it in a
             fresh, visible Chromium session if the HTTP response is blocked
             or appears to be a preview. Browser rendering needs a display.
-            `wapo_crawler` reads a Washington Post article directly with
-            the crawler headers identified by BPC. A publisher check may
-            still block a direct source. Sources do not switch automatically.
+            A publisher check may still block it. Sources do not switch
+            automatically.
         snapshot: For archive.is, use newest (default), latest_readable to
             check up to three copies newest first, or an exact 14-digit UTC
             timestamp (YYYYMMDDhhmmss). Omit for direct publisher sources.
+
+    `wapo_crawler` reads a Washington Post article directly with the crawler
+    headers identified by BPC. A publisher check may still block it.
 
     The tool returns Markdown with article metadata, retrieval notes, a
     processing log, and the total result size. Article calls are serialized.

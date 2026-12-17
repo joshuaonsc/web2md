@@ -964,7 +964,6 @@ Live pages are loaded sparingly and one at a time.
 - What to do with a result larger than the client's limit (5.14).
 
 [archive.is]: https://archive.is/
-[524f4fe]: https://github.com/joshuaonsc/web2md/commit/524f4fe9f96a4fbbddd1641f9bb243dca7688b43
 [82e3590]: https://github.com/joshuaonsc/web2md/commit/82e35901f7e54e33c0acc9ba454669906697343f
 [004aedb]: https://github.com/joshuaonsc/web2md/commit/004aedbe3683112d46c3e1aa5cf5a8bd6b60c1b3
 [cefa64d]: https://github.com/joshuaonsc/web2md/commit/cefa64d6224c7db7138e05c26282c3e72ca1a31d
@@ -1007,3 +1006,4 @@ Live pages are loaded sparingly and one at a time.
 [557920d]: https://github.com/joshuaonsc/web2md/commit/557920dafe4dd1c433f8532d03fbd9a2036022c8
 [6fa49c9]: https://github.com/joshuaonsc/web2md/commit/6fa49c963ca0e09ec40679fea6f02e6302a4affe
 [9e7f4c4]: https://github.com/joshuaonsc/web2md/commit/9e7f4c4648644a570efa76655c7dbc941e2fe3d1
+[524f4fe]: https://github.com/joshuaonsc/web2md/commit/524f4fe9f96a4fbbddd1641f9bb243dca7688b43
