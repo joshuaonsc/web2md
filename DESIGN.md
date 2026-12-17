@@ -776,8 +776,9 @@ requests. Its ordinary WSJ handler does not provide a separate article URL.
 The reader reported that the article opened in their usual Chrome profile
 without signing in; that profile might carry site state. The first direct
 Python requests returned HTTP 401, and browser-compatible HTTP responses
-held only the public snippet. Headless Chromium also received a check. An
-earlier browser trial had failed to send the referrer on the navigation.
+held only the public snippet. Early headless Chromium trials also received
+a check. One earlier browser trial had failed to send the referrer on the
+navigation.
 
 With the referrer on the initial navigation, a fresh, visible Chromium
 session loaded the article in a signed-out context. The initial HTML still
@@ -788,14 +789,16 @@ author, date and article text. The reader's article had 11 visible article
 paragraphs, all of which appeared in the shared extractor's Markdown. This
 is evidence for the tested articles, not a guarantee for every WSJ page.
 
-The `wsj_referrer` source first makes a direct HTTP request with the BPC
-referrer. On a blocked response, known check, empty body or likely preview,
-it renders the same WSJ article in a fresh Chromium session. The browser
-needs a graphical display and can be visible. It uses neither an extension
-nor the user's browser profile or cookies. A publisher check, changed layout
-or unavailable display can still stop the read. It does not switch to an
-archive. The project instructions choose this source for WSJ links unless
-the reader asks for another; the tool and CLI default remain archive.is.
+The earlier implementation tried direct HTTP before visible Chromium. That
+HTTP request returned 401 for each of the seven articles tested. A later
+headless trial used the browser's own platform and version in a desktop user
+agent, removing the `HeadlessChrome` token, and retrieved all seven articles
+without a display. The reader chose to remove the preliminary HTTP attempt.
+`wsj_referrer` now goes directly to a fresh headless Chromium session. It
+uses neither an extension nor the user's browser profile or cookies. A
+publisher check or changed layout can still stop the read. It does not switch
+to an archive. The project instructions choose this source for WSJ links
+unless the reader asks for another; the tool and CLI default remain archive.is.
 
 Browser requests are restricted to the publisher hosts and resources needed
 to render, and a redirect is checked before it is followed. A move between
@@ -809,7 +812,7 @@ passing the page to the existing Markdown and picture extractor. Existing
 time, size, cancellation and one-article-at-a-time limits still apply.
 Offline tests use made-up pages, including previews and unsafe redirects.
 
-Commits: [`004aedb`][004aedb], [`82e3590`][82e3590].
+Commits: [`004aedb`][004aedb], [`82e3590`][82e3590], [`8743c8a`][8743c8a].
 
 ## 6. Testing
 
@@ -932,6 +935,7 @@ Live pages are loaded sparingly and one at a time.
 - What to do with a result larger than the client's limit (5.14).
 
 [archive.is]: https://archive.is/
+[8743c8a]: https://github.com/joshuaonsc/web2md/commit/8743c8a80e9ecc75feaee8a8ec1e992bfa49ccd3
 [82e3590]: https://github.com/joshuaonsc/web2md/commit/82e35901f7e54e33c0acc9ba454669906697343f
 [004aedb]: https://github.com/joshuaonsc/web2md/commit/004aedbe3683112d46c3e1aa5cf5a8bd6b60c1b3
 [cefa64d]: https://github.com/joshuaonsc/web2md/commit/cefa64d6224c7db7138e05c26282c3e72ca1a31d
