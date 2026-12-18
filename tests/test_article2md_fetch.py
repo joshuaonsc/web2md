@@ -928,7 +928,7 @@ def test_real_trafilatura_fixture_preserves_picture_and_caption_on_normal_path()
     assert blocks[image_position + 1] == "Valley at dawn."
     assert "![" not in result["body"]
     assert result["metadata"] == {
-        "title": "A Story", "author": "A Writer", "site": "Example News",
+        "title": "A Story", "author": "A. Writer", "site": "Example News",
         "published": "2026-01-02",
     }
     assert result["metadata_verified"] is True

@@ -11,6 +11,7 @@ import io
 import json
 import re
 import sys
+import unicodedata
 import warnings
 from datetime import datetime, timezone
 from email.message import Message
@@ -418,18 +419,33 @@ def _snapshot_details(tree, archived_url, requested_url):
     return {"stamp": stamp, "prior": prior}
 
 
-def _possible_preview(tree):
+def _possible_preview(tree, requested_url=None):
     """Measure article prose before the extractor mixes in surrounding text."""
-    if not any(
+    paid_meta = any(
         (meta.get("name") or meta.get("property") or "").lower()
         in {"article.access", "cxenseparse:wsj-access"}
         and (meta.get("content") or "").strip().lower() == "paid"
         for meta in tree.iter("meta")
-    ):
-        return False
-    paragraphs = tree.xpath("//article//p[@data-type='paragraph']") or tree.xpath(
-        "//article//p[not(ancestor::aside or ancestor::figure or ancestor::nav)]"
     )
+    access_values = set()
+    if _host(requested_url) == "nytimes.com":
+        access_values = {
+            node["isAccessibleForFree"]
+            for node in _structured_articles(tree, requested_url)
+            if type(node.get("isAccessibleForFree")) is bool
+        }
+    times_paid = access_values == {False}
+    if not paid_meta and not times_paid:
+        return False
+    if times_paid:
+        paragraphs = tree.xpath(
+            "//article//section[@name='articleBody']//p"
+            "[not(ancestor::aside or ancestor::figure or ancestor::nav)]"
+        )
+    else:
+        paragraphs = tree.xpath("//article//p[@data-type='paragraph']") or tree.xpath(
+            "//article//p[not(ancestor::aside or ancestor::figure or ancestor::nav)]"
+        )
     prose = []
     for paragraph in paragraphs:
         words = paragraph.xpath(
@@ -550,7 +566,104 @@ def _whole_title(title, page_title):
     return title
 
 
-def _metadata(metadata, requested_url, archived_url=None, page_title=None):
+def _structured_articles(tree, requested_url):
+    """Yield structured article data whose addresses identify the requested page."""
+    if not requested_url:
+        return
+    try:
+        expected = urlsplit(requested_url)
+        expected_port = expected.port
+    except (TypeError, ValueError):
+        return
+    for script in tree.xpath("/html/head/script[@type]"):
+        if (script.get("type") or "").split(";", 1)[0].strip().casefold() != "application/ld+json":
+            continue
+        try:
+            data = json.loads(script.text or "")
+        except (TypeError, ValueError, RecursionError):
+            continue
+        nodes = data if isinstance(data, list) else [data]
+        if isinstance(data, dict) and isinstance(data.get("@graph"), list):
+            nodes = [*nodes, *data["@graph"]]
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            types = node.get("@type")
+            types = types if isinstance(types, list) else [types]
+            if not any(t in {"Article", "NewsArticle", "ReportageNewsArticle"} for t in types if isinstance(t, str)):
+                continue
+            addresses = [node.get("url"), node.get("@id"), node.get("mainEntityOfPage")]
+            identities = []
+            for address in addresses:
+                if isinstance(address, dict):
+                    address = address.get("@id") or address.get("url")
+                if not isinstance(address, str) or not address.strip():
+                    continue
+                try:
+                    absolute = urljoin(requested_url, address)
+                    found = urlsplit(absolute)
+                    identities.append(
+                        found.scheme in {"http", "https"} and not found.username
+                        and not found.password and found.port == expected_port
+                        and _same_page(absolute, requested_url)
+                    )
+                except ValueError:
+                    identities.append(False)
+            if identities and all(identities):
+                yield node
+
+
+def _structured_author_candidates(tree, requested_url):
+    """Yield bylines only from structured article data for the requested page."""
+    for node in _structured_articles(tree, requested_url):
+        people = node.get("author")
+        people = people if isinstance(people, list) else [people]
+        names = []
+        for person in people:
+            if isinstance(person, dict):
+                kind = person.get("@type")
+                kind = kind if isinstance(kind, list) else [kind]
+                if any(kind) and "Person" not in kind:
+                    break
+                person = person.get("name")
+            if not isinstance(person, str) or not person.strip():
+                break
+            names.append(" ".join(person.split()))
+        else:
+            if names:
+                yield "; ".join(names)
+
+
+def _author_punctuation(tree, author, requested_url=None):
+    """Keep an agreeing publisher's author spelling when normalization lost punctuation."""
+    if tree is None or not author:
+        return author
+    candidates = {
+        " ".join((meta.get("content") or "").split())
+        for meta in tree.xpath("/html/head/meta[@name]")
+        if (meta.get("name") or "").strip().casefold() == "author"
+        and (meta.get("content") or "").strip()
+    }
+    candidates.update(_structured_author_candidates(tree, requested_url))
+    if len(candidates) != 1:
+        return author
+    (candidate,) = candidates
+    if len(candidate) > _MAX_BYLINE_CHARS or not all(
+        char.isalnum() or char.isspace() or unicodedata.category(char).startswith("M")
+        or char in ".,'’‘-‐‑–—;&"
+        for char in candidate
+    ):
+        return author
+
+    def letters(value):
+        normalized = unicodedata.normalize("NFKC", value).casefold()
+        return "".join(char for char in normalized if char.isalnum())
+
+    key = letters(author)
+    return candidate if key and letters(candidate) == key else author
+
+
+def _metadata(metadata, requested_url, archived_url=None, page_title=None, *, tree=None):
     """The article's details, when they are tied to the address asked for.
 
     Either the page names a source on that host, or the copy's own address
@@ -578,7 +691,9 @@ def _metadata(metadata, requested_url, archived_url=None, page_title=None):
         )
     return {
         "title": _whole_title(_plain(getattr(metadata, "title", None)), page_title),
-        "author": _plain(getattr(metadata, "author", None)),
+        "author": _author_punctuation(
+            tree, _plain(getattr(metadata, "author", None)), requested_url
+        ),
         "site": site,
         "published": None,
     }, True
@@ -1741,6 +1856,8 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         preview = _possible_preview(tree)
 
     page_title = " ".join(" ".join(tree.xpath("//head/title//text()")).split())
+    if not is_ft and not preview and _host(requested_url) == "nytimes.com":
+        preview = _possible_preview(tree, requested_url)
     pictures = _prepare_page(tree, archived_url, is_ft=is_ft)
 
     stdout_capture, stderr_capture = io.StringIO(), io.StringIO()
@@ -1789,7 +1906,7 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         metadata_verified = True
     else:
         article_metadata, metadata_verified = _metadata(
-            metadata, requested_url, evidence_url, page_title
+            metadata, requested_url, evidence_url, page_title, tree=tree
         )
         if metadata_verified:
             article_metadata["title"] = (
