@@ -16,6 +16,7 @@ import unicodedata
 import warnings
 from datetime import datetime, timezone
 from email.message import Message
+from html import escape as _escape_html
 from urllib.parse import quote, urljoin, urlsplit
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
 
@@ -1759,9 +1760,10 @@ def _wapo_article_tree(tree, requested_url, lxml_html):
     if len(subheadings) == 1:
         header.append(copy.deepcopy(subheadings[0]))
 
-    expected, omitted, missing_images = [], 0, 0
+    expected, omitted, missing_images, source_text_count = [], 0, 0, 0
 
-    def append_text(tag, value):
+    def append_text(tag, value, *, caption=False):
+        nonlocal source_text_count
         if not isinstance(value, str):
             raise ValueError("the Washington Post returned invalid article text")
         try:
@@ -1789,6 +1791,8 @@ def _wapo_article_tree(tree, requested_url, lxml_html):
         words = " ".join(node.itertext())
         if _wapo_plain_comparison(words):
             expected.append(words)
+            if not caption:
+                source_text_count += 1
 
     for element in elements:
         if not isinstance(element, dict):
@@ -1809,6 +1813,9 @@ def _wapo_article_tree(tree, requested_url, lxml_html):
                 valid = False
             if not valid:
                 missing_images += 1
+                caption = element.get("caption") or element.get("credits_caption_display")
+                if isinstance(caption, str) and caption.strip():
+                    append_text("p", _escape_html(caption), caption=True)
                 continue
             figure = lxml_html.Element("figure")
             image = lxml_html.Element("img", src=address)
@@ -1836,7 +1843,7 @@ def _wapo_article_tree(tree, requested_url, lxml_html):
                 omitted += 1
         else:
             omitted += 1
-    if not expected:
+    if not source_text_count:
         raise ValueError("the Washington Post page contained no article text")
     notes = []
     if missing_images:

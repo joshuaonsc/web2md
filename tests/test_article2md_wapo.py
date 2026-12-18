@@ -213,6 +213,30 @@ def test_missing_image_and_unsupported_embed_are_reported(monkeypatch):
     assert "file:///secret" not in result["body"]
 
 
+@pytest.mark.parametrize("field", ["caption", "credits_caption_display"])
+@pytest.mark.parametrize("position", ["lead", "middle", "end"])
+def test_missing_image_keeps_its_caption_in_article_order(monkeypatch, field, position):
+    caption = "A map of the planned crossing & its route. Example credit."
+    picture = {"type": "image", "url": "file:///secret", field: caption}
+    content = [{"type": "text", "content": FIRST}, {"type": "text", "content": SECOND}]
+    content.insert({"lead": 0, "middle": 1, "end": 2}[position], picture)
+    responses(monkeypatch, FakeResponse(chunks=[page(content=content)]))
+    result = article.fetch_article(URL, vault="wapo_crawler")
+    expected = [FIRST, SECOND]
+    expected.insert({"lead": 0, "middle": 1, "end": 2}[position], caption)
+    indices = [result["body"].index(text) for text in expected]
+    assert indices == sorted(indices)
+    assert "file:///secret" not in result["body"]
+    assert any("without a usable image link" in note for note in result["notes"])
+
+
+def test_caption_without_article_text_is_not_an_article(monkeypatch):
+    content = [{"type": "image", "url": None, "caption": "A map of the planned crossing."}]
+    responses(monkeypatch, FakeResponse(chunks=[page(content=content)]))
+    with pytest.raises(article.Article2MdError, match="contained no article text"):
+        article.fetch_article(URL, vault="wapo_crawler")
+
+
 def test_embedded_post_keeps_its_words_and_link_without_running_scripts(monkeypatch):
     embed = {
         "type": "oembed_response", "raw_oembed": {"html": (
