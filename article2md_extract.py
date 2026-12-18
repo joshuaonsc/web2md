@@ -11,6 +11,7 @@ import io
 import json
 import re
 import sys
+import unicodedata
 import warnings
 from datetime import datetime, timezone
 from email.message import Message
@@ -550,7 +551,35 @@ def _whole_title(title, page_title):
     return title
 
 
-def _metadata(metadata, requested_url, archived_url=None, page_title=None):
+def _author_punctuation(tree, author):
+    """Keep an agreeing publisher's author spelling when normalization lost punctuation."""
+    if tree is None or not author:
+        return author
+    candidates = {
+        " ".join((meta.get("content") or "").split())
+        for meta in tree.xpath("/html/head/meta[@name]")
+        if (meta.get("name") or "").strip().casefold() == "author"
+        and (meta.get("content") or "").strip()
+    }
+    if len(candidates) != 1:
+        return author
+    (candidate,) = candidates
+    if len(candidate) > _MAX_BYLINE_CHARS or not all(
+        char.isalnum() or char.isspace() or unicodedata.category(char).startswith("M")
+        or char in ".,'’‘-‐‑–—;&"
+        for char in candidate
+    ):
+        return author
+
+    def letters(value):
+        normalized = unicodedata.normalize("NFKC", value).casefold()
+        return "".join(char for char in normalized if char.isalnum())
+
+    key = letters(author)
+    return candidate if key and letters(candidate) == key else author
+
+
+def _metadata(metadata, requested_url, archived_url=None, page_title=None, *, tree=None):
     """The article's details, when they are tied to the address asked for.
 
     Either the page names a source on that host, or the copy's own address
@@ -578,7 +607,7 @@ def _metadata(metadata, requested_url, archived_url=None, page_title=None):
         )
     return {
         "title": _whole_title(_plain(getattr(metadata, "title", None)), page_title),
-        "author": _plain(getattr(metadata, "author", None)),
+        "author": _author_punctuation(tree, _plain(getattr(metadata, "author", None))),
         "site": site,
         "published": None,
     }, True
@@ -1789,7 +1818,7 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         metadata_verified = True
     else:
         article_metadata, metadata_verified = _metadata(
-            metadata, requested_url, evidence_url, page_title
+            metadata, requested_url, evidence_url, page_title, tree=tree
         )
         if metadata_verified:
             article_metadata["title"] = (

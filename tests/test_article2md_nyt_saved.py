@@ -8,6 +8,7 @@ import json
 import socket
 
 import pytest
+from lxml import html
 
 pytest.importorskip("trafilatura")
 
@@ -81,3 +82,32 @@ def test_saved_page_formatting_keeps_metadata_paragraphs_and_figure_in_order():
     assert body.index(PARAGRAPHS[2]) < body.index(PARAGRAPHS[3])
     assert "[image: The planned crossing]" in body and "![image" not in body
     assert "The future bridge." in body and "Example credit." in body
+
+
+def test_author_initial_keeps_its_period_in_verified_publisher_metadata():
+    page = saved_page().replace(b"Jane Sample", b"A. Writer")
+    result = extract._extract(page, URL, URL, "text/html; charset=utf-8")
+    assert result["metadata_verified"]
+    assert result["metadata"]["author"] == "A. Writer"
+
+
+@pytest.mark.parametrize("marked, extracted, expected", [
+    ('<meta name="author" content="A. Writer">', "A Writer", "A. Writer"),
+    ('<meta name="AUTHOR" content="J. O’Connor">', "J OConnor", "J. O’Connor"),
+    ('<meta name="author" content="Another Writer">', "A Writer", "A Writer"),
+    ('<meta name="author" content="A. Writer*">', "A Writer", "A Writer"),
+    ('<meta name="author" content="A. Writer"><meta name="author" content="A Writer">',
+     "A Writer", "A Writer"),
+    ('<meta name="author" content="A. Writer">', None, None),
+])
+def test_author_spelling_only_uses_one_safe_agreeing_metadata_value(marked, extracted, expected):
+    tree = html.fromstring(f"<html><head>{marked}</head><body></body></html>")
+    assert extract._author_punctuation(tree, extracted) == expected
+
+
+def test_author_metadata_is_not_exposed_for_an_unverified_page():
+    page = saved_page().replace(b"Jane Sample", b"A. Writer")
+    elsewhere = "https://other.example.test/2026/a-story"
+    result = extract._extract(page, elsewhere, elsewhere, "text/html; charset=utf-8")
+    assert not result["metadata_verified"]
+    assert result["metadata"]["author"] is None
