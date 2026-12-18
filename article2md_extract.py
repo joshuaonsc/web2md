@@ -419,18 +419,33 @@ def _snapshot_details(tree, archived_url, requested_url):
     return {"stamp": stamp, "prior": prior}
 
 
-def _possible_preview(tree):
+def _possible_preview(tree, requested_url=None):
     """Measure article prose before the extractor mixes in surrounding text."""
-    if not any(
+    paid_meta = any(
         (meta.get("name") or meta.get("property") or "").lower()
         in {"article.access", "cxenseparse:wsj-access"}
         and (meta.get("content") or "").strip().lower() == "paid"
         for meta in tree.iter("meta")
-    ):
-        return False
-    paragraphs = tree.xpath("//article//p[@data-type='paragraph']") or tree.xpath(
-        "//article//p[not(ancestor::aside or ancestor::figure or ancestor::nav)]"
     )
+    access_values = set()
+    if _host(requested_url) == "nytimes.com":
+        access_values = {
+            node["isAccessibleForFree"]
+            for node in _structured_articles(tree, requested_url)
+            if type(node.get("isAccessibleForFree")) is bool
+        }
+    times_paid = access_values == {False}
+    if not paid_meta and not times_paid:
+        return False
+    if times_paid:
+        paragraphs = tree.xpath(
+            "//article//section[@name='articleBody']//p"
+            "[not(ancestor::aside or ancestor::figure or ancestor::nav)]"
+        )
+    else:
+        paragraphs = tree.xpath("//article//p[@data-type='paragraph']") or tree.xpath(
+            "//article//p[not(ancestor::aside or ancestor::figure or ancestor::nav)]"
+        )
     prose = []
     for paragraph in paragraphs:
         words = paragraph.xpath(
@@ -551,8 +566,8 @@ def _whole_title(title, page_title):
     return title
 
 
-def _structured_author_candidates(tree, requested_url):
-    """Yield bylines only from structured article data for the requested page."""
+def _structured_articles(tree, requested_url):
+    """Yield structured article data whose addresses identify the requested page."""
     if not requested_url:
         return
     try:
@@ -578,7 +593,7 @@ def _structured_author_candidates(tree, requested_url):
             if not any(t in {"Article", "NewsArticle", "ReportageNewsArticle"} for t in types if isinstance(t, str)):
                 continue
             addresses = [node.get("url"), node.get("@id"), node.get("mainEntityOfPage")]
-            matched = False
+            identities = []
             for address in addresses:
                 if isinstance(address, dict):
                     address = address.get("@id") or address.get("url")
@@ -587,31 +602,36 @@ def _structured_author_candidates(tree, requested_url):
                 try:
                     absolute = urljoin(requested_url, address)
                     found = urlsplit(absolute)
-                    matched = (found.scheme in {"http", "https"} and not found.username
-                               and not found.password and found.port == expected_port
-                               and _same_page(absolute, requested_url))
+                    identities.append(
+                        found.scheme in {"http", "https"} and not found.username
+                        and not found.password and found.port == expected_port
+                        and _same_page(absolute, requested_url)
+                    )
                 except ValueError:
-                    matched = False
-                if matched:
+                    identities.append(False)
+            if identities and all(identities):
+                yield node
+
+
+def _structured_author_candidates(tree, requested_url):
+    """Yield bylines only from structured article data for the requested page."""
+    for node in _structured_articles(tree, requested_url):
+        people = node.get("author")
+        people = people if isinstance(people, list) else [people]
+        names = []
+        for person in people:
+            if isinstance(person, dict):
+                kind = person.get("@type")
+                kind = kind if isinstance(kind, list) else [kind]
+                if any(kind) and "Person" not in kind:
                     break
-            if not matched:
-                continue
-            people = node.get("author")
-            people = people if isinstance(people, list) else [people]
-            names = []
-            for person in people:
-                if isinstance(person, dict):
-                    kind = person.get("@type")
-                    kind = kind if isinstance(kind, list) else [kind]
-                    if any(kind) and "Person" not in kind:
-                        break
-                    person = person.get("name")
-                if not isinstance(person, str) or not person.strip():
-                    break
-                names.append(" ".join(person.split()))
-            else:
-                if names:
-                    yield "; ".join(names)
+                person = person.get("name")
+            if not isinstance(person, str) or not person.strip():
+                break
+            names.append(" ".join(person.split()))
+        else:
+            if names:
+                yield "; ".join(names)
 
 
 def _author_punctuation(tree, author, requested_url=None):
@@ -1836,6 +1856,8 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         preview = _possible_preview(tree)
 
     page_title = " ".join(" ".join(tree.xpath("//head/title//text()")).split())
+    if not is_ft and not preview and _host(requested_url) == "nytimes.com":
+        preview = _possible_preview(tree, requested_url)
     pictures = _prepare_page(tree, archived_url, is_ft=is_ft)
 
     stdout_capture, stderr_capture = io.StringIO(), io.StringIO()

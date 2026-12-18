@@ -160,3 +160,73 @@ def test_author_metadata_is_not_exposed_for_an_unverified_page():
     result = extract._extract(page, elsewhere, elsewhere, "text/html; charset=utf-8")
     assert not result["metadata_verified"]
     assert result["metadata"]["author"] is None
+
+
+def _short_page():
+    page = saved_page()
+    for paragraph in PARAGRAPHS[2:]:
+        page = page.replace(f"<p>{paragraph}</p>".encode(), b"")
+    return page
+
+
+def test_short_paid_times_article_is_reported_as_a_possible_preview():
+    result = extract._extract(_short_page(), URL, URL, "text/html; charset=utf-8")
+    assert result["status"] == "ok"
+    assert result.get("possible_preview") is True
+    assert any(note.startswith("Possible article preview:") for note in result["notes"])
+
+
+def test_full_times_article_is_not_a_preview_just_because_it_is_paid():
+    result = extract._extract(saved_page(), URL, URL, "text/html; charset=utf-8")
+    assert result["status"] == "ok"
+    assert result.get("possible_preview") is not True
+
+
+@pytest.mark.parametrize("replacement", [
+    b'"isAccessibleForFree": true',
+    b'"isAccessibleForFree": "unknown"',
+    b'"isAccessibleForFree": 0',
+])
+def test_short_times_article_without_a_paid_marker_is_not_called_a_preview(replacement):
+    page = _short_page().replace(b'"isAccessibleForFree": false', replacement)
+    result = extract._extract(page, URL, URL, "text/html; charset=utf-8")
+    assert result["status"] == "ok"
+    assert result.get("possible_preview") is not True
+
+
+def test_short_paid_schema_for_a_different_article_is_not_used_as_a_preview_marker():
+    page = _short_page().replace(
+        f'"url": "{URL}"'.encode(),
+        b'"url": "https://www.nytimes.com/2026/12/17/business/another-story.html"',
+    )
+    result = extract._extract(page, URL, URL, "text/html; charset=utf-8")
+    assert result["status"] == "ok"
+    assert result.get("possible_preview") is not True
+
+
+def test_long_single_paragraph_is_not_assumed_to_be_a_preview():
+    paragraph = " ".join(["fixture"] * 101)
+    page = _short_page().replace(PARAGRAPHS[0].encode(), paragraph.encode()).replace(
+        f"<p>{PARAGRAPHS[1]}</p>".encode(), b""
+    )
+    assert not extract._possible_preview(html.fromstring(page), URL)
+
+
+def test_conflicting_structured_access_markers_are_not_used_to_guess_a_preview():
+    extra = {"@type": "NewsArticle", "url": URL, "isAccessibleForFree": True}
+    page = _short_page().replace(
+        b"</head>",
+        f'<script type="application/ld+json">{json.dumps(extra)}</script></head>'.encode(),
+    )
+    assert not extract._possible_preview(html.fromstring(page), URL)
+
+
+def test_conflicting_structured_article_addresses_cannot_supply_a_byline():
+    data = {"@type": "NewsArticle", "url": URL,
+            "@id": "https://www.nytimes.com/2026/12/17/business/another-story.html",
+            "author": [{"@type": "Person", "name": "A. Writer"}]}
+    tree = html.fromstring(
+        f'<html><head><script type="application/ld+json">{json.dumps(data)}</script>'
+        '</head><body></body></html>'
+    )
+    assert extract._author_punctuation(tree, "A Writer", URL) == "A Writer"
