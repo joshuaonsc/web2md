@@ -551,7 +551,70 @@ def _whole_title(title, page_title):
     return title
 
 
-def _author_punctuation(tree, author):
+def _structured_author_candidates(tree, requested_url):
+    """Yield bylines only from structured article data for the requested page."""
+    if not requested_url:
+        return
+    try:
+        expected = urlsplit(requested_url)
+        expected_port = expected.port
+    except (TypeError, ValueError):
+        return
+    for script in tree.xpath("/html/head/script[@type]"):
+        if (script.get("type") or "").split(";", 1)[0].strip().casefold() != "application/ld+json":
+            continue
+        try:
+            data = json.loads(script.text or "")
+        except (TypeError, ValueError, RecursionError):
+            continue
+        nodes = data if isinstance(data, list) else [data]
+        if isinstance(data, dict) and isinstance(data.get("@graph"), list):
+            nodes = [*nodes, *data["@graph"]]
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            types = node.get("@type")
+            types = types if isinstance(types, list) else [types]
+            if not any(t in {"Article", "NewsArticle", "ReportageNewsArticle"} for t in types if isinstance(t, str)):
+                continue
+            addresses = [node.get("url"), node.get("@id"), node.get("mainEntityOfPage")]
+            matched = False
+            for address in addresses:
+                if isinstance(address, dict):
+                    address = address.get("@id") or address.get("url")
+                if not isinstance(address, str) or not address.strip():
+                    continue
+                try:
+                    absolute = urljoin(requested_url, address)
+                    found = urlsplit(absolute)
+                    matched = (found.scheme in {"http", "https"} and not found.username
+                               and not found.password and found.port == expected_port
+                               and _same_page(absolute, requested_url))
+                except ValueError:
+                    matched = False
+                if matched:
+                    break
+            if not matched:
+                continue
+            people = node.get("author")
+            people = people if isinstance(people, list) else [people]
+            names = []
+            for person in people:
+                if isinstance(person, dict):
+                    kind = person.get("@type")
+                    kind = kind if isinstance(kind, list) else [kind]
+                    if any(kind) and "Person" not in kind:
+                        break
+                    person = person.get("name")
+                if not isinstance(person, str) or not person.strip():
+                    break
+                names.append(" ".join(person.split()))
+            else:
+                if names:
+                    yield "; ".join(names)
+
+
+def _author_punctuation(tree, author, requested_url=None):
     """Keep an agreeing publisher's author spelling when normalization lost punctuation."""
     if tree is None or not author:
         return author
@@ -561,6 +624,7 @@ def _author_punctuation(tree, author):
         if (meta.get("name") or "").strip().casefold() == "author"
         and (meta.get("content") or "").strip()
     }
+    candidates.update(_structured_author_candidates(tree, requested_url))
     if len(candidates) != 1:
         return author
     (candidate,) = candidates
@@ -607,7 +671,9 @@ def _metadata(metadata, requested_url, archived_url=None, page_title=None, *, tr
         )
     return {
         "title": _whole_title(_plain(getattr(metadata, "title", None)), page_title),
-        "author": _author_punctuation(tree, _plain(getattr(metadata, "author", None))),
+        "author": _author_punctuation(
+            tree, _plain(getattr(metadata, "author", None)), requested_url
+        ),
         "site": site,
         "published": None,
     }, True

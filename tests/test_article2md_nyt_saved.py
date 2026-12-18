@@ -37,9 +37,9 @@ def offline(monkeypatch):
 def saved_page():
     schema = json.dumps({
         "@context": "https://schema.org", "@type": "NewsArticle",
-        "headline": "A bridge for the town", "isAccessibleForFree": False,
+        "headline": "A bridge for the town", "url": URL, "isAccessibleForFree": False,
         "datePublished": "2026-12-17T12:00:00Z",
-        "author": {"@type": "Person", "name": "Jane Sample"},
+        "author": [{"@type": "Person", "name": "Jane Sample"}],
     })
     return f"""<!doctype html><html><head>
       <meta charset="utf-8"><title>A bridge for the town - The New York Times</title>
@@ -91,6 +91,15 @@ def test_author_initial_keeps_its_period_in_verified_publisher_metadata():
     assert result["metadata"]["author"] == "A. Writer"
 
 
+def test_author_initial_is_preserved_from_structured_article_data():
+    page = saved_page().replace(b"Jane Sample", b"A. Writer").replace(
+        b'<meta name="author" content="A. Writer">', b""
+    )
+    result = extract._extract(page, URL, URL, "text/html; charset=utf-8")
+    assert result["metadata_verified"]
+    assert result["metadata"]["author"] == "A. Writer"
+
+
 @pytest.mark.parametrize("marked, extracted, expected", [
     ('<meta name="author" content="A. Writer">', "A Writer", "A. Writer"),
     ('<meta name="AUTHOR" content="J. O’Connor">', "J OConnor", "J. O’Connor"),
@@ -103,6 +112,46 @@ def test_author_initial_keeps_its_period_in_verified_publisher_metadata():
 def test_author_spelling_only_uses_one_safe_agreeing_metadata_value(marked, extracted, expected):
     tree = html.fromstring(f"<html><head>{marked}</head><body></body></html>")
     assert extract._author_punctuation(tree, extracted) == expected
+
+
+@pytest.mark.parametrize("identity, expected", [
+    (URL, "A. Writer"),
+    ("/2026/12/17/business/a-new-bridge.html", "A. Writer"),
+    ("https://www.nytimes.com/2026/12/17/business/another-story.html", "A Writer"),
+    ("https://user@www.nytimes.com/2026/12/17/business/a-new-bridge.html", "A Writer"),
+    ("https://www.nytimes.com:8443/2026/12/17/business/a-new-bridge.html", "A Writer"),
+    ("https://another.example/2026/12/17/business/a-new-bridge.html", "A Writer"),
+])
+def test_structured_author_must_identify_the_requested_article(identity, expected):
+    data = {"@type": "NewsArticle", "url": identity,
+            "author": [{"@type": "Person", "name": "A. Writer"}]}
+    tree = html.fromstring(
+        f'<html><head><script type="application/ld+json">{json.dumps(data)}</script>'
+        '</head><body></body></html>'
+    )
+    assert extract._author_punctuation(tree, "A Writer", URL) == expected
+
+
+def test_disagreeing_author_metadata_does_not_restore_punctuation():
+    data = {"@type": "NewsArticle", "url": URL,
+            "author": [{"@type": "Person", "name": "A. Writer"}]}
+    tree = html.fromstring(
+        f'<html><head><meta name="author" content="A Writer">'
+        f'<script type="application/ld+json">{json.dumps(data)}</script>'
+        '</head><body></body></html>'
+    )
+    assert extract._author_punctuation(tree, "A Writer", URL) == "A Writer"
+
+
+def test_structured_author_list_keeps_each_name_and_its_punctuation():
+    data = {"@graph": [{"@type": ["Article", "NewsArticle"], "url": URL,
+                       "author": [{"@type": "Person", "name": "A. Writer"},
+                                  {"@type": "Person", "name": "Jane Sample"}]}]}
+    tree = html.fromstring(
+        f'<html><head><script type="application/ld+json">{json.dumps(data)}</script>'
+        '</head><body></body></html>'
+    )
+    assert extract._author_punctuation(tree, "A Writer; Jane Sample", URL) == "A. Writer; Jane Sample"
 
 
 def test_author_metadata_is_not_exposed_for_an_unverified_page():
