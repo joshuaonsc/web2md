@@ -525,11 +525,14 @@ ends. It is read only where it is a line of its own just under the headline,
 made of "By" and names and nothing more.
 
 In a synthetic article, the extractor changed the publisher's `A. Writer` to
-`A Writer`. When the article's metadata is verified, a single author value in
-the page's head can restore its punctuation if its letters and digits agree
-with the extractor's name. Conflicting, unsafe or unrelated values cannot
-override the extracted author. This also leaves an unverified page without
-author details. Commit: [`df243f6`](https://github.com/joshuaonsc/web2md/commit/df243f60ea9e283fdb002001e79e7a8d761931b1).
+`A Writer`. When the article's metadata is verified, a single agreeing author
+value in the page's head can restore punctuation. Some pages, including the
+reader's saved Times article, give the byline in structured article data; that
+data must identify the requested article before it can supply a spelling.
+Conflicting, unsafe or unrelated values cannot override the extracted author.
+An unverified page still has no author details. Commits:
+[`df243f6`](https://github.com/joshuaonsc/web2md/commit/df243f60ea9e283fdb002001e79e7a8d761931b1),
+[`d81864c`](https://github.com/joshuaonsc/web2md/commit/d81864c7f62b784cfec4ed350494accd531b7cb1).
 
 The copy's links lead through the archive's own redirect,
 `https://archive.is/o/<code>/<destination>`. The archive writes `https://` in
