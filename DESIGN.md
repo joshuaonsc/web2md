@@ -832,7 +832,8 @@ the shared Markdown extractor. The result is checked against the source text
 in order; an extraction that drops text fails. An embedded post with usable
 page data can be kept, while other unsupported elements are reported.
 When a picture has no usable link, its caption stays in place and the
-missing picture is reported. A caption alone does not make a page an article.
+missing picture is reported. Malformed or non-string links are handled the
+same way. A caption alone does not make a page an article.
 The MCP tool derives its source choices from the installed vault list, so a
 new source and the tool schema cannot silently disagree about the choices.
 
@@ -847,7 +848,8 @@ fetch, size, extraction, cancellation and article-lock limits still apply.
 
 Commits: [`524f4fe`][524f4fe],
 [`79990f3`](https://github.com/joshuaonsc/web2md/commit/79990f38945709c7b7aef8ba361bf77365eb814d),
-[`4588137`](https://github.com/joshuaonsc/web2md/commit/458813715708041c8a928cbe1d3428fbbd6e5770).
+[`4588137`](https://github.com/joshuaonsc/web2md/commit/458813715708041c8a928cbe1d3428fbbd6e5770),
+[`6552b83`](https://github.com/joshuaonsc/web2md/commit/6552b83b908d651bdf221745035a8c94be92cc46).
 
 ## 6. Testing
 
