@@ -777,7 +777,16 @@ a warning, since a paid brief can be short too. A single-copy request
 keeps the text and flags it. A recovery request skips that copy. Length
 alone never sends the reader to another save.
 
-Commit: [`cefa64d`][cefa64d].
+The reader's saved Times page marks its article as paid in structured data,
+even though it holds 37 body paragraphs. For a Times article, that marker is
+considered only when the structured data identifies the requested page. It
+can support the same possible-preview warning when the article body has at
+most two paragraphs and 100 words; the paid marker alone does not imply that
+content is missing. Conflicting access markers or source addresses do not
+trigger this check. The heuristic can still flag a genuinely short paid brief
+or miss a longer preview.
+
+Commits: [`cefa64d`][cefa64d], [`ec0eb53`](https://github.com/joshuaonsc/web2md/commit/ec0eb53771b4a3dbf2f5fac01cd593e60f18976c).
 
 ### 5.25 A WSJ article can be read with a news-aggregator referrer
 
@@ -948,9 +957,8 @@ Live pages are loaded sparingly and one at a time.
   yet established. In an offline check of the reader's saved page, the shared
   extractor retained all 37 article-body paragraphs, the metadata and three
   image links. That one example does not establish how other Times pages or
-  previews behave. The page marks the article as paid in JSON-LD, whereas the
-  existing possible-preview check recognizes other paid markers. Do not treat
-  a short Times result as complete on the strength of that check alone.
+  previews behave. A short paid Times page can now be flagged as a possible
+  preview, but that heuristic cannot establish whether the article is complete.
   No new source or automatic fallback is enabled by this investigation.
   Offline formatting test: [`9fe77ef`](https://github.com/joshuaonsc/web2md/commit/9fe77ef18eab51fa2752ba39b6a5e4c30350b32e).
 

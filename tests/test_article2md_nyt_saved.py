@@ -221,6 +221,13 @@ def test_conflicting_structured_access_markers_are_not_used_to_guess_a_preview()
     assert not extract._possible_preview(html.fromstring(page), URL)
 
 
+def test_conflicting_structured_addresses_are_not_used_to_guess_a_preview():
+    original = f'"url": "{URL}"'.encode()
+    conflicting = original + b', "@id": "https://www.nytimes.com/2026/12/17/business/another-story.html"'
+    page = _short_page().replace(original, conflicting)
+    assert not extract._possible_preview(html.fromstring(page), URL)
+
+
 def test_conflicting_structured_article_addresses_cannot_supply_a_byline():
     data = {"@type": "NewsArticle", "url": URL,
             "@id": "https://www.nytimes.com/2026/12/17/business/another-story.html",
