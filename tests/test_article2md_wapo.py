@@ -237,6 +237,20 @@ def test_caption_without_article_text_is_not_an_article(monkeypatch):
         article.fetch_article(URL, vault="wapo_crawler")
 
 
+@pytest.mark.parametrize("bad_url", [None, 123, True, [], {"url": "https://images.example/pic.jpg"},
+                                     "https://images.example/\npic.jpg", "https://user@images.example/pic.jpg",
+                                     "https://images.example:invalid/pic.jpg"])
+def test_malformed_image_link_keeps_caption_and_reports_missing_picture(monkeypatch, bad_url):
+    caption = "A map of the planned crossing. Example credit."
+    content = [{"type": "text", "content": FIRST},
+               {"type": "image", "url": bad_url, "credits_caption_display": caption},
+               {"type": "text", "content": SECOND}]
+    responses(monkeypatch, FakeResponse(chunks=[page(content=content)]))
+    result = article.fetch_article(URL, vault="wapo_crawler")
+    assert caption in result["body"]
+    assert any("without a usable image link" in note for note in result["notes"])
+
+
 def test_embedded_post_keeps_its_words_and_link_without_running_scripts(monkeypatch):
     embed = {
         "type": "oembed_response", "raw_oembed": {"html": (

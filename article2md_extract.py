@@ -1807,8 +1807,14 @@ def _wapo_article_tree(tree, requested_url, lxml_html):
         elif kind == "image":
             address = element.get("url")
             try:
+                if (not isinstance(address, str) or address != address.strip()
+                        or any(ord(char) < 32 or ord(char) == 127 for char in address)):
+                    raise ValueError("invalid image URL")
                 parts = urlsplit(address)
-                valid = parts.scheme in {"http", "https"} and bool(parts.hostname) and not parts.username and not parts.password
+                _ = parts.port  # Reject a malformed or out-of-range port.
+                valid = (parts.scheme in {"http", "https"} and bool(parts.hostname)
+                         and parts.username is None and parts.password is None
+                         and not any(char.isspace() for char in parts.netloc))
             except (TypeError, ValueError):
                 valid = False
             if not valid:
