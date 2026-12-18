@@ -961,6 +961,12 @@ Live pages are loaded sparingly and one at a time.
   preview, but that heuristic cannot establish whether the article is complete.
   No new source or automatic fallback is enabled by this investigation.
   Offline formatting test: [`9fe77ef`](https://github.com/joshuaonsc/web2md/commit/9fe77ef18eab51fa2752ba39b6a5e4c30350b32e).
+  The public [Article Search specification](https://github.com/NYTimes/public_api_specs/blob/master/article_search/article_search_v2.json)
+  describes metadata, abstracts and lead paragraphs. An NYT collaborator
+  [said in 2022](https://github.com/nytimes/public_api_specs/issues/60#issuecomment-1073017571)
+  that the non-commercial APIs do not return full article bodies. Those APIs
+  therefore do not establish an equivalent full-text source for this tool;
+  any separately licensed feed would need its own access and evaluation.
 
 [archive.is]: https://archive.is/
 [82e3590]: https://github.com/joshuaonsc/web2md/commit/82e35901f7e54e33c0acc9ba454669906697343f
