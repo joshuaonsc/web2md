@@ -831,6 +831,8 @@ headings, image links and captions are built in source order and passed through
 the shared Markdown extractor. The result is checked against the source text
 in order; an extraction that drops text fails. An embedded post with usable
 page data can be kept, while other unsupported elements are reported.
+When a picture has no usable link, its caption stays in place and the
+missing picture is reported. A caption alone does not make a page an article.
 The MCP tool derives its source choices from the installed vault list, so a
 new source and the tool schema cannot silently disagree about the choices.
 
@@ -843,7 +845,9 @@ instructions select this source for Post articles unless the reader requests
 another; an error never causes an automatic archive lookup. The existing
 fetch, size, extraction, cancellation and article-lock limits still apply.
 
-Commits: [`524f4fe`][524f4fe], [`79990f3`](https://github.com/joshuaonsc/web2md/commit/79990f38945709c7b7aef8ba361bf77365eb814d).
+Commits: [`524f4fe`][524f4fe],
+[`79990f3`](https://github.com/joshuaonsc/web2md/commit/79990f38945709c7b7aef8ba361bf77365eb814d),
+[`4588137`](https://github.com/joshuaonsc/web2md/commit/458813715708041c8a928cbe1d3428fbbd6e5770).
 
 ## 6. Testing
 
