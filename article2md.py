@@ -1,4 +1,4 @@
-"""Fetch one article through archive.is, the Financial Times app or WSJ.
+"""Fetch one article through archive.is, the FT app, WSJ or the Washington Post.
 
 Usage: python article2md.py URL [-o DIR] [--vault SOURCE] [--snapshot COPY]
 """
@@ -26,12 +26,19 @@ import article2md_limits as _limits
 # a tool that cannot work yet never appears in anyone's tool list.
 IMPLEMENTED = True
 DEFAULT_VAULT = "archive.is"
-SUPPORTED_VAULTS = (DEFAULT_VAULT, "ft_app", "wsj_referrer")
+SUPPORTED_VAULTS = (DEFAULT_VAULT, "ft_app", "wsj_referrer", "wapo_crawler")
 DEFAULT_SNAPSHOT = "newest"
 _MAX_SNAPSHOTS = 3
 
 _ARCHIVE_ROOT = "https://archive.is/"
 _ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
+_WAPO_HOSTS = {"washingtonpost.com", "www.washingtonpost.com"}
+_WAPO_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+    "Referer": "https://www.google.com/",
+    "X-Forwarded-For": "66.249.66.1",
+    "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+}
 _FT_HOSTS = {"ft.com", "www.ft.com"}
 _FT_TRACKING_PREFIXES = ("syn-", "utm_")
 _FT_TRACKING_NAMES = {"fbclid", "gclid", "campaign_id", "ad_id"}
@@ -497,7 +504,7 @@ def _run_worker(filename, request, html, seconds, stage, cancel_event):
 
 def _extract_content(
     html, source_url, requested_url, cancel_event=None, *, content_type=None,
-    ft_metadata=None, inspect_snapshot=False, wsj_direct=False,
+    ft_metadata=None, inspect_snapshot=False, wsj_direct=False, wapo_direct=False,
 ):
     """Convert one archive page or a verified FT article fragment to Markdown."""
     request = {
@@ -510,6 +517,8 @@ def _extract_content(
         request["inspect_snapshot"] = True
     if wsj_direct:
         request["wsj_direct"] = True
+    if wapo_direct:
+        request["wapo_direct"] = True
     result = _run_worker(
         "article2md_extract.py", request, html, _MAX_EXTRACTION_SECONDS,
         "article extraction", cancel_event,
@@ -842,6 +851,122 @@ def _read_ft_app(url, app_url, cancel_event):
     return body.strip(), result["metadata"], app_url, notes
 
 
+def _wapo_url(url):
+    """Accept one Washington Post article address, without credentials or ports."""
+    try:
+        parts = urlsplit(url.strip())
+    except (AttributeError, ValueError):
+        parts = None
+    if (parts and parts.scheme in {"http", "https"}
+            and parts.netloc.lower() in _WAPO_HOSTS
+            and re.fullmatch(r"/[A-Za-z0-9._~%-]+(?:/[A-Za-z0-9._~%-]+)+/?", parts.path)
+            and not re.search(r"%(?![0-9a-fA-F]{2})", parts.path)
+            and all(
+                decoded not in {".", ".."}
+                and not any(char in decoded for char in "/\\%")
+                and not any(ord(char) < 32 or ord(char) == 127 for char in decoded)
+                for decoded in (unquote(segment) for segment in parts.path.strip("/").split("/"))
+            )
+            and not any(ord(c) < 32 for c in url)):
+        return urlunsplit(("https", parts.netloc.lower(), parts.path, parts.query, ""))
+    raise Article2MdError(
+        "wapo_crawler requires an article URL on washingtonpost.com or www.washingtonpost.com"
+    )
+
+
+def _same_wapo_page(first, second):
+    """Keep a redirect on the same Post path, allowing www and a removed query."""
+    first, second = urlsplit(first), urlsplit(second)
+    return (
+        first.netloc.lower() in _WAPO_HOSTS and second.netloc.lower() in _WAPO_HOSTS
+        and first.path.rstrip("/") == second.path.rstrip("/")
+        and (not first.query or first.query == second.query)
+    )
+
+
+def _fetch_wapo_html(url, cancel_event):
+    """Fetch one Post article without sending crawler headers to another host."""
+    current = _wapo_url(url)
+    deadline = time.monotonic() + _MAX_FETCH_SECONDS
+    with requests.Session() as session:
+        for redirects in range(_MAX_REDIRECTS + 1):
+            _check_cancelled(cancel_event)
+            validate_url(current)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Article2MdError("timed out while contacting the Washington Post")
+            try:
+                response = session.get(
+                    current, headers=_WAPO_HEADERS, allow_redirects=False, stream=True,
+                    timeout=(min(_CONNECT_TIMEOUT_SECONDS, remaining),
+                             min(_READ_TIMEOUT_SECONDS, remaining)),
+                )
+            except requests.Timeout as exc:
+                _check_cancelled(cancel_event)
+                raise Article2MdError("timed out while contacting the Washington Post") from exc
+            except requests.RequestException as exc:
+                _check_cancelled(cancel_event)
+                raise Article2MdError("could not contact the Washington Post") from exc
+            try:
+                _check_cancelled(cancel_event)
+                print(
+                    f"[article2md] wapo_crawler request host={_request_host(current)} "
+                    f"status={response.status_code}", file=sys.stderr, flush=True,
+                )
+                if response.status_code in _REDIRECT_CODES:
+                    if redirects == _MAX_REDIRECTS:
+                        raise Article2MdError("the Washington Post redirected too many times")
+                    location = response.headers.get("Location")
+                    if not location:
+                        raise Article2MdError("the Washington Post returned a redirect without a destination")
+                    try:
+                        target = urljoin(current, location)
+                        if urlsplit(target).scheme != "https":
+                            raise ValueError("insecure redirect")
+                        target = _wapo_url(target)
+                    except (Article2MdError, ValueError) as exc:
+                        raise Article2MdError("the Washington Post returned an invalid redirect") from exc
+                    if not _same_wapo_page(target, current):
+                        raise Article2MdError("the Washington Post redirected to a different article")
+                    current = target
+                    continue
+                if response.status_code != 200:
+                    raise Article2MdError(f"the Washington Post returned HTTP {response.status_code}")
+                content_type = response.headers.get("Content-Type", "")
+                if content_type and "html" not in content_type.lower():
+                    raise Article2MdError("the Washington Post did not return an HTML article page")
+                try:
+                    body = _read_response_body(response, deadline, cancel_event, source="Washington Post")
+                except requests.Timeout as exc:
+                    raise Article2MdError("timed out while reading the Washington Post page") from exc
+                except requests.RequestException as exc:
+                    raise Article2MdError("could not read the Washington Post page") from exc
+                _check_cancelled(cancel_event)
+                return body, current, content_type
+            finally:
+                response.close()
+    raise Article2MdError("the Washington Post could not resolve the article")
+
+
+def _read_wapo(url, cancel_event):
+    html, source_url, content_type = _fetch_wapo_html(url, cancel_event)
+    result = _extract_content(
+        html, source_url, source_url, cancel_event, content_type=content_type,
+        wapo_direct=True,
+    )
+    body = (result.get("body") or "").strip()
+    if not body:
+        raise Article2MdError("the Washington Post returned no readable article text")
+    return body, result["metadata"], source_url, [
+        "Vault used: wapo_crawler.",
+        f"Original article URL: {url}",
+        f"Read directly from the Washington Post at {source_url}",
+        "The request used the crawler headers identified by BPC.",
+        "Link and image URLs are extracted from the publisher's article data.",
+        *_extraction_notes(result),
+    ]
+
+
 def _extract_archive_content(html, archived_url, requested_url, cancel_event=None, *,
                              content_type=None, snapshot=DEFAULT_SNAPSHOT, before=None):
     result = _extract_content(
@@ -970,8 +1095,9 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
     _validate_snapshot(snapshot, vault)
     app_url = _ft_app_url(url) if vault == "ft_app" else None
     wsj_url = _wsj_url(url) if vault == "wsj_referrer" else None
-    validate_url(app_url or wsj_url or url,
-                 allow_local=allow_local and not (app_url or wsj_url))
+    wapo_url = _wapo_url(url) if vault == "wapo_crawler" else None
+    validate_url(app_url or wsj_url or wapo_url or url,
+                 allow_local=allow_local and not (app_url or wsj_url or wapo_url))
     if not _acquire_article_lock(cancel_event):
         raise Article2MdError(
             "another article request is running; this request could not acquire the article service"
@@ -982,6 +1108,8 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
             body, metadata, source_url, notes = _read_ft_app(url, app_url, cancel_event)
         elif wsj_url:
             body, metadata, source_url, notes = _read_wsj(url, cancel_event)
+        elif wapo_url:
+            body, metadata, source_url, notes = _read_wapo(url, cancel_event)
         else:
             body, metadata, source_url, notes = _read_archive(url, cancel_event, snapshot)
         if len(body) > _MAX_BODY_CHARS:
@@ -1047,7 +1175,7 @@ def build_markdown(url, allow_local=False, vault=DEFAULT_VAULT, *,
         _check_cancelled(cancel_event)
         vault = _normalise_vault(vault)
         _validate_snapshot(snapshot, vault)
-        if vault not in {"ft_app", "wsj_referrer"}:
+        if vault not in {"ft_app", "wsj_referrer", "wapo_crawler"}:
             validate_url(url, allow_local=allow_local)
         article = fetch_article(url, vault, allow_local=allow_local, snapshot=snapshot)
         return to_md(article, requested_url=url)
@@ -1100,7 +1228,7 @@ def slugify(title):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Read an article through archive.is, the FT web app or WSJ as Markdown.",
+        description="Read an article through archive.is, the FT web app, WSJ or the Washington Post as Markdown.",
         epilog='example: python article2md.py "https://example.com/news/a-story" -o ~/notes',
     )
     parser.add_argument("url", help="article URL (http or https)")
@@ -1114,7 +1242,7 @@ def parse_args():
         "--vault",
         default=DEFAULT_VAULT,
         choices=SUPPORTED_VAULTS,
-        help="article source (default: archive.is, ft_app for FT, wsj_referrer for WSJ)",
+        help="article source (see supported choices)",
     )
     parser.add_argument(
         "--snapshot", default=DEFAULT_SNAPSHOT, metavar="COPY",

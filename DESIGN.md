@@ -437,6 +437,7 @@ The caller chooses one source through the `vault` argument of
 The caller can ask for an earlier copy from that archive (5.24).
 For a Financial Times article the caller can select `ft_app` (5.23).
 A direct WSJ request can use `wsj_referrer` (5.25).
+A direct Washington Post request can use `wapo_crawler` (5.26).
 A failure never switches sources. The reader needs to know which version was read, so
 the result names the source, the address submitted and the address read.
 
@@ -811,6 +812,45 @@ Offline tests use made-up pages, including previews and unsafe redirects.
 
 Commits: [`004aedb`][004aedb], [`82e3590`][82e3590].
 
+### 5.26 A Washington Post article can be read from its structured data
+
+Bypass Paywalls Clean (BPC) supplies three headers for the Washington Post:
+a Googlebot user agent, a Google referrer and the `X-Forwarded-For` value
+`66.249.66.1`. In fresh sessions on this machine the first two alone were
+blocked, while all three returned unrestricted article data. The same
+combination worked in direct HTTP requests, so this source needs neither a
+browser nor an installed extension. The headers are sent only to validated
+Washington Post hosts, and a redirect must remain on the same article before
+another request is made.
+
+The Post's page carries ordered article elements in `__NEXT_DATA__`. The
+extractor verifies the page and data's canonical addresses, the story ID and
+the publisher's `restricted` flag before using those elements. A restricted
+or unverifiable response fails instead of being presented as an article. Text,
+headings, image links and captions are built in source order and passed through
+the shared Markdown extractor. The result is checked against the source text
+in order; an extraction that drops text fails. An embedded post with usable
+page data can be kept, while other unsupported elements are reported.
+When a picture has no usable link, its caption stays in place and the
+missing picture is reported. Malformed or non-string links are handled the
+same way. A caption alone does not make a page an article.
+The MCP tool derives its source choices from the installed vault list, so a
+new source and the tool schema cannot silently disagree about the choices.
+
+Nine recent articles across several sections were read end to end, with
+metadata and image links. One had an inline picture that was present in the
+structured data but absent from the rendered HTML. These trials do not promise
+that every article will be available or complete. A publisher check, a
+restricted page or a changed data format can stop the call. The project
+instructions select this source for Post articles unless the reader requests
+another; an error never causes an automatic archive lookup. The existing
+fetch, size, extraction, cancellation and article-lock limits still apply.
+
+Commits: [`524f4fe`][524f4fe],
+[`79990f3`](https://github.com/joshuaonsc/web2md/commit/79990f38945709c7b7aef8ba361bf77365eb814d),
+[`4588137`](https://github.com/joshuaonsc/web2md/commit/458813715708041c8a928cbe1d3428fbbd6e5770),
+[`6552b83`](https://github.com/joshuaonsc/web2md/commit/6552b83b908d651bdf221745035a8c94be92cc46).
+
 ## 6. Testing
 
 There are over 1,200 tests and none of them reaches the network.
@@ -974,3 +1014,4 @@ Live pages are loaded sparingly and one at a time.
 [557920d]: https://github.com/joshuaonsc/web2md/commit/557920dafe4dd1c433f8532d03fbd9a2036022c8
 [6fa49c9]: https://github.com/joshuaonsc/web2md/commit/6fa49c963ca0e09ec40679fea6f02e6302a4affe
 [9e7f4c4]: https://github.com/joshuaonsc/web2md/commit/9e7f4c4648644a570efa76655c7dbc941e2fe3d1
+[524f4fe]: https://github.com/joshuaonsc/web2md/commit/524f4fe9f96a4fbbddd1641f9bb243dca7688b43
