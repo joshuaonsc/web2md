@@ -805,6 +805,11 @@ article, each returned HTTP 401 on headless navigation. No article text was
 returned and the cause of those responses is unknown. The 69 offline WSJ tests
 passed in the server's Python environment. The earlier seven successful live
 trials do not establish that the source will work on a later call.
+The same day, the existing main-branch source received HTTP 401 from both its
+preliminary request and its fresh visible Chromium session for the outage
+article. The local BPC v4.5.1.5 checkout specifies the same referrer, allows
+cookies and handles a snippet overlay in its page script. These observations
+do not identify the cause of the 401 or establish whether browser state matters.
 
 Browser requests are restricted to the publisher hosts and resources needed
 to render, and a redirect is checked before it is followed. A move between
