@@ -959,6 +959,12 @@ Live pages are loaded sparingly and one at a time.
   image links. That one example does not establish how other Times pages or
   previews behave. A short paid Times page can now be flagged as a possible
   preview, but that heuristic cannot establish whether the article is complete.
+  The browser-saved HTML contains the article text in its rendered DOM; its
+  NewsArticle JSON-LD has no articleBody and marks the story as paid. A saved
+  DOM does not show how the text was fetched or establish a standalone source.
+  The [2019 Times Newswire specification](https://github.com/nytimes/public_api_specs/blob/12dc6345f623a4f883e96e258b0fc362a9025fcd/timeswire/timeswire_v3.yaml)
+  describes links, abstracts and metadata rather than full bodies; it does not
+  settle what current licensed feeds may provide.
   No new source or automatic fallback is enabled by this investigation.
   Offline formatting test: [`9fe77ef`](https://github.com/joshuaonsc/web2md/commit/9fe77ef18eab51fa2752ba39b6a5e4c30350b32e).
   The public [2018 Article Search specification](https://github.com/NYTimes/public_api_specs/blob/master/article_search/article_search_v2.json)
