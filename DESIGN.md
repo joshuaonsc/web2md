@@ -808,8 +808,11 @@ trials do not establish that the source will work on a later call.
 The same day, the existing main-branch source received HTTP 401 from both its
 preliminary request and its fresh visible Chromium session for the outage
 article. The local BPC v4.5.1.5 checkout specifies the same referrer, allows
-cookies and handles a snippet overlay in its page script. These observations
-do not identify the cause of the 401 or establish whether browser state matters.
+cookies and handles a snippet overlay in its page script. With that local BPC
+checkout loaded in a fresh headless profile, its WSJ referral rule confirmed
+active and requests restricted to WSJ hosts, the outage article's navigation
+again returned HTTP 401 and no article paragraphs. These observations do not
+identify the cause of the 401 or establish whether browser state matters.
 
 Browser requests are restricted to the publisher hosts and resources needed
 to render, and a redirect is checked before it is followed. A move between
