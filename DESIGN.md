@@ -800,6 +800,12 @@ publisher check or changed layout can still stop the read. It does not switch
 to an archive. The project instructions choose this source for WSJ links
 unless the reader asks for another; the tool and CLI default remain archive.is.
 
+On 2026-12-29, two WSJ articles supplied by the reader, including the outage
+article, each returned HTTP 401 on headless navigation. No article text was
+returned and the cause of those responses is unknown. The 69 offline WSJ tests
+passed in the server's Python environment. The earlier seven successful live
+trials do not establish that the source will work on a later call.
+
 Browser requests are restricted to the publisher hosts and resources needed
 to render, and a redirect is checked before it is followed. A move between
 sections is accepted only for the same full article slug and eight-digit
