@@ -79,6 +79,7 @@ process of its own. The result ends with "## Retrieval Notes" and the same log.
 | `article2md.py` | The article side: command line, address check, archive fetch, and Markdown layout. |
 | `article2md_ft.py` | Renders one article in the FT web app and checks its identity (5.23). |
 | `article2md_extract.py` | Extracts article Markdown, pictures and captions from either source (5.19, 5.20). |
+| `article2md_notices.py` | How error, check, block and consent pages speak in languages other than English (5.24). |
 | `article2md_limits.py` | The article side's time and size limits. |
 | `start-web2md.sh` | Starts the server and the tunnel on macOS. |
 | `tests/` | The test suite (section 6). |
@@ -617,9 +618,16 @@ as a check page's by itself. A check page is always a short page. An article
 about such checks can carry the wording in its headline, and the word
 "challenge" in a form or in a link's address, and a made-up page of that kind
 failed as a check page. The rules now apply to short pages only, and a link's
-address no longer counts as a check's markup. A check page in wording the tool
-does not know still comes back as a few words. A text under 300 characters
-now gets a line in the Retrieval Notes that calls it very short.
+address no longer counts as a check's markup. A page with more than 300 words
+outside its links is an article too, whatever it quotes. A check page with the
+whole text of a consent dialog in its markup would come through by that rule.
+No trial has met one. A shorter English story that quotes two of the phrases
+still fails. A byline or a date does not spare it, because a check page can
+name the company that runs the check, or stand under the site's name and the
+day's date. A check page in wording the tool does not know still comes back as
+a few words. A text under 300 characters gets a line in the Retrieval Notes
+that calls it very short. Section 5.24 says which other languages the tool
+knows such wording in, and how the rules differ there.
 
 Both check pages stood inside a copy: the archive had saved what the site
 showed it. The failure read "archive.is returned a human-check page", and the
@@ -968,9 +976,57 @@ consent to cookies is looked for in the same way. Articles are written about
 such pages under the same words, so the title only raises the question. The
 page must also show no byline or time that the tool recognises, hold at most 150
 words outside its links, and either speak as such a page does or add nothing to
-its title. It
-then fails as an error page, and a recovery request steps back past it. A page
-in wording the tool does not know still comes through as before.
+its title. It then fails as an error page, and a recovery request steps back
+past it.
+
+`article2md_notices.py` holds such wording for fifteen more languages: German,
+French, Spanish, Portuguese, Italian, Dutch, Swedish, Danish, Norwegian,
+Polish, Russian, Turkish, Japanese, Korean, and Chinese, which has an entry
+for each of its scripts. It covers the check pages and the blocked visitor's
+pages of 5.17 as well. No trial has met such a page outside English. The names
+of the common errors were compared with the system messages of a Mac and of
+Chromium, and the rest is written from memory. A second set of rules therefore
+reads this wording, and it lets a page through more readily than the rules for
+English do. Case, accents and full-width letters make no difference to it.
+
+A check page or a block page has to use two phrases of one language there, and
+hold at most 150 words outside its links. Two Chinese or Japanese characters
+count as one word. A check's markup beside a single phrase is not enough, since
+a comment form under an article can have both. Cloudflare's check page is also
+known by its title, "Just a moment..." with its three dots, when the page names
+the company.
+
+An error page has to use a known phrase below its title or add nothing to it.
+Each phrase names the page or article, its address or the link that led there.
+"You have no permission" is left out, because a guard says it too, and a
+made-up story failed on it. An error page can also give the error's number in
+its title and a name for it in its headline, as in "404" and "Page not found".
+A page asking for consent has to use two phrases. The large sites' own requests
+run longer than 150 words, so one of up to 300 words counts when it uses four.
+English pages are read by this second set too when the first finds nothing.
+
+The second set spares a page for the signs an article has in any of the
+languages, closely below its headline. The tool looks for "Von" or "Par" before
+a name, for a reporter's title in Korean, for an agency's name in a dateline,
+and for a date in words or numbers. On an error page or a request for consent a
+date does not count with a time in UTC, below a heading that only gives the
+site's name, or after a line that speaks as such a page does. Servers,
+mastheads and lists of other stories show dates as well. A story about a false
+check page quotes the very phrases of one, and some papers print the date above
+the headline. For a check page or a block page the tool therefore looks from
+the top of the page too, and any date or byline there spares it. The rules for
+English do not ask for these signs. A masthead's date would let an English
+error page through, and so would a topic's link such as "Di Maria", which reads
+as an Italian byline.
+
+A saved copy keeps the language a page declares. The tool does not use it,
+because the phrases are counted within one language and show by themselves
+which one it is. A page still comes through as an article when the tool does
+not know its wording or its language. A short story without a byline or a date
+can fail if its headline is an error page's title and it quotes one of the
+phrases, or if it quotes two phrases of a check page or a block page. A
+glossary's entry on an error is spared, because its sentences go on after the
+error's number: "Der Fehler 404 ist ein Statuscode".
 
 A publisher page saved in a browser held two paragraphs of prose yet
 produced 986 characters of Markdown. Counting the whole result missed
@@ -1223,14 +1279,15 @@ Live pages are loaded sparingly and one at a time.
   in what the app shows or how it marks a story may stop a read (5.23).
 - **Archived articles** come from one archive. At most three linked copies
   are checked, and only when requested (5.24). A failure to find readable text
-  tells us about those copies alone. A check page
-  is known by its wording, and one in other words comes back as a few words
-  that the Retrieval Notes call very short. Text left out of an article is noted
-  when it reads as a sentence. A lost heading, label or list of links is not, and
-  neither is anything on a page without an `<article>` (5.18). A picture that
-  stands apart from the text is named only when it has a caption (5.20). What a
-  site sets after its article is recognised by its shape, and a shape no trial
-  has shown stays in the text (5.19).
+  tells us about those copies alone. A check page or an error page is known by
+  its wording in sixteen languages (5.24). One in another language or in
+  other words comes back as a few words that the Retrieval Notes call very
+  short. Text left out of an article is noted when it reads as a sentence. A
+  lost heading, label or list of links is not, and neither is anything on a page
+  without an `<article>` (5.18). A picture that stands apart from the text is
+  named only when it has a caption (5.20). What a site sets after its article is
+  recognised by its shape, and a shape no trial has shown stays in the text
+  (5.19).
 
 ## 9. What I would change
 

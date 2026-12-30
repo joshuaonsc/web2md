@@ -86,7 +86,8 @@ The [project instructions](web2md_project_instructions.txt) select
 `latest_readable` for archive reads unless you request a specific copy.
 The tool follows the archive's **prior** link only when a verified save
 holds a known check, consent or error page, no article text, or a likely
-preview.
+preview. Such pages are known by their wording in English and fifteen other
+languages, listed in [article2md_notices.py](article2md_notices.py).
 All copies share one 90-second network budget. A live archive challenge,
 HTTP error or unverifiable copy stops the search. No new save is requested.
 
