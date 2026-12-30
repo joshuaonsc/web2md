@@ -81,6 +81,7 @@ def _failure_kind(message):
         ("post content never rendered", "post content never rendered"),
         ("DOM extraction failed", "DOM extraction failed"),
         ("changed to another thread", "page left the thread"),
+        ("does not show the comment", "its comment was not on the page"),
     ):
         if needle in message:
             return label
@@ -91,6 +92,53 @@ def _failure_kind(message):
 # page that was slow or broken. Pressing on after one of these is how a short
 # block becomes a long one.
 _REFUSALS = ("HTTP 429", "HTTP 403", "bot-detection block", "login wall")
+
+
+def _loader_refusal(state):
+    """'HTTP 429' if Reddit refused a request for more comments, else "".
+
+    The loaders on a page fetch their comments with requests of their own. A
+    refusal of one of those is the same answer as a refused page (5.4 in the
+    design notes): stop asking.
+    """
+    answers = state.get("loader_failures") or {}
+    for status in (429, 403):
+        if answers.get(status):
+            return f"HTTP {status}"
+    return ""
+
+
+def _loader_reasons(state):
+    """Why comments may be missing although no page and no click failed.
+
+    `loaders_stuck` counts the loaders that never brought their comments and
+    have no page to fall back on, `loaders_vanished` the failed requests after
+    which no loader was left to show for it (see _continuation_links).
+    """
+    reasons = []
+    answers = state.get("loader_failures") or {}
+    listed = ", ".join(f"HTTP {status} ×{n}" for status, n in sorted(answers.items()))
+    if _loader_refusal(state):
+        reasons.append(f"Reddit refused requests for more comments: {listed}")
+    stuck = state.get("loaders_stuck", 0)
+    if stuck and state.get("expand_wide") is False:
+        reasons.append(
+            f"{stuck} 'load more comments' control(s) left unclicked, because "
+            "expand_wide was not requested"
+        )
+    elif stuck:
+        reasons.append(
+            f"{stuck} control(s) that load more comments never loaded them"
+            + (f": {listed}" if listed and not _loader_refusal(state) else "")
+        )
+    elif state.get("loaders_vanished") and not _loader_refusal(state):
+        reasons.append(f"requests for more comments failed: {listed}")
+    if state.get("links_unread"):
+        reasons.append(
+            "the links to further pages could not be read on "
+            f"{_plural(state['links_unread'], 'page')}"
+        )
+    return reasons
 
 
 async def _report(state, message):
@@ -304,6 +352,9 @@ def _append_completeness(notes, post, comments, state, expand_deep):
         )
 
     reasons = list(state.get("reasons", []))
+    if reported and not scraped_n:
+        reasons.append(f"no comment appeared, although Reddit reports {reported}")
+    reasons += _loader_reasons(state)
     if state.get("deeplink_capped"):
         reasons.append(
             f"hit the {settings.MAX_DEEPLINK_FETCHES} 'continue this thread' deep-link cap"
@@ -331,7 +382,7 @@ def _append_completeness(notes, post, comments, state, expand_deep):
         # starts from the beginning when repeated, and repeating a run that
         # Reddit refused pages to is how a temporary block becomes a longer one.
         kinds = state.get("deeplink_failures") or {}
-        refused = any(k in _REFUSALS for k in kinds)
+        refused = _loader_refusal(state) or any(k in _REFUSALS for k in kinds)
         out_of_time = any("time budget" in r for r in reasons)
         if refused:
             advice = ("Reddit refused some pages, so do not re-run right away; "
@@ -339,6 +390,8 @@ def _append_completeness(notes, post, comments, state, expand_deep):
         elif out_of_time:
             advice = ("A re-run starts from the beginning, so it is unlikely "
                       "to get further.")
+        elif len(reasons) == 1 and "expand_wide was not requested" in reasons[0]:
+            advice = "Re-run with full (or expand_wide) to load them."
         else:
             advice = "Re-running may recover them."
         notes.append(

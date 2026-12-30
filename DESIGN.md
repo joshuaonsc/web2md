@@ -216,6 +216,18 @@ its count, and 41 of them were still in the tree as placeholders. The note now
 says so in those words, because a model given "267 of 231" and no reason
 invented one.
 
+Since the phrase outranks the count, it has to be earned. It used to mean that
+no page and no click had failed, and a page can fall short without either. On
+made-up pages a "View more comments" control that never answered gave 20 of 400
+comments under the complete phrase, and a thread that rendered none of its 500
+gave the same. Four things are now checked on every page: that no loader is
+left whose comments nothing else can bring, that none of the loaders' own
+requests failed, that the links to further pages could be read, and that a
+comment's own page shows that comment. A thread that shows no comment although
+Reddit reports some is incomplete too. A finished live thread leaves no loader
+behind (231 comments, 51 loaders used, 2026-12-30), so these checks stay quiet
+on a good result.
+
 Commits: [`3c44279`][3c44279], [`06cafda`][06cafda].
 
 ### 5.2 A page load is spent only on a real cut-off
@@ -245,7 +257,9 @@ are there, so a run that runs out of time has spent it where comments were
 likeliest. If Reddit refuses a page (HTTP 429 or 403, a block page, a login
 wall) the walk ends there. Asking for the remaining pages one after another
 could turn a short block into a long one. The note then tells the reader not to
-run the thread again right away.
+run the thread again right away. The controls on a page fetch their comments
+with requests of their own, and one of those refused ends the walk in the same
+way.
 
 Commits: [`ca180e2`][ca180e2].
 

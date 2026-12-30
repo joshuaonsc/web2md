@@ -32,12 +32,13 @@ imported from here. The settings are the exception: they are read from
 import asyncio
 import sys
 import time
+from collections import Counter
 from urllib.parse import urlparse
 
 import reddit2md_settings as settings
 from reddit2md import Reddit2MdError, validate_url
 from reddit2md_continuation import ContinuationWalk
-from reddit2md_coverage import _append_coverage_note, _log, _report
+from reddit2md_coverage import _add_reason, _append_coverage_note, _log, _report
 from reddit2md_expand import ExpansionPasses
 from reddit2md_listing import _build_listing, _comment_in, _thread_id
 from reddit2md_page_js import _EXTRACT_JS
@@ -84,6 +85,20 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         self._browser = None
         self._context = None
         self._lock = asyncio.Lock()
+        # HTTP status -> how often a loader's own request for comments came
+        # back with it, for the scrape that is running.
+        self._loader_failures = Counter()
+
+    def _note_answer(self, response):
+        """Count the requests for more comments that Reddit turned down.
+
+        A loader fetches its comments with a request of its own. The page shows
+        nothing when that fails, so it is taken from the browser. Nothing is
+        logged here: this runs outside the call it belongs to, and its line
+        would be filed under another one. The next pass logs it.
+        """
+        if response.status >= 400 and "/more-comments/" in urlparse(response.url).path:
+            self._loader_failures[response.status] += 1
 
     async def _ensure_context(self):
         if self._context is not None:
@@ -127,6 +142,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             extra_http_headers={"Accept-Language": settings.ACCEPT_LANGUAGE},
         )
         await self._context.add_init_script(settings._STEALTH_JS)
+        self._context.on("response", self._note_answer)
 
     async def close(self):
         # Best-effort teardown; ignore errors so shutdown never raises.
@@ -224,6 +240,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         if max_runtime and max_runtime > 0:
             started = time.monotonic() if arrived is None else arrived
             deadline = started + max_runtime
+        self._loader_failures.clear()
         state = {
             "reasons": [],          # distinct incompleteness reasons, if any
             "deeplinks_followed": 0,
@@ -233,6 +250,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             "max_runtime": max_runtime,
             "waited": waited,
             "on_progress": on_progress,
+            "expand_wide": bool(expand_wide),
+            "loader_failures": self._loader_failures,
         }
 
         # 1. Load + scrape the main thread page (heavy settle; not "light").
@@ -341,8 +360,9 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         try:
             await page.wait_for_selector(settings.COMMENT_SELECTOR, timeout=comment_ms)
         except PWTimeout:
-            # A thread legitimately can have zero comments; proceed empty.
-            notes.append("no comments rendered (thread may have none)")
+            # A thread legitimately can have zero comments; proceed empty. What
+            # it means is settled below, once the post has been read.
+            pass
 
         # Where the page landed, before anything on it is touched. Reddit moves
         # between its pages without loading a new one, so a click on the wrong
@@ -375,6 +395,23 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                 f"the page changed to another thread while it was being read "
                 f"(opened {opened}, ended on {read}); nothing from it is kept: {url}"
             )
+
+        # A comment's own page has to show that comment. If it does not, the
+        # comments on it are some others, and taking them for the replies asked
+        # for would be a wrong result that reads as a complete one.
+        names = [(c.get("name") or "").lower() for c in scraped.get("comments") or []]
+        wanted = _comment_in(url if light else state.get("landed_on") or url)
+        if wanted and "t1_" + wanted not in names and "" not in names:
+            raise Reddit2MdError(
+                f"the page does not show the comment it is for (it shows "
+                f"{len(names)} other comment(s)); that comment may have been "
+                f"removed: {url}"
+            )
+        if not light:
+            if not read:
+                _add_reason(state, "the post could not be read from the page")
+            if not names and not (scraped.get("post") or {}).get("num_comments"):
+                notes.append("no comments rendered (thread may have none)")
         return scraped
 
     async def _assert_not_blocked(self, page, status, url):

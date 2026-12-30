@@ -1,0 +1,194 @@
+"""A result may say "all expansion controls exhausted" only if every page it was
+read from had finished. Each test here is a way a page can fall short without
+any page or click failing, run for real in headless Chromium against the fake
+Reddit of test_fake_reddit.py (nothing leaves the machine).
+"""
+
+import pytest
+
+import reddit2md
+import reddit2md_continuation as continuation
+import reddit2md_settings as settings
+from reddit2md_playwright import _append_coverage_note, _failure_kind
+from test_fake_reddit import BASE, comment, page, scrape, site
+
+COMPLETE = "all expansion controls exhausted"
+TITLE = f"{BASE}/title/"
+FEED = "/svc/shreddit/more-comments/test/t3_p1"
+
+# A loader the way Reddit's own works: it asks for its comments, and stays where
+# it is if they are not sent.
+ASKS = """
+<script>
+document.addEventListener("click", async (ev) => {
+  const box = ev.target.closest("faceplate-partial[data-asks]");
+  if (!box || box.dataset.asked) return;
+  box.dataset.asked = "1";
+  const answer = await fetch(box.getAttribute("src"), { method: "POST" });
+  if (!answer.ok) { if (box.dataset.asks === "leaves") box.remove(); return; }
+  const c = document.createElement("shreddit-comment");
+  c.setAttribute("thingid", "t1_fed"); c.setAttribute("parentid", "t3_p1");
+  c.setAttribute("depth", "0"); c.setAttribute("author", "fed"); c.setAttribute("score", "1");
+  c.innerHTML = '<div slot="comment"><div class="md"><p>came with the feed</p></div></div>';
+  box.replaceWith(c);
+});
+</script>
+"""
+
+
+def feed_loader(after_failure="stays"):
+    return (f'<faceplate-partial loading="action" data-asks="{after_failure}" src="{FEED}">'
+            "<button>View more comments</button></faceplate-partial>" + ASKS)
+
+
+def with_feed(pages, **kwargs):
+    pages = dict(pages)
+    pages[TITLE] = pages[TITLE].replace("</body>", feed_loader(**kwargs) + "</body>")
+    return pages
+
+
+def notes_of(md):
+    return md.split("## Coverage Notes")[1]
+
+
+def test_a_feed_that_loads_leaves_a_complete_result():
+    md, log, requested = scrape({**with_feed(site()), FEED: "ok"})
+    assert "came with the feed" in md
+    assert COMPLETE in md and "expansion incomplete" not in md
+
+
+def test_a_dead_loader_for_top_level_comments_makes_the_result_incomplete():
+    # It hangs under no comment, so there is no page to fall back on.
+    md, log, requested = scrape(with_feed(site()), status={FEED: 503})
+    assert COMPLETE not in md
+    assert ("expansion incomplete (1 control(s) that load more comments never "
+            "loaded them: HTTP 503 ×1)") in notes_of(md)
+    assert md.count("- **u/") == 11  # what did load is all there
+
+
+def test_a_failed_request_is_told_even_if_its_loader_is_gone():
+    md, log, requested = scrape(with_feed(site(), after_failure="leaves"),
+                                status={FEED: 500})
+    assert COMPLETE not in md
+    assert "expansion incomplete (requests for more comments failed: HTTP 500 ×1)" in md
+    assert "[load] 1 request(s) for more comments failed" in log
+
+
+@pytest.mark.parametrize("status", [429, 403])
+def test_a_refused_loader_ends_the_scrape_like_a_refused_page(status):
+    md, log, requested = scrape(with_feed(site()), status={FEED: status})
+    # The two cutoffs of this thread are not asked for after the refusal.
+    assert requested == [TITLE]
+    assert (f"Reddit refused requests for more comments: HTTP {status} ×1; "
+            "1 control(s) that load more comments never loaded them; stopped "
+            "following 'continue this thread' pages after that refusal, leaving "
+            "1 unvisited") in notes_of(md)
+    assert "do not re-run right away" in md
+    assert f"  - https://www.reddit.com{BASE}/comment/c/" in notes_of(md)
+    assert COMPLETE not in md
+
+
+def test_a_dead_loader_under_a_pages_own_comment_makes_the_result_incomplete():
+    # Its fallback would be the page already open.
+    dead = ('<div><faceplate-partial loading="action" data-dead '
+            f'src="{FEED}"><button>3 more replies</button></faceplate-partial></div>')
+    pages = site()
+    pages[f"{BASE}/comment/c2/"] = page(
+        comment("c2", "t1_c1", 0, comment("c3", "t1_c2", 1, replies_link=None), dead))
+    md, log, requested = scrape(pages)
+    assert requested == [TITLE, f"{BASE}/comment/c/", f"{BASE}/comment/c2/"]
+    assert "1 control(s) that load more comments never loaded them" in md
+    assert COMPLETE not in md
+
+
+def test_the_rest_of_the_thread_is_not_missing_from_a_comments_own_page():
+    # A loader for other top-level comments there is not part of the branch.
+    pages = site()
+    path = f"{BASE}/comment/c/"
+    pages[path] = pages[path].replace("</body>", feed_loader() + "</body>")
+    md, log, requested = scrape(pages, status={FEED: 503},
+                                start=f"https://www.reddit.com{path}")
+    assert "never loaded them" not in md
+
+
+def test_controls_left_alone_on_request_are_not_called_exhausted():
+    md, log, requested = scrape({**with_feed(site()), FEED: "ok"}, wide=False)
+    assert "came with the feed" not in md
+    assert ("expansion incomplete (1 'load more comments' control(s) left "
+            "unclicked, because expand_wide was not requested)") in md
+    assert "Re-run with full (or expand_wide) to load them." in md
+    assert COMPLETE not in md
+
+
+def test_links_that_cannot_be_read_are_not_taken_for_no_links(monkeypatch):
+    monkeypatch.setattr(continuation, "_DEEPLINKS_JS", "() => { throw new Error('gone') }")
+    md, log, requested = scrape(site())
+    assert requested == [TITLE]
+    assert ("expansion incomplete (the links to further pages could not be read "
+            "on 1 page)") in md
+    assert "[deeplink] could not read the links on a page:" in log
+
+
+# --- pages without the comments they should show ------------------------------ #
+
+@pytest.fixture
+def short_waits(monkeypatch):
+    monkeypatch.setattr(settings, "COMMENT_WAIT_TIMEOUT_MS", 1500)
+    monkeypatch.setattr(settings, "LIGHT_COMMENT_WAIT_MS", 800)
+
+
+def test_a_thread_that_shows_none_of_its_comments_is_incomplete(short_waits):
+    md, log, requested = scrape({TITLE: page(count=500)})
+    assert ("0 comments captured of 500 reported; expansion incomplete (no comment "
+            "appeared, although Reddit reports 500)") in md
+    assert "thread may have none" not in md
+    assert "First paragraph." in md  # the post is still worth having
+
+
+def test_a_thread_without_comments_is_complete(short_waits):
+    md, log, requested = scrape({TITLE: page(count=0)})
+    assert "no comments rendered (thread may have none)" in md
+    assert COMPLETE in md
+
+
+@pytest.mark.parametrize("shown", [
+    "", comment("stranger", "t3_p1", 0, replies_link=None),
+], ids=["no comment", "another comment"])
+def test_a_continuation_page_without_its_own_comment_counts_as_not_loaded(short_waits, shown):
+    pages = site()
+    pages[f"{BASE}/comment/c/"] = page(shown)
+    md, log, requested = scrape(pages)
+    assert "body of stranger" not in md
+    assert (f"  - https://www.reddit.com{BASE}/comment/c/ (failed to load: its "
+            "comment was not on the page)") in notes_of(md)
+    assert COMPLETE not in md
+
+
+def test_an_address_whose_comment_is_gone_fails_instead_of_giving_others():
+    with pytest.raises(reddit2md.Reddit2MdError) as failure:
+        scrape({f"{BASE}/comment/zzz/": page(comment("q", "t3_p1", 0, replies_link=None))},
+               start=f"https://www.reddit.com{BASE}/comment/zzz/")
+    assert "the page does not show the comment it is for (it shows 1 other comment(s))" in str(
+        failure.value)
+    assert _failure_kind(str(failure.value)) == "its comment was not on the page"
+
+
+def test_a_page_in_markup_the_scraper_cannot_read_is_not_complete(short_waits):
+    unread = ('<!doctype html><html><body><div data-testid="post-container"><h1>A title</h1>'
+              '</div><div data-testid="comment"><p>words</p></div></body></html>')
+    md, log, requested = scrape({TITLE: unread})
+    assert "expansion incomplete (the post could not be read from the page)" in md
+    assert COMPLETE not in md
+
+
+def test_every_new_reason_still_gives_exactly_one_marker():
+    state = {"reasons": [], "loaders_stuck": 2, "links_unread": 1, "expand_wide": True,
+             "loader_failures": {503: 2}}
+    notes = []
+    _append_coverage_note(notes, {"num_comments": 9}, [], state, True)
+    (marker,) = [n for n in notes if "expansion incomplete" in n]
+    assert COMPLETE not in marker
+    for reason in ("no comment appeared, although Reddit reports 9",
+                   "2 control(s) that load more comments never loaded them: HTTP 503 ×2",
+                   "the links to further pages could not be read on 1 page"):
+        assert reason in marker

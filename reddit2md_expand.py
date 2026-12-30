@@ -9,7 +9,13 @@ import sys
 import time
 
 import reddit2md_settings as settings
-from reddit2md_coverage import _add_reason, _budget_reason, _log, _report
+from reddit2md_coverage import (
+    _add_reason,
+    _budget_reason,
+    _loader_refusal,
+    _log,
+    _report,
+)
 from reddit2md_page_js import _COUNT_JS, _EXPAND_JS, _SCROLL_JS
 
 
@@ -42,7 +48,9 @@ class ExpansionPasses:
         Scrolling runs regardless of the expand flags (it is what loads the
         top-level feed at all); only stub-clicking is gated. A click error, the
         cap, or the time budget records an incompleteness reason in `state` and
-        returns a partial result rather than aborting.
+        returns a partial result rather than aborting. So does Reddit refusing
+        one of the requests the loaders make, which `state` already records
+        (see PlaywrightFetcher._note_answer).
         """
         from playwright.async_api import Error as PWError
         from playwright.async_api import TimeoutError as PWTimeout
@@ -69,6 +77,7 @@ class ExpansionPasses:
         # rest of the page, which leaves the settle pause, the same as any
         # later cycle of an ordinary run.
         wait_for_quiet = True
+        failures = sum((state.get("loader_failures") or {}).values())
         for cycle in range(settings.MAX_EXPANSION_CYCLES):
             if deadline and time.monotonic() > deadline:
                 _add_reason(state, _budget_reason(state))
@@ -121,6 +130,16 @@ class ExpansionPasses:
                 await _report(
                     state, f"main page, pass {cycle + 1}: {count} comments loaded"
                 )
+
+            now_failed = sum((state.get("loader_failures") or {}).values())
+            if now_failed > failures:
+                _log(f"[load] {now_failed - failures} request(s) for more comments failed")
+                failures = now_failed
+            refusal = _loader_refusal(state)
+            if refusal:
+                _log(f"[load] Reddit refused a request for more comments "
+                     f"({refusal}); not asking for any more")
+                return
 
             # Progress is measured by comment growth, NOT by whether stubs were
             # clicked: a stub that loads nothing (unresponsive deep-link, stale

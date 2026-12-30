@@ -17,23 +17,32 @@ from reddit2md_coverage import (
     _budget_reason,
     _failure_kind,
     _first_line,
+    _loader_refusal,
     _log,
     _report,
 )
 from reddit2md_page_js import _DEEPLINKS_JS
 
 
-async def _continuation_links(page, scope=None):
+async def _continuation_links(page, state, scope=None):
     """(cutoffs, shown, hidden links skipped) for the current page.
 
-    See _DEEPLINKS_JS for the two kinds and for `scope`.
+    See _DEEPLINKS_JS for the two kinds and for `scope`. What the page says
+    about loaders that never brought their comments goes into `state`. So does
+    a page that cannot be asked: it gives no links, and a thread whose links
+    were never read must not pass for one that has none.
     """
     try:
         found = await page.evaluate(_DEEPLINKS_JS, scope)
-    except Exception:  # noqa: BLE001 - a page that cannot be asked has no links
-        return [], [], 0
+    except Exception as e:  # noqa: BLE001 - whatever went wrong, the walk goes on
+        found = None
+        _log(f"[deeplink] could not read the links on a page: {_first_line(e)}")
     if not isinstance(found, dict):
+        state["links_unread"] = state.get("links_unread", 0) + 1
         return [], [], 0
+    state["loaders_stuck"] = state.get("loaders_stuck", 0) + int(found.get("stuck") or 0)
+    if state.get("loader_failures") and not found.get("loaders"):
+        state["loaders_vanished"] = True
     return (
         list(found.get("cutoffs") or []),
         list(found.get("shown") or []),
@@ -93,7 +102,7 @@ class ContinuationWalk:
         anon_seen = Counter(_anon_key(c) for c in comments if not c.get("name"))
         visited = {urlparse(main_url).path}
         # Two queues, cutoffs first: see _DEEPLINKS_JS for why they differ.
-        cutoffs, shown, skipped = await _continuation_links(page)
+        cutoffs, shown, skipped = await _continuation_links(page, state)
         first, later = list(cutoffs), list(shown)
         _log(
             f"[deeplink] main page: {len(first)} cutoff page(s) and "
@@ -125,6 +134,18 @@ class ContinuationWalk:
             if deadline and time.monotonic() > deadline:
                 _add_reason(state, _budget_reason(state))
                 state["deeplink_unvisited"] = unvisited()
+                return
+            refusal = _loader_refusal(state)
+            if refusal:
+                # A loader's request was refused. That is Reddit declining to
+                # serve this address as much as a refused page is.
+                state["deeplink_refused"] = refusal
+                state["deeplink_unvisited"] = unvisited()
+                _log(
+                    f"[deeplink] stopping: Reddit refused a request for more "
+                    f"comments ({refusal}); {state['deeplink_unvisited']} "
+                    f"queued page(s) left unvisited"
+                )
                 return
             link = first.pop(0) if first else later.pop(0)
             path = urlparse(link).path
@@ -199,7 +220,7 @@ class ContinuationWalk:
                     anon_seen[anon] = page_anon[anon]
                 comments.append(c)
             # A focused page can have its own deeper cutoffs -> enqueue them.
-            more_cutoffs, more_shown, _ = await _continuation_links(page, scope)
+            more_cutoffs, more_shown, _ = await _continuation_links(page, state, scope)
             queued = {urlparse(q).path for q in first + later}
             added = 0
             for found, queue in ((more_cutoffs, first), (more_shown, later)):
