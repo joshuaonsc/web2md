@@ -135,8 +135,10 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             # The driver is a process of its own. The next call starts another,
             # so one left here would run until the server stops. It takes its
             # browser along when it goes. __aexit__ is what stop() calls, and
-            # it is there before start() has returned. A withdrawn call is
-            # cancelled again at each wait, which the shield keeps out.
+            # it is there before start() has returned. (In the first few
+            # milliseconds of a start it has nothing to stop yet, and a call
+            # withdrawn just then still leaves the driver behind.) A withdrawn
+            # call is cancelled again at each wait, which the shield keeps out.
             self._context = self._browser = self._pw = None
             try:
                 await asyncio.shield(driver.__aexit__(None, None, None))

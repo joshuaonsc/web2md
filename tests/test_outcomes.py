@@ -20,6 +20,7 @@ from mcp.shared.memory import (  # noqa: E402
 )
 
 import article2md  # noqa: E402
+import article2md_extract  # noqa: E402
 import article2md_ft  # noqa: E402
 import article2md_nyt  # noqa: E402
 import article2md_wsj  # noqa: E402
@@ -447,3 +448,48 @@ def test_an_ft_page_that_will_not_show_the_article_sets_the_kind(monkeypatch, sh
     with pytest.raises(article2md.Article2MdError) as failure:
         article2md_ft._read_page(page, page.url)
     assert failure.value.kind == kind
+
+
+# --- kinds that a reader found wrong ------------------------------------------------ #
+
+@pytest.mark.parametrize("status", [400, 405, 414, 422])
+def test_a_status_about_the_request_is_no_refusal(status):
+    assert outcomes.kind_of_http_status(status) == "unreadable"
+
+
+@pytest.mark.parametrize("message, kind", [
+    ("BrowserType.launch: Target page, context or browser has been closed", "internal"),
+    ("Page.goto: Target page, context or browser has been closed", "internal"),
+    ("Page.goto: net::ERR_CONNECTION_REFUSED at https://www.example.com/", "unreachable"),
+])
+def test_a_browser_that_does_not_run_is_not_a_site_that_does_not_answer(message, kind):
+    assert outcomes.kind_of_browser_error(message) == kind
+
+
+def test_a_page_that_goes_quiet_half_way_ran_out_of_time():
+    import requests
+    from urllib3.exceptions import ProtocolError, ReadTimeoutError
+
+    quiet = requests.ConnectionError(ReadTimeoutError(None, None, "Read timed out."))
+    assert article2md._broken_read_kind(quiet) == "timeout"
+    for error in (requests.ConnectionError(ProtocolError("broken")), requests.ConnectionError()):
+        assert article2md._broken_read_kind(error) == "unreachable"
+
+
+@pytest.mark.parametrize("address", [
+    "https://[reddit.com/r/a/comments/abc", "https://www.reddit.com]/r/a/comments/abc",
+])
+def test_an_address_that_cannot_be_taken_apart_is_a_bad_request(address):
+    is_error, text = _call("reddit_to_markdown", url=address)
+    assert is_error and "FAILED: " in text and "Outcome: bad_request" in text
+
+
+def test_a_block_page_a_publisher_answered_with_is_a_refusal():
+    page = ("<html><head><title>Attention Required!</title></head><body>"
+            "<h1>Sorry, you have been blocked</h1><h2>Why have I been blocked?</h2>"
+            "</body></html>")
+    result = article2md_extract._extract(
+        page.encode(), "https://www.washingtonpost.com/a/", "https://www.washingtonpost.com/a/",
+        "text/html; charset=utf-8", wapo_direct=True)
+    assert "a page saying access was blocked" in result["error"]
+    assert article2md._page_failure_kind(result["status"], result["error"]) == "refused"

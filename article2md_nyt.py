@@ -8,7 +8,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from article2md import Article2MdError, _same_nyt_page, _nyt_url, validate_url
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
-from web2md_outcomes import kind_of_http_status
+from web2md_outcomes import kind_of_browser_error, kind_of_http_status
 
 _HOSTS = {"nytimes.com", "www.nytimes.com"}
 _GOOGLEBOT = (
@@ -178,7 +178,8 @@ def render(url):
                 "nyt_bpc requires Chromium. Run playwright install chromium", kind="internal"
             ) from exc
         raise Article2MdError(
-            "NYT browser could not open the requested article", kind="unreachable"
+            "NYT browser could not open the requested article",
+            kind=kind_of_browser_error(str(exc)),
         ) from exc
 
 

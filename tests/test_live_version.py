@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,15 @@ def repo(tmp_path):
     return folder
 
 
+@pytest.fixture
+def held(monkeypatch):
+    """Makes this process one that has loaded the folder's server.py."""
+    def load(folder):
+        monkeypatch.setitem(sys.modules, "the_server_under_test",
+                            types.SimpleNamespace(__file__=str(folder / "server.py")))
+    return load
+
+
 # --- what the line says ---------------------------------------------------------- #
 
 @needs_git
@@ -77,8 +87,9 @@ def test_local_changes_are_those_to_tracked_files_when_the_server_starts(repo, s
 
 
 @needs_git
-def test_a_folder_that_has_moved_on_owes_a_restart_until_it_is_back(repo):
+def test_a_folder_that_has_moved_on_owes_a_restart_until_it_is_back(repo, held):
     first = _git(repo, "rev-parse", "HEAD")
+    held(repo)
     live = at_start(repo)
     second = _commit(repo, "two")
     assert live.line() == (
@@ -87,6 +98,53 @@ def test_a_folder_that_has_moved_on_owes_a_restart_until_it_is_back(repo):
     assert "restart" not in at_start(repo).line()
     _git(repo, "checkout", "-q", first)
     assert "restart" not in live.line()
+
+
+@needs_git
+def test_an_edit_that_is_not_committed_owes_a_restart_too(repo, held):
+    held(repo)
+    live = at_start(repo)
+    before = live.line()
+    (repo / "server.py").write_text("edited")
+    assert live.line() == before + "; a restart is owed"
+    os.utime(repo / "server.py", (1, 1))
+    (repo / "server.py").write_text("one")  # back as it was, at another time
+    assert live.line() == before
+
+
+@needs_git
+def test_a_commit_that_changes_no_code_owes_nothing(repo, held):
+    held(repo)
+    live = at_start(repo)
+    (repo / "README.md").write_text("words")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-q", "-m", "words")
+    now = _git(repo, "rev-parse", "--short=7", "HEAD")
+    assert live.line().endswith(f"; the folder is now at {now}")
+
+
+@needs_git
+def test_changes_the_server_was_started_with_owe_nothing_once_committed(repo, held):
+    held(repo)
+    (repo / "server.py").write_text("edited")
+    live = at_start(repo)
+    _commit(repo, "edited")
+    assert "restart" not in live.line() and "the folder is now at" in live.line()
+
+
+@pytest.mark.parametrize("change", ["edit", "remove"])
+def test_an_article_worker_that_changed_is_in_use_without_a_restart(tmp_path, held, change):
+    folder = _files(tmp_path / "plain-folder")  # git has no part in this
+    (folder / "server.py").write_text("one")
+    worker = folder / "article2md_extract.py"
+    worker.write_text("one")
+    held(folder)
+    live = at_start(folder)
+    assert ";" not in live.line()
+    worker.write_text("two") if change == "edit" else worker.unlink()
+    assert live.line().endswith("; newer article code is in use")
+    (folder / "server.py").write_text("two")
+    assert live.line().endswith("; newer article code is in use, a restart is owed")
 
 
 @needs_git
@@ -127,8 +185,9 @@ def _packed_worktree(repo):
 @pytest.mark.parametrize("arrange", [
     lambda repo: repo, _packed, _detached, _worktree, _packed_worktree,
 ], ids=["branch", "packed", "detached", "worktree", "packed-worktree"])
-def test_the_commit_on_disk_is_read_wherever_git_keeps_it(repo, arrange, monkeypatch):
+def test_the_commit_on_disk_is_read_wherever_git_keeps_it(repo, arrange, monkeypatch, held):
     folder = arrange(repo)
+    held(folder)
     live = at_start(folder)
     assert live.commit == _git(folder, "rev-parse", "HEAD")
     assert commit_on_disk(folder) == live.commit

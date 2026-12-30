@@ -225,7 +225,7 @@ Every result names its outcome in one word, so a program need not read the sente
 - **A failed call** is flagged as an error. Its text gives the reason after `FAILED: ` and, on the line below the reason, `Outcome: ` with one of `busy`, `refused`, `unreachable`, `timeout`, `not_found`, `unreadable`, `bad_request` or `internal`.
 - **A finished call** has `[outcome] ` with its word on the last line but one of the processing log, above `[size]`. For a thread it is `complete`, `incomplete` or `partial_scope`. For an article it is `ok`, `cut`, `possible_preview` or `very_short`.
 
-Both also carry a `[server]` line at the top of the log with the version, the commit the server was started from and the date of the project instructions, for example `[server] web2md 2.0, commit 455fa97, instructions 2026-12-17 16:20`. When the folder has been updated since, the line ends by saying that a restart is owed.
+Both also carry a `[server]` line at the top of the log with the version, the commit the server was started from and the date of the project instructions, for example `[server] web2md 2.0, commit 455fa97, instructions 2026-12-17 16:20`. When the folder has changed since, the line ends by saying how: the commit it is at now, `newer article code is in use` when a file that each article call reads from disk was edited, and `a restart is owed` when a file the server holds was.
 
 A call with a missing argument or an unknown `vault` is turned away before the tool runs. It is flagged as an error too and has none of these lines.
 

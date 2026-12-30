@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 import requests
+from urllib3.exceptions import ReadTimeoutError
 import article2md_limits as _limits
 from web2md_outcomes import ReportedError, kind_of_http_status
 
@@ -265,6 +266,15 @@ def _validate_archive_address(url):
     validate_url(url)
 
 
+def _broken_read_kind(error):
+    """The kind of failure when a page stopped coming while it was being read.
+
+    requests reports a page that goes quiet half way as a broken connection.
+    """
+    cause = error.args[0] if error.args else None
+    return "timeout" if isinstance(cause, ReadTimeoutError) else "unreachable"
+
+
 def _read_response_body(response, deadline, cancel_event=None, *, source="archive.is"):
     """Read a bounded HTML response, stopping if the overall fetch budget expires."""
     content_length = response.headers.get("Content-Length", "")
@@ -386,7 +396,7 @@ def _fetch_archive_html(url, cancel_event=None, *, address=None, deadline=None):
                 ) from e
             except requests.RequestException as e:
                 raise Article2MdError(
-                    "could not read the archive.is page", kind="unreachable"
+                    "could not read the archive.is page", kind=_broken_read_kind(e)
                 ) from e
             _check_cancelled(cancel_event)
             return html, current, deadline, response_content_type
@@ -1007,7 +1017,8 @@ def _fetch_wapo_html(url, cancel_event):
                     ) from exc
                 except requests.RequestException as exc:
                     raise Article2MdError(
-                        "could not read the Washington Post page", kind="unreachable"
+                        "could not read the Washington Post page",
+                        kind=_broken_read_kind(exc),
                     ) from exc
                 _check_cancelled(cancel_event)
                 return body, current, content_type

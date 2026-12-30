@@ -237,7 +237,11 @@ def _announce(line):
 
 def _thread_label(url):
     """A thread URL cut down to what identifies it: r/<sub>/comments/<id>."""
-    parts = [part for part in urlparse(url).path.split("/") if part]
+    try:
+        path = urlparse(url).path
+    except ValueError:  # a stray bracket; validate_url() says so in full
+        return "invalid URL"
+    parts = [part for part in path.split("/") if part]
     if "comments" in parts:
         parts = parts[: parts.index("comments") + 2]
     return "/".join(parts)[:80] or url[:80]

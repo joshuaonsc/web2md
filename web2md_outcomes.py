@@ -32,7 +32,8 @@ FAILURES = {
     "unreadable": "Something came back that could not be used as the thread or "
                   "the article: an error page, a preview, another page, a "
                   "saved copy of a bot check. A repeat will most likely read "
-                  "the same.",
+                  "the same. One case is worth a repeat: a Reddit page that "
+                  "changed to another thread while it was being read.",
     "bad_request": "The address or an option is not one the tool takes. "
                    "Correct the call.",
     "internal": "A fault in this server, or a part it is missing. Someone has "
@@ -70,6 +71,11 @@ class ReportedError(Exception):
         self.kind = kind if kind in FAILURES else "internal"
 
 
+# The statuses that turn this machine away. The other 4xx ones, such as 400 and
+# 414, are about the request.
+_REFUSING_STATUSES = {401, 402, 403, 407, 429, 451}
+
+
 def kind_of_http_status(status):
     """The kind of failure an HTTP status stands for; None is no answer at all."""
     if status is None or status >= 500:
@@ -78,9 +84,19 @@ def kind_of_http_status(status):
         return "not_found"
     if status == 408:
         return "timeout"
-    if status >= 400:
+    if status in _REFUSING_STATUSES:
         return "refused"
     return "unreadable"
+
+
+def kind_of_browser_error(message):
+    """The kind of failure when Chromium could not open a page.
+
+    A browser that does not start, or that goes away, is a fault on this machine.
+    """
+    if "BrowserType.launch" in message or "has been closed" in message:
+        return "internal"
+    return "unreachable"
 
 
 # The kinds of a finished result are read from the fixed phrases it already

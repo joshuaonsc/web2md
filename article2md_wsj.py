@@ -14,7 +14,7 @@ from article2md import (
     validate_url,
 )
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
-from web2md_outcomes import kind_of_http_status
+from web2md_outcomes import kind_of_browser_error, kind_of_http_status
 
 _HOSTS = {"wsj.com", "www.wsj.com", "s.wsj.net"}
 _RENDER_SECONDS = 25
@@ -354,7 +354,8 @@ def render(url):
                 kind="internal",
             ) from exc
         raise Article2MdError(
-            "WSJ browser could not open the requested article", kind="unreachable"
+            "WSJ browser could not open the requested article",
+            kind=kind_of_browser_error(str(exc)),
         ) from exc
 
 

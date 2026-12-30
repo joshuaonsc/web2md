@@ -371,9 +371,13 @@ the date of the project instructions in the folder. The article workers are read
 from disk on every call while the server keeps the code it was started with, so
 an update without a restart leaves the two running together. The trials of
 section 7 depend on knowing which code answered. When the folder's commit is no
-longer the one the server started from, the line says that a restart is owed. The
-server asks git once, when it starts, and for each result reads the current
-commit from git's own files. The line holds no path, branch or name.
+longer the one the server started from, the line gives the new one. Whether a
+restart is owed is settled by the files themselves: it is when one that the
+server holds differs from what was there at the start, committed or not. An
+edited article worker needs no restart, and the line says that newer article
+code is in use. A commit that changes only documents owes nothing. The server
+asks git once, when it starts, and for each result reads the current commit from
+git's own files. The line holds no path, branch or name.
 
 Commits: [`26b9c70`][26b9c70], [`f0d3fa3`][f0d3fa3].
 

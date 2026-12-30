@@ -3,18 +3,20 @@
 The server keeps the code it was started with, while the article workers are
 read from disk on every call. After an update without a restart the two run
 together, and a trial of a fix tries the code from before it. So every result
-names the version the server started with, and says so when the folder has moved
-on since.
+names the version the server started with, and says what has changed in the
+folder since: its commit, the code the server holds, or the code read anew.
 
 The line travels with every result, so it holds a version number, commit ids
 and a date. It never holds a path, a branch, or the name of a machine or a
 person. What cannot be found out is "unknown", and nothing here can fail a call.
 """
 
+import hashlib
 import os
 import re
 import subprocess
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 UNKNOWN = "unknown"
@@ -34,6 +36,7 @@ class Version:
     commit: str | None  # the whole id, or None when git could not say
     changed: bool       # whether tracked files differed from that commit
     instructions: str   # the "Last edited" stamp of the project instructions
+    code: dict = field(default_factory=dict)  # each .py file's content, as a hash
 
     def line(self):
         """For the server's window and the log of every result."""
@@ -42,10 +45,20 @@ class Version:
         if self.changed:
             text += " with local changes"
         text += f", instructions {self.instructions}"
+        since = []
         now = commit_on_disk(self.folder)
         if self.commit and now and now != self.commit:
-            text += f"; the folder is now at {now[:7]}, a restart is owed"
-        return text
+            since.append(f"the folder is now at {now[:7]}")
+        # By content, and not by commit or by time: a commit can change nothing
+        # but a document, and a checkout touches files it does not change.
+        edited = {name for name, content in self.code.items()
+                  if _content(self.folder / name) != content}
+        held = {name for name in edited if _is_held(self.folder / name)}
+        if edited - held:
+            since.append("newer article code is in use")
+        if held:
+            since.append("a restart is owed")
+        return text + ("; " + ", ".join(since) if since else "")
 
     def for_clients(self):
         """For the version a client is given when it connects."""
@@ -63,6 +76,29 @@ def at_start(folder):
         commit=commit,
         changed=changed,
         instructions=_found_in(folder / "web2md_project_instructions.txt", _EDITED_RE),
+        code={path.name: _content(path) for path in folder.glob("*.py")},
+    )
+
+
+def _content(path):
+    """A file's content as a hash, or None when it cannot be read."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _is_held(path):
+    """Whether this process has loaded the file.
+
+    A change to such a file does nothing until the server is started again. The
+    other files are the article workers, which each call runs from disk.
+    """
+    loaded = [getattr(module, "__file__", None) for module in list(sys.modules.values())]
+    return any(
+        file and os.path.basename(file) == path.name
+        and os.path.realpath(file) == os.path.realpath(path)
+        for file in loaded
     )
 
 

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from article2md import Article2MdError, _ft_app_url, validate_url
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
-from web2md_outcomes import kind_of_http_status
+from web2md_outcomes import kind_of_browser_error, kind_of_http_status
 
 _HOSTS = {"app.ft.com", "app-api.ft.com"}
 _RENDER_SECONDS = 25
@@ -241,7 +241,8 @@ def render(app_url):
                 "ft_app requires Chromium. Run playwright install chromium", kind="internal"
             ) from exc
         raise Article2MdError(
-            "ft_app could not open the requested article in Chromium", kind="unreachable"
+            "ft_app could not open the requested article in Chromium",
+            kind=kind_of_browser_error(str(exc)),
         ) from exc
 
 
