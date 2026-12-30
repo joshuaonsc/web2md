@@ -8,6 +8,8 @@ made up, and the ways a page sets its paragraphs are those of
 test_article2md_linked_text.py.
 """
 
+import time
+
 import pytest
 
 pytest.importorskip("trafilatura")
@@ -517,3 +519,14 @@ def test_a_list_under_the_headline_is_not_named():
     result = article2md_extract._extract(page, COPY, URL, "text/html; charset=utf-8")
 
     assert result["notes"] == []
+
+
+def test_a_row_of_numbers_after_a_full_stop_takes_no_time():
+    row = "Points by week for Doe Jr. " + " ".join(map(str, range(10, 50))) + " and then none"
+    began = time.process_time()
+
+    assert not article2md_extract._SENTENCE_END_RE.search(row)
+    assert time.process_time() - began < 1
+    for end in ("It was so.1", "It was so.[12]", "It was so. 3 4 ■", "It was so.”12"):
+        assert article2md_extract._SENTENCE_END_RE.search(end)
+    assert not article2md_extract._SENTENCE_END_RE.search("It cost $4.123")

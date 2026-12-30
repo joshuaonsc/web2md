@@ -235,10 +235,11 @@ _UNSEEN_RE = re.compile(
 )
 # The end of a sentence, or of the words that lead into a quotation or a list.
 # A footnote mark or an end sign may follow a full stop, except after a digit,
-# where it would be the rest of a number.
+# where it would be the rest of a number. The digits are taken one at a time: in
+# groups, a row of numbers could be split in more ways than there is time to try.
 _SENTENCE_END_RE = re.compile(
     r"[.!?…:][\"'”’)\]]*$|"
-    r"(?<!\d)[.!?…][\"'”’)\]]*(?:\s*(?:\[?\d{1,3}\]?|[*†‡■♦]))+$"
+    r"(?<!\d)[.!?…][\"'”’)\]]*(?:\s*(?:\[?\d\]?|[*†‡■♦]))+$"
 )
 # What stands between the names in a row of links or a byline.
 _JOINING_WORDS_RE = re.compile(r"(?:[\W_]|\b(?:and|by|or)\b)*", re.IGNORECASE)
@@ -3088,26 +3089,21 @@ def _wapo_plain_comparison(value):
     """Compare article words through Markdown's link and punctuation changes."""
     value = value or ""
     kept, index = [], 0
-    while index < len(value):
-        if value[index:index + 2] == "](":
-            end, depth = index + 2, 1
-            while end < len(value) and depth:
-                if value[end] == "\\" and end + 1 < len(value):
-                    end += 2
-                    continue
-                if value[end] == "(":
-                    depth += 1
-                elif value[end] == ")":
-                    depth -= 1
-                end += 1
-            if not depth:
-                kept.append("]")
-                index = end
+    while (address := value.find("](", index) + 1) > 0:
+        kept.append(value[index:address])
+        end, depth = address + 1, 1
+        while end < len(value) and depth:
+            if value[end] == "\\" and end + 1 < len(value):
+                end += 2
                 continue
-        kept.append(value[index])
-        index += 1
-    value = unicodedata.normalize("NFKC", "".join(kept)).casefold()
-    return "".join(char for char in value if char.isalnum())
+            if value[end] == "(":
+                depth += 1
+            elif value[end] == ")":
+                depth -= 1
+            end += 1
+        index = address if depth else end
+    value = unicodedata.normalize("NFKC", "".join([*kept, value[index:]])).casefold()
+    return "".join(filter(str.isalnum, value))
 
 
 def _wapo_article_tree(tree, requested_url, lxml_html):
