@@ -715,10 +715,34 @@ are partly hidden from view and whatever the site sets beside or after the
 story, because a warning on a good page would teach the reader to ignore it.
 After the last passage that came through, it stops where the page leaves the
 box that holds the story; a second column built like the first still belongs to
-it. A page without an `<article>` is not checked, nor is one whose `<article>`
-is a reader's comment or a card for another story, and a Post page read directly
-has a stricter check of its own (5.26). The reading model is still told not to
-call an article complete.
+it. A page whose only `<article>` is a reader's comment or a card for another
+story is not checked, and a Post page read directly has a stricter check of its
+own (5.26). The reading model is still told not to call an article complete.
+
+Many pages have no `<article>`, and nothing on them says where the story is. It
+is worked out from the text that came through. The story is taken to stand in
+the smallest element with at least two thirds of those passages in it, so one
+passage from a notice or a comment does not widen it. Where the publisher marks
+one element as the article's text (`itemprop="articleBody"` or
+`role="article"`) and three of the passages stand in it, that element is taken.
+
+A missing passage counts there if it stands in the same kind of box as the
+others. Between two of them it also counts as loose words, in a plain box of
+its own or in a list of sentences. Above the first passage and below the last a
+site sets things of its own, so a missing passage counts there only where it
+follows on from the others. Any other line ends the search, a heading too, so
+an opening or a closing section that loses its only sentence is not noted. A
+line whose links lead to no other site ends it as well, as an invitation to
+sign in has them; a link to a sharing service counts as one of the site's own.
+Below the last passage a rule (`<hr>`) also ends the search.
+
+The page is left alone when fewer than three passages came through, and when
+the passages look like posts or like several stories. A thread or a front page
+shows itself by what comes back between its passages, such as a name, a date, a
+picture or a linked headline. A story laid out like one is left alone as well,
+which is the safer mistake. A page of more than 10,000 elements or 500,000
+characters of text is left alone too, because the search takes longer the
+larger the page is, and an article that takes over 15 seconds is lost (5.19).
 
 Commits: [`b6e7614`][b6e7614], [`613e2e1`][613e2e1], [`5cbe042`][5cbe042].
 
@@ -788,6 +812,14 @@ that link hidden, the box went, sentence and all. The links in a box are now
 left as they are where hiding them would have it dropped, by Trafilatura's own
 measure, and so are links in loose words after a picture, which Trafilatura
 finds only by the link.
+
+On a page without an `<article>` nobody can say beforehand which links are the
+story's. Such a page is read as it is. If sentences of its story turn out to be
+missing (5.18), or a list of outside sources does, their links alone are written
+as marks and the page is read a second time. A list counts if it stands between
+passages of the story, or below them under a label such as "Sources" or "Further
+reading". The second text is taken only if it is the first one with those lines
+added and every other line unchanged. A page that lost nothing is read once.
 
 A copy's markup is indented, and Trafilatura keeps the line breaks and spaces
 it finds inside a line of text. In trial 13 the byline stood at the top of the
@@ -1283,11 +1315,14 @@ Live pages are loaded sparingly and one at a time.
   its wording in sixteen languages (5.24). One in another language or in
   other words comes back as a few words that the Retrieval Notes call very
   short. Text left out of an article is noted when it reads as a sentence. A
-  lost heading, label or list of links is not, and neither is anything on a page
-  without an `<article>` (5.18). A picture that stands apart from the text is
-  named only when it has a caption (5.20). What a site sets after its article is
-  recognised by its shape, and a shape no trial has shown stays in the text
-  (5.19).
+  lost heading, label or list of links is not. On a page without an `<article>`
+  a loss is noted only where the story can be told from the rest of the page. A
+  very short story can lose a sentence there with no note, and so can one laid
+  out like a thread. An opening or closing sentence whose links lead to no other
+  site can stay lost without a note, because an invitation to sign in looks the
+  same (5.18). A picture that stands apart from the text is named only when it
+  has a caption (5.20). What a site sets after its article is recognised by its
+  shape, and a shape no trial has shown stays in the text (5.19).
 
 ## 9. What I would change
 

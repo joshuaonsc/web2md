@@ -334,10 +334,12 @@ def test_what_the_tool_took_out_itself_is_named_once():
     ]
 
 
-def test_a_page_without_an_article_element_is_not_checked():
+def test_a_page_without_an_article_element_is_checked_too():
     main = _article("<div>The ferry stops in winter.</div>").replace("article>", "section>")
 
-    assert _missing(_result(main)) == []
+    assert _missing(_result(main)) == [
+        f'{MISSING}1 passage of the article. Opening words: "The ferry stops in winter".'
+    ]
 
 
 def test_the_cards_of_other_stories_are_not_checked():
