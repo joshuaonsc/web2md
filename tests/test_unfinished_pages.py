@@ -463,6 +463,18 @@ def test_a_stand_in_does_not_make_a_branch_the_whole_thread():
     assert THREAD_THERE not in md
 
 
+@pytest.mark.parametrize("inside, count", [
+    ((), 1), ((lone("r1", "t1_c", 1), lone("r2", "t1_c", 1)), 3),
+    ((lone("c", "t1_up", 1, lone("c1", "t1_c", 2)),), 3),
+], ids=["asked-for", "with-replies", "above-it"])
+def test_a_stand_in_inside_no_comment_does_not_make_a_branch_the_whole_thread(
+        short_waits, inside, count):
+    own = stand_in(0).replace("</shreddit-comment>", "".join(inside) + "</shreddit-comment>")
+    md, log, requested = scrape({OWN: page(own, count=400)}, start=AT_C)
+    assert f"{count} comments captured from one branch of the thread" in notes_of(md)
+    assert THREAD_THERE not in md
+
+
 def test_a_stand_in_is_no_reply_that_a_page_brought():
     # Reddit shows the whole thread at the address of c, which was removed.
     thread = removed(page(comment("c", "t3_p1", 0, stand_in(1), replies_link="cutoff"),

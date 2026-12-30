@@ -10,7 +10,9 @@ import pytest
 import reddit2md
 import reddit2md_playwright as backend
 import reddit2md_settings as settings
-from reddit2md_playwright import PlaywrightFetcher, _budget_reason
+from reddit2md_playwright import (
+    PlaywrightFetcher, _append_coverage_note, _budget_reason,
+)
 
 URL = "https://www.reddit.com/r/python/comments/abc123/title/"
 ARGS = (URL, True, True, 0, 0)  # url, expand_deep, expand_wide, delay, buffer
@@ -185,6 +187,17 @@ def test_the_coverage_note_says_when_the_budget_went_on_waiting():
     assert _budget_reason({"max_runtime": 210, "waited": 0.2}) == (
         "hit the 210s time budget")
     assert _budget_reason({"max_runtime": 210}) == "hit the 210s time budget"
+
+
+def test_a_last_page_cut_off_after_a_wait_in_line_names_the_wait():
+    # The hard stop ends the walk inside a page, before any step looks at the budget.
+    notes = []
+    _append_coverage_note(
+        notes, {"num_comments": 50}, [{"author": "a", "body": "x"}] * 40,
+        {"reasons": [], "max_runtime": 210, "waited": 95, "deeplink_failed": 1,
+         "deeplink_failures": {"ran out of time": 1}}, True)
+    (marker,) = [n for n in notes if "expansion incomplete" in n]
+    assert "95s of it spent waiting for another scrape to finish" in marker
 
 
 def test_through_the_server_the_second_of_two_calls_is_told_the_server_was_busy(

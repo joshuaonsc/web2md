@@ -289,8 +289,9 @@ def test_a_browser_that_does_not_start_is_given_up_on(monkeypatch):
             await asyncio.sleep(600)
 
         fetcher._ensure_context = never
-        with pytest.raises(reddit2md.Reddit2MdError, match="the browser did not start"):
+        with pytest.raises(reddit2md.Reddit2MdError, match="the browser did not start") as told:
             await fetcher.fetch(MAIN, True, True, 0, 0, max_runtime=60)
+        assert told.value.kind == "timeout"  # the next call starts from nothing
         assert not fetcher._lock.locked()
 
     asyncio.run(asyncio.wait_for(run(), 5))
@@ -315,7 +316,57 @@ def test_a_call_that_waited_in_line_does_not_wait_past_its_end_for_the_browser()
     asyncio.run(asyncio.wait_for(run(), 10))
 
 
+def test_an_address_that_holds_the_word_crashed_is_no_crash():
+    from playwright.async_api import Error as PWError
+
+    thread = f"{BASE}/my_laptop_crashed/"
+
+    async def run():
+        fetcher = PlaywrightFetcher()
+
+        class Unreachable:
+            async def goto(self, url, **kwargs):
+                raise PWError(f"Page.goto: net::ERR_INTERNET_DISCONNECTED at {url}")
+
+        with pytest.raises(reddit2md.Reddit2MdError, match="page navigation failed") as told:
+            await fetcher._open_and_scrape(
+                Unreachable(), f"https://www.reddit.com{thread}", True, True, 0, 0, [], {})
+        assert told.value.kind == "unreachable"
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
 # --- a call that is withdrawn -------------------------------------------------- #
+
+@pytest.mark.parametrize("turns", [1, 2, 3])
+def test_a_browser_whose_closing_is_cut_short_is_not_used_again(turns):
+    closed = []
+
+    class Part:
+        def __init__(self, name):
+            self.name = name
+
+        async def close(self):
+            await asyncio.sleep(0.02)
+            closed.append(self.name)
+
+        stop = close
+
+    async def run():
+        fetcher = PlaywrightFetcher()
+        fetcher._context, fetcher._browser, fetcher._pw = map(Part, ("tabs", "browser", "driver"))
+        closing = asyncio.ensure_future(fetcher.close())
+        for _ in range(turns):
+            await asyncio.sleep(0.005)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert fetcher._context is fetcher._browser is fetcher._pw is None
+        await asyncio.sleep(0.2)
+
+    asyncio.run(run())
+    assert closed == ["tabs", "browser", "driver"]
+
 
 @pytest.mark.parametrize("after", [0, 0.01, 0.3, 1.5])
 def test_a_withdrawn_call_leaves_nothing_behind(after):

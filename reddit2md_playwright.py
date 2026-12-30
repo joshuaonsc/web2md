@@ -56,7 +56,7 @@ from reddit2md_listing import (
 )
 from reddit2md_page_js import _EXTRACT_JS
 from reddit2md_time import PageStuck, _ask, _cap_ms, _hard_left, _soft_ms
-from web2md_outcomes import kind_of_browser_error, kind_of_http_status
+from web2md_outcomes import kind_of_browser_error, kind_of_http_status, tab_crashed
 
 # Kept importable from here for the code and the tests that take them from
 # this module.
@@ -297,20 +297,27 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
 
     async def close(self):
         # Best-effort teardown; ignore errors so shutdown never raises. All of
-        # it together has the time that one part has.
-        until = time.monotonic() + settings.CLOSE_LIMIT_S
-        for closer in (
+        # it together has the time that one part has. The handles are let go of
+        # first, and a call withdrawn meanwhile does not end the closing: a
+        # browser that is half closed and kept would fail every later call.
+        parts = (
             getattr(self._context, "close", None),
             getattr(self._browser, "close", None),
             getattr(self._pw, "stop", None),
-        ):
-            if closer is None:
-                continue
-            try:
-                await asyncio.wait_for(closer(), max(0.5, until - time.monotonic()))
-            except Exception:  # noqa: BLE001 - teardown must not raise
-                pass
+        )
         self._context = self._browser = self._pw = None
+
+        async def shut():
+            until = time.monotonic() + settings.CLOSE_LIMIT_S
+            for closer in parts:
+                if closer is None:
+                    continue
+                try:
+                    await asyncio.wait_for(closer(), max(0.5, until - time.monotonic()))
+                except Exception:  # noqa: BLE001 - teardown must not raise
+                    pass
+
+        await asyncio.shield(shut())
 
     async def _open_browser(self, answer_by=None):
         """The tab for a scrape, in the warm browser or in one started for it.
@@ -333,7 +340,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             await self.close()  # the next call starts from nothing
             raise Reddit2MdError(
                 f"the browser did not start within {limit:.0f}s",
-                kind="internal",
+                kind="timeout",
             ) from None
 
     async def fetch(self, url, expand_deep, expand_wide, delay, buffer,
@@ -538,7 +545,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             raise PageStuck(f"{e}: {url}", kind=e.kind) from e
         except PWError as e:
             self._page_broken = True
-            what = ("the browser tab crashed" if "crashed" in str(e)
+            what = ("the browser tab crashed" if tab_crashed(str(e))
                     else "browser error on the page")
             raise Reddit2MdError(f"{what}: {_first_line(e)} ({url})", kind="timeout") from e
         except Reddit2MdError as e:
@@ -577,7 +584,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             raise Reddit2MdError(f"page load timed out after "
                                  f"{load_ms // 1000}s: {url}", kind="timeout") from e
         except PWError as e:
-            if "crashed" in str(e):
+            if tab_crashed(str(e)):
                 raise
             raise Reddit2MdError(f"page navigation failed: {e} ({url})",
                                  kind=kind_of_browser_error(str(e))) from e
@@ -632,7 +639,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         try:
             scraped = await _ask(page, state, _EXTRACT_JS)
         except PWError as e:
-            if "crashed" in str(e) or "has been closed" in str(e):
+            if tab_crashed(str(e)) or "has been closed" in str(e):
                 raise
             raise Reddit2MdError(f"DOM extraction failed: {e} ({url})", kind="unreadable") from e
 
@@ -669,6 +676,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             for c in shown
         )
         others = not light and state.get("whole_thread")
+        # A stand-in that stands inside no comment may be the one asked for.
+        others = others or not light and "t1_deleted" in names
         if wanted and "t1_" + wanted not in names and "" not in names and not (
             replies or others
         ):

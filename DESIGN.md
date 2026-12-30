@@ -341,8 +341,10 @@ a line in the notes tells the reader about the address.
 
 Where a comment stands is read from the parent it names. For some removed
 replies Reddit sends a stand-in that names none, so its place is taken from the
-comment it is written inside. Otherwise it would count as a comment beside every
-branch, and the listing would show it as an answer to the post.
+comment it is written inside. Otherwise it would count as a comment beside
+every branch, and the listing would show it as an answer to the post. One that
+is written inside no comment can be the comment asked for or one above it, so
+it does not make the result a thread.
 
 Otherwise the result is that branch and holds nothing else. A click can bring
 other parts of the thread into the page, and so can the page of a removed
@@ -355,16 +357,17 @@ progress, is the fuller answer and is left for later (section 10).
 The budget is looked at between steps, so a step needs a limit of its own. A
 continuation page begun at 209 seconds could take another 50 when it was slow
 at every turn, and the result then came after Claude had stopped listening.
-Every pause for more comments now ends with the budget, so that what has arrived
-can still be read, and 15 seconds past the budget everything stops. A script
-inside a page gets 30 seconds, because Playwright
-gives it no limit: a page that hung held the browser, and every later call
-waited behind it. A tab that hangs or crashes is replaced by a new one, twice
-at most in one scrape. After a page that failed, an empty page is loaded in the
-tab: a tab that was only slow takes it at once and is used again. The page is
-listed as not loaded, and the comments read before it are kept, also when the
-browser itself goes. All of this was reproduced on made-up pages. No trial has
-met it.
+Every pause for more comments now ends with the budget, so that what has
+arrived can still be read, and 15 seconds past the budget everything stops. A
+script inside a page gets 30 seconds, because Playwright gives it no limit: a
+page that hung held the browser, and every later call waited behind it. A tab
+that hangs or crashes is replaced by a new one, twice at most in one scrape.
+After a page that failed, an empty page is loaded in the tab: a tab that was
+only slow takes it at once and is used again. The page is listed as not loaded,
+and the comments read before it are kept, also when the browser itself goes. A
+browser that is being closed is not used again, also when the call that closes
+it is withdrawn meanwhile. All of this was reproduced on made-up pages. No
+trial has met it.
 
 Commits: [`42ff2dc`][42ff2dc], [`dc0a152`][dc0a152].
 

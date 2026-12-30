@@ -1,4 +1,4 @@
-Last edited: 2026-12-30 10:07
+Last edited: 2026-12-30 10:37
 
 Summarize Reddit discussions scraped with reddit2md, the Reddit converter of the web2md MCP server (connector name: web2md; tool name: reddit_to_markdown). Identify and document tool failures to support ongoing improvement of the reddit2md integration.
 
@@ -87,7 +87,7 @@ The reddit2md tool reports hard failures as a tool error whose text contains "FA
 - HTTP status on load (message like "HTTP NNN loading <url>"): 404 means the thread is removed/private (do not retry); 429 means Reddit is rate-limiting (wait about a minute, then retry once with a higher delay, e.g. delay=5 — this is the one case where raising delay is appropriate); 5xx is a Reddit-side issue (retry once, then note and move on); anything else, document the raw output.
 - DOM extraction / render failure: message mentions "post content never rendered" or "DOM extraction failed". Reddit's page markup may have changed, or the thread is unusual. Document the full message and flag for a tool-side selector update.
 - Partial expansion (output IS present, and "## Coverage Notes" reports "expansion incomplete" — a cap hit, a stalled stub, or a failed 'continue this thread' deep-link): not a hard failure. Summarize the available data and quote the coverage note in the Scrape Quality Note. Re-run at most once, and only when the coverage note itself says re-running may recover the rest; a second scrape doubles the load on Reddit and otherwise returns the same or less. (If Coverage Notes instead report "all expansion controls exhausted", this is not an anomaly — do not treat the count gap as partial data.)
-- A page that hung or crashed: message contains "the page stopped answering", "ran out of time on the page", "the browser tab crashed" or "the browser did not start". The page or the tool's browser failed, and the tool starts the next call in a new tab. Retry once; if it happens again, document the full message.
+- A page that hung or crashed: message contains "the page stopped answering", "ran out of time on the page", "the browser tab crashed", "browser error on the page" or "the browser did not start". The page or the tool's browser failed, and the tool starts the next call in a new tab. Retry once; if it happens again, document the full message.
 - A comment that is gone: message contains "Reddit shows nothing at this comment's own page" or "the page does not show the comment it is for". The address is one comment's own page and the comment is no longer there. Say so and do not retry.
 - Page left the thread: message contains "the page changed to another thread while it was being read". The browser ended up on a different thread mid-scrape, and the tool returned nothing rather than pass that thread's content off as the requested one. Retry once. If it happens again, document the full message and flag it for a tool-side fix.
 - Other / Unknown: document the raw error output in full for later analysis.

@@ -54,9 +54,8 @@ THREAD_RESULTS = {
 ARTICLE_RESULTS = {
     "ok": "Article text came back and nothing marks it as less than that. The "
           "tool cannot tell whether the source held all of it.",
-    "gaps": "Passages of the article are missing from the text, or came "
-            "through in part. The Retrieval Notes count them and quote how "
-            "they open.",
+    "gaps": "Passages of the article or a list it leads into are missing from "
+            "the text, or came through in part. The Retrieval Notes name them.",
     "cut": "The end of the text was left out to fit the size limit.",
     "possible_preview": "The page appears to show only the article's opening. "
                         "Another copy or source may hold the rest.",
@@ -94,15 +93,24 @@ def kind_of_http_status(status):
     return "unreadable"
 
 
+def tab_crashed(message):
+    """Whether a browser error says that the tab crashed.
+
+    In Playwright's own two words: the message also quotes the page's address,
+    and a headline or a thread's title can hold "crashed".
+    """
+    return "Page crashed" in message or "Target crashed" in message
+
+
 def kind_of_browser_error(message):
     """The kind of failure when Chromium could not open a page.
 
-    A browser that does not start is a fault on this machine that a repeat
+    A browser that cannot be started is a fault on this machine that a repeat
     meets again. One that goes away is replaced for the next call.
     """
     if "BrowserType.launch" in message:
         return "internal"
-    if "has been closed" in message or "crashed" in message:
+    if "has been closed" in message or tab_crashed(message):
         return "timeout"
     return "unreachable"
 
@@ -122,6 +130,7 @@ _RETRIEVAL_OPENINGS = (
     ("The article text was truncated", "cut"),
     ("Article text was further truncated", "cut"),
     ("Missing from the text", "gaps"),
+    ("Left out of the text: a list of links", "gaps"),
 )
 
 

@@ -217,7 +217,7 @@ def _around(comments, wanted):
     # From the post downwards, leaving out what hangs under the comment itself.
     waiting = [
         name for parent, names in under.items() if not parent.startswith("t1_")
-        for name in names
+        for name in names if name != "t1_deleted"
     ]
     beside = set()
     while waiting:
@@ -226,6 +226,10 @@ def _around(comments, wanted):
             if name not in above:
                 beside.add(name)
             waiting += under.get(name, [])
+    # A stand-in that stands inside no comment says nothing about its place. It
+    # is beside the branch only if something else is.
+    if beside and "t1_deleted" in parents:
+        beside.add("t1_deleted")
     return above, beside
 
 

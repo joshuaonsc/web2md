@@ -85,6 +85,7 @@ def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
     "the page stopped answering",
     "ran out of time on the page",
     "the browser tab crashed",
+    "browser error on the page",
     "the browser did not start",
     "Reddit shows nothing at this comment's own page",
     "the page does not show the comment it is for",

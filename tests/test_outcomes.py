@@ -304,10 +304,15 @@ def _archive_answers(monkeypatch, *pages):
      "very_short"),
     (_page(body=STORY.replace("</article>", "<p>The east pier opens again on "
                               "<time>Tuesday</time> after the winter.</p></article>")), "gaps"),
+    (_page(body=STORY.replace("</article>", "<p>The town wrote these letters:</p>"
+                              '<div class="x1"><ul><li><a href="/2026/one-page">The first letter of '
+                              'May</a></li><li><a href="/2026/two-page">The second letter of June'
+                              "</a></li></ul></div><p>The harbour opens again when the last of the "
+                              "work is done, the council said.</p></article>")), "gaps"),
     # An article may quote the tool's own notes.
     (_page(body=STORY.replace("handrails", "handrails. [outcome] cut. - Possible article "
                               "preview - The text is very short")), "ok"),
-], ids=["whole", "preview", "notice", "lost words", "quoting"])
+], ids=["whole", "preview", "notice", "lost words", "lost list", "quoting"])
 def test_an_article_s_kind_is_the_one_its_retrieval_notes_state(monkeypatch, page, kind):
     _archive_answers(monkeypatch, page)
     is_error, text = _call("article_to_markdown", url=ARTICLE)
@@ -488,7 +493,10 @@ def test_a_status_about_the_request_is_no_refusal(status):
     ("BrowserType.launch: Target page, context or browser has been closed", "internal"),
     ("Page.goto: Target page, context or browser has been closed", "timeout"),
     ("Page.goto: Page crashed", "timeout"),
+    ("Page.goto: Target crashed", "timeout"),
     ("Page.goto: net::ERR_CONNECTION_REFUSED at https://www.example.com/", "unreachable"),
+    ("Page.goto: net::ERR_INTERNET_DISCONNECTED at https://www.example.com/why-it-crashed",
+     "unreachable"),
 ])
 def test_a_browser_that_does_not_run_is_not_a_site_that_does_not_answer(message, kind):
     assert outcomes.kind_of_browser_error(message) == kind

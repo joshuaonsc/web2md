@@ -386,6 +386,10 @@ def _append_completeness(notes, post, comments, state, expand_deep):
             + (f"; the whole thread reports {reported})" if reported else ")")
         )
 
+    if "ran out of time" in (state.get("deeplink_failures") or {}):
+        # The last page of the walk can be cut off by the hard stop without any
+        # reason naming the budget, or the wait that took a part of it.
+        _add_reason(state, _budget_reason(state))
     reasons = list(state.get("reasons", []))
     if reported and not scraped_n:
         reasons.append(f"no comment appeared, although Reddit reports {reported}")
@@ -418,9 +422,7 @@ def _append_completeness(notes, post, comments, state, expand_deep):
         # Reddit refused pages to is how a temporary block becomes a longer one.
         kinds = state.get("deeplink_failures") or {}
         refused = _loader_refusal(state) or any(k in _REFUSALS for k in kinds)
-        # The last page of the walk can be cut off by the hard stop without
-        # any reason naming the budget.
-        out_of_time = "ran out of time" in kinds or any("time budget" in r for r in reasons)
+        out_of_time = any("time budget" in r for r in reasons)
         if refused:
             advice = ("Reddit refused some pages, so do not re-run right away; "
                       "that can lengthen a block.")
