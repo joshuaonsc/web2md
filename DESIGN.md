@@ -437,6 +437,7 @@ The caller chooses one source through the `vault` argument of
 The caller can ask for an earlier copy from that archive (5.24).
 For a Financial Times article the caller can select `ft_app` (5.23).
 A direct WSJ request can use `wsj_referrer` (5.25).
+A direct Washington Post request can use `wapo_crawler` (5.26).
 A failure never switches sources. The reader needs to know which version was read, so
 the result names the source, the address submitted and the address read.
 
@@ -797,8 +798,9 @@ requests. Its ordinary WSJ handler does not provide a separate article URL.
 The reader reported that the article opened in their usual Chrome profile
 without signing in; that profile might carry site state. The first direct
 Python requests returned HTTP 401, and browser-compatible HTTP responses
-held only the public snippet. Headless Chromium also received a check. An
-earlier browser trial had failed to send the referrer on the navigation.
+held only the public snippet. Early headless Chromium trials also received
+a check. One earlier browser trial had failed to send the referrer on the
+navigation.
 
 With the referrer on the initial navigation, a fresh, visible Chromium
 session loaded the article in a signed-out context. The initial HTML still
@@ -809,14 +811,41 @@ author, date and article text. The reader's article had 11 visible article
 paragraphs, all of which appeared in the shared extractor's Markdown. This
 is evidence for the tested articles, not a guarantee for every WSJ page.
 
-The `wsj_referrer` source first makes a direct HTTP request with the BPC
-referrer. On a blocked response, known check, empty body or likely preview,
-it renders the same WSJ article in a fresh Chromium session. The browser
-needs a graphical display and can be visible. It uses neither an extension
-nor the user's browser profile or cookies. A publisher check, changed layout
-or unavailable display can still stop the read. It does not switch to an
-archive. The project instructions choose this source for WSJ links unless
-the reader asks for another; the tool and CLI default remain archive.is.
+The earlier implementation tried direct HTTP before visible Chromium. That
+HTTP request returned 401 for each of the seven articles tested. A later
+headless trial used the browser's own platform and version in a desktop user
+agent, removing the `HeadlessChrome` token, and retrieved all seven articles
+without a display. The reader chose to remove the preliminary HTTP attempt.
+`wsj_referrer` now goes directly to a fresh headless Chromium session. It
+uses neither an extension nor the user's browser profile or cookies. A
+publisher check or changed layout can still stop the read. It does not switch
+to an archive. The project instructions choose this source for WSJ links
+unless the reader asks for another; the tool and CLI default remain archive.is.
+
+On 2026-12-29, two WSJ articles supplied by the reader, including the outage
+article, each returned HTTP 401 on headless navigation. No article text was
+returned and the cause of those responses is unknown. The 69 offline WSJ tests
+passed in the server's Python environment. The earlier seven successful live
+trials do not establish that the source will work on a later call.
+The same day, the existing main-branch source received HTTP 401 from both its
+preliminary request and its fresh visible Chromium session for the outage
+article. The local BPC v4.5.1.5 checkout specifies the same referrer, allows
+cookies and handles a snippet overlay in its page script. With that local BPC
+checkout loaded in a fresh headless profile, its WSJ referral rule confirmed
+active and requests restricted to WSJ hosts, the outage article's navigation
+again returned HTTP 401 and no article paragraphs. These observations do not
+identify the cause of the 401 or establish whether browser state matters.
+
+The 401 page included a CAPTCHA service. In a fresh headless session Chrome
+159 returned the outage article, while Playwright Chromium 148 and 160 received
+the check. Their client hints identified Chromium but did not include the
+Chrome brand used by the user-agent string. Adding a Chrome brand with the
+browser's own version to its native client hints returned the outage article
+on both Chromium versions, and a second WSJ article on Chromium 148. These
+trials do not establish which signal the publisher used, or guarantee future
+access. The worker obtains native platform details from a locally fulfilled
+synthetic page, then makes one article navigation; the synthetic page makes no
+network request. It does not use the reader's browser, profile or extension.
 
 Browser requests are restricted to the publisher hosts and resources needed
 to render, and a redirect is checked before it is followed. A move between
@@ -830,7 +859,46 @@ passing the page to the existing Markdown and picture extractor. Existing
 time, size, cancellation and one-article-at-a-time limits still apply.
 Offline tests use made-up pages, including previews and unsafe redirects.
 
-Commits: [`004aedb`][004aedb], [`82e3590`][82e3590].
+Commits: [`004aedb`][004aedb], [`82e3590`][82e3590], [`8743c8a`][8743c8a].
+
+### 5.26 A Washington Post article can be read from its structured data
+
+Bypass Paywalls Clean (BPC) supplies three headers for the Washington Post:
+a Googlebot user agent, a Google referrer and the `X-Forwarded-For` value
+`66.249.66.1`. In fresh sessions on this machine the first two alone were
+blocked, while all three returned unrestricted article data. The same
+combination worked in direct HTTP requests, so this source needs neither a
+browser nor an installed extension. The headers are sent only to validated
+Washington Post hosts, and a redirect must remain on the same article before
+another request is made.
+
+The Post's page carries ordered article elements in `__NEXT_DATA__`. The
+extractor verifies the page and data's canonical addresses, the story ID and
+the publisher's `restricted` flag before using those elements. A restricted
+or unverifiable response fails instead of being presented as an article. Text,
+headings, image links and captions are built in source order and passed through
+the shared Markdown extractor. The result is checked against the source text
+in order; an extraction that drops text fails. An embedded post with usable
+page data can be kept, while other unsupported elements are reported.
+When a picture has no usable link, its caption stays in place and the
+missing picture is reported. Malformed or non-string links are handled the
+same way. A caption alone does not make a page an article.
+The MCP tool derives its source choices from the installed vault list, so a
+new source and the tool schema cannot silently disagree about the choices.
+
+Nine recent articles across several sections were read end to end, with
+metadata and image links. One had an inline picture that was present in the
+structured data but absent from the rendered HTML. These trials do not promise
+that every article will be available or complete. A publisher check, a
+restricted page or a changed data format can stop the call. The project
+instructions select this source for Post articles unless the reader requests
+another; an error never causes an automatic archive lookup. The existing
+fetch, size, extraction, cancellation and article-lock limits still apply.
+
+Commits: [`524f4fe`][524f4fe],
+[`79990f3`](https://github.com/joshuaonsc/web2md/commit/79990f38945709c7b7aef8ba361bf77365eb814d),
+[`4588137`](https://github.com/joshuaonsc/web2md/commit/458813715708041c8a928cbe1d3428fbbd6e5770),
+[`6552b83`](https://github.com/joshuaonsc/web2md/commit/6552b83b908d651bdf221745035a8c94be92cc46).
 
 ## 6. Testing
 
@@ -977,6 +1045,7 @@ Live pages are loaded sparingly and one at a time.
   any separately licensed feed would need its own access and evaluation.
 
 [archive.is]: https://archive.is/
+[8743c8a]: https://github.com/joshuaonsc/web2md/commit/8743c8a80e9ecc75feaee8a8ec1e992bfa49ccd3
 [82e3590]: https://github.com/joshuaonsc/web2md/commit/82e35901f7e54e33c0acc9ba454669906697343f
 [004aedb]: https://github.com/joshuaonsc/web2md/commit/004aedbe3683112d46c3e1aa5cf5a8bd6b60c1b3
 [cefa64d]: https://github.com/joshuaonsc/web2md/commit/cefa64d6224c7db7138e05c26282c3e72ca1a31d
@@ -1019,3 +1088,4 @@ Live pages are loaded sparingly and one at a time.
 [557920d]: https://github.com/joshuaonsc/web2md/commit/557920dafe4dd1c433f8532d03fbd9a2036022c8
 [6fa49c9]: https://github.com/joshuaonsc/web2md/commit/6fa49c963ca0e09ec40679fea6f02e6302a4affe
 [9e7f4c4]: https://github.com/joshuaonsc/web2md/commit/9e7f4c4648644a570efa76655c7dbc941e2fe3d1
+[524f4fe]: https://github.com/joshuaonsc/web2md/commit/524f4fe9f96a4fbbddd1641f9bb243dca7688b43
