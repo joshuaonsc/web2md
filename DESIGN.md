@@ -594,6 +594,20 @@ an `<aside>` is. The Retrieval Notes name what went from the end. A label
 beside the headline that only says how long the article takes to read or to
 hear ("9 min", "Listen · 9:36 min") is taken out of the opening of the text.
 
+Trafilatura also drops text. It takes a short block that is mostly links for a
+menu. On a page built of `<div>`s that block can be a sentence that names two
+people with a link on each, or the whole column the sentence stands in, and a
+plain list of links went the same way. A link in a sentence, and a link in a
+list whose links mostly lead to other sites, is now written as its words
+between two signs with a number before the text is picked out. It is turned
+back into a link before the rules for the end of the text run. The tags stay as
+they are, because `<div>`s made into paragraphs would cost the page its
+pictures (5.20). Bylines, rows of links, share buttons, offers to sign up and
+lists of the site's own stories are given no marks, and Trafilatura still drops
+them. It also drops a list of links to the site's own pages that belongs to the
+article, which can leave a heading in the middle of the text with nothing under
+it.
+
 A copy's markup is indented, and Trafilatura keeps the line breaks and spaces
 it finds inside a line of text. In trial 13 the byline stood at the top of the
 text over three indented lines. Each run of spaces and line breaks inside a

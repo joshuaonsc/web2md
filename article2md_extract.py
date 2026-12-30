@@ -16,7 +16,8 @@ import unicodedata
 import warnings
 from datetime import datetime, timezone
 from email.message import Message
-from html import escape as _escape_html
+from html import escape as _escape_html, unescape as _unescape_html
+from typing import NamedTuple
 from urllib.parse import quote, urljoin, urlsplit
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
 
@@ -101,6 +102,12 @@ _PICTURE_WORDS = {
 _PICTURE_FILE_NAME_RE = re.compile(
     r"\S+\.(?:avif|bmp|gif|hei[cf]|jpe?g|png|svg|webp)", re.IGNORECASE
 )
+# A link's mark in the text: the first sign, a number, a colon, the link's
+# words and the second sign. The first pair that the page does not use is
+# taken, so that no word of the page can be read as a mark.
+_LINK_SIGNS = ("⟦⟧", "⦃⦄", "⦅⦆", "⟬⟭", "⧼⧽")
+# Spaces that are not HTML's white space, the non-breaking one among them.
+_HARD_SPACE_RE = re.compile("[\u00a0\u2000-\u200a\u202f\u205f\u3000]")
 # A link or picture link in the extractor's Markdown. Its address may hold one
 # pair of round brackets.
 _MARKDOWN_LINK = r"!?\[(?:[^\[\]\\]|\\.)*\]\((?:[^()\s]|\([^()\s]*\))*\)"
@@ -180,6 +187,69 @@ _SHORT_TEXT_CHARS = 300
 _MAX_DESCRIPTION_CHARS = 300
 # Captioned pictures named in the Retrieval Notes as left out of the text.
 _MAX_LEFT_OUT_LISTED = 5
+# Tags that run on inside a line of text without being text, and the display
+# styles that leave a tag's own way of running on as it is.
+_RUNNING_TAGS = _INLINE_TAGS | {"data", "img", "picture", "source", "wbr"}
+_RUNNING_STYLES = {"contents", "initial", "revert", "unset"}
+# Elements whose words are no part of a line of text: controls, drawings and
+# what is not shown.
+_NO_TEXT_TAGS = _UNSHOWN_TEXT_TAGS | {
+    "audio", "button", "canvas", "iframe", "input", "object", "select", "svg",
+    "textarea", "video",
+}
+# Tags whose words the extractor reads on any page.
+_READ_TAGS = {
+    "blockquote", "dd", "dt", "h1", "h2", "h3", "h4", "h5", "h6", "li", "p",
+    "td", "th",
+}
+# What a page sets beside its text, by the element's tag or by a word in the
+# names a publisher gives it.
+_BESIDE_TEXT_TAGS = {
+    "article", "aside", "dialog", "figure", "footer", "form", "menu", "nav",
+}
+_BESIDE_TEXT_ATTRIBUTES = (
+    "id", "class", "aria-label", "aria-labelledby", "data-component", "data-testid",
+)
+_BESIDE_TEXT_NAME_RE = re.compile(
+    r"(?<![a-z0-9])(?:ads?|advert\w*|author|bio|byline|comments|newsletters?|"
+    r"promos?|recirc\w*|recommended|related|shar(?:e|ing)|signup|social|"
+    r"sponsor\w*|subscribe|trending)(?![a-z0-9])"
+)
+_NAME_JOINT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+# The end of a sentence, or of the words that lead into a quotation or a list.
+_SENTENCE_END_RE = re.compile(r"[.!?…:][\"'”’)\]]*$")
+# What stands between the names in a row of links or a byline.
+_JOINING_WORDS_RE = re.compile(r"(?:[\W_]|\b(?:and|by|or)\b)*", re.IGNORECASE)
+# How a line opens that is about using the site, and not part of a story.
+_ABOUT_THE_SITE_RE = re.compile(
+    r"(?:by (?:clicking|continuing|registering|signing up|submitting|subscribing)|"
+    r"(?:click|tap) here|download (?:our|the)|follow (?:us|\S+(?: \S+){0,2} on)|"
+    r"get (?:more|our|the (?:best|latest))|join (?:our|us)|(?:log|sign) (?:in|up)|"
+    r"(?:please|you) (?:agree|log|sign|subscribe)|read (?:also|more)|"
+    r"register (?:for|here|now|to)|see also|share (?:on|this|your)|subscribe|"
+    r"this site is protected|want (?:more|to (?:get|read|receive|stay)))\b",
+    re.IGNORECASE,
+)
+# The label over links that a site sets beside its articles.
+_SITE_LIST_LABEL_RE = re.compile(
+    r"(?:follow us|more (?:from|in|on|stories)|most (?:popular|read|viewed)|"
+    r"newsletters?|(?:from )?our partners|promoted|read (?:more|next)|"
+    r"recommended|related|share (?:on|this)|sponsored|subscribe|topics|trending|"
+    r"you (?:may|might))\b", re.IGNORECASE,
+)
+# Links to these are how a page offers to share a story, to follow the site or
+# to fetch its app. They do not make a list one of outside sources.
+_SHARING_HOSTS = {
+    "apps.apple.com", "bsky.app", "facebook.com", "flipboard.com",
+    "instagram.com", "itunes.apple.com", "linkedin.com", "open.spotify.com",
+    "pinterest.com", "play.google.com", "podcasts.apple.com", "reddit.com",
+    "t.me", "threads.com", "threads.net", "tiktok.com", "twitter.com", "wa.me",
+    "whatsapp.com", "x.com", "youtube.com",
+}
+# The page of one of the site's authors.
+_AUTHOR_PAGE_RE = re.compile(
+    r"/(?:authors?|by|contributors?|people|profiles?|staff)/", re.IGNORECASE
+)
 _COMPARABLE_CHARACTERS = str.maketrans(
     {"‘": "'", "’": "'", "“": '"', "”": '"',
      "–": "-", "—": "-"}
@@ -1328,6 +1398,13 @@ def _mark_pictures(tree, archived_url):
     return list(zip(numbers, descriptions, captions))
 
 
+def _has_paragraphs(tree):
+    """Whether a page holds enough text in <p> tags to be read by them alone."""
+    return sum(
+        len(words) for paragraph in tree.iter("p") for words in paragraph.itertext()
+    ) >= _PARAGRAPH_TEXT_SWITCH
+
+
 def _keep_captions(tree):
     """Make each picture's caption a block of its own at the end of its figure.
 
@@ -1338,10 +1415,7 @@ def _keep_captions(tree):
     made into paragraphs would be the only such text and end that. The words
     are the publisher's, copied as they stand.
     """
-    own_paragraph_text = sum(
-        len(words) for paragraph in tree.iter("p") for words in paragraph.itertext()
-    )
-    tag = "p" if own_paragraph_text >= _PARAGRAPH_TEXT_SWITCH else "div"
+    tag = "p" if _has_paragraphs(tree) else "div"
     for caption in list(tree.iter("figcaption")):
         figure = next(caption.iterancestors("figure"), None)
         if figure is None or figure.find(".//img") is None:
@@ -1581,6 +1655,339 @@ def _prepare_page(tree, archived_url, *, is_ft=False):
     _part_exclamation_marks(tree)
     _collapse_white_space(tree)
     return pictures
+
+
+class _Line(NamedTuple):
+    """One line of a page's text, broken where a browser would break it."""
+
+    words: str
+    unlinked: str  # the words that stand outside its links
+    links: list
+    block: object  # the element the line stands in
+
+
+def _text_lines(container):
+    """The lines of text in an element, in the order of the page.
+
+    A line runs on through the tags inside it, by the test that
+    _collapse_white_space applies, and ends at a <br> and where any other tag
+    begins or ends.
+    """
+    from lxml import etree  # _extract() has already reported it if missing
+
+    lines, words, unlinked, links = [], [], [], []
+    blocks, open_links = [container], []
+
+    def end_line():
+        line = " ".join("".join(words).split())
+        if line:
+            outside = " ".join("".join(unlinked).split())
+            lines.append(_Line(line, outside, list(links), blocks[-1]))
+        for held in (words, unlinked, links):
+            held.clear()
+
+    def take(text):
+        if not text:
+            return
+        words.append(text)
+        if not open_links:
+            unlinked.append(text)
+        elif open_links[-1] not in links:
+            links.append(open_links[-1])
+
+    walk = etree.iterwalk(container, events=("start", "end", "comment", "pi"))
+    for event, element in walk:
+        if event in {"comment", "pi"}:
+            take(element.tail)
+            continue
+        display = _spacing_style(element).get("display", "inline")
+        shown = element.tag not in _NO_TEXT_TAGS and display != "none"
+        block = shown and element.tag != "br" and not (
+            element.tag in _RUNNING_TAGS
+            and (display.startswith("inline") or display in _RUNNING_STYLES)
+        )
+        if event == "start":
+            if not shown:
+                walk.skip_subtree()
+                continue
+            if block or element.tag == "br":
+                end_line()
+            if block and element is not container:
+                blocks.append(element)
+            if element.tag == "a":
+                open_links.append(element)
+            take(element.text)
+            continue
+        if block:
+            end_line()
+        if element is container:
+            break
+        if block:
+            blocks.pop()
+        if shown and element.tag == "a":
+            open_links.pop()
+        take(element.tail)
+    return lines
+
+
+def _article_element(tree):
+    """The <article> that holds the headline, or the only one on the page."""
+    article = _headline_article(tree)
+    if article is not None:
+        return article
+    outer = [
+        found for found in tree.iter("article")
+        if next(found.iterancestors("article"), None) is None
+    ]
+    return outer[0] if len(outer) == 1 else None
+
+
+def _beside_the_text(article):
+    """The elements in an article that hold something other than its text.
+
+    They are known by their tag or by the name the publisher gave them. A name
+    counts only on an element with less than half of the article's words: a
+    larger one is a wrapper around the text, whatever it is called.
+    """
+    found, half = set(), len(article.text_content()) / 2
+    for element in article.iterdescendants():
+        if not isinstance(element.tag, str):
+            continue
+        names = " ".join(
+            element.get(name) or "" for name in _BESIDE_TEXT_ATTRIBUTES
+        )
+        if element.tag in _BESIDE_TEXT_TAGS or (
+            _BESIDE_TEXT_NAME_RE.search(_NAME_JOINT_RE.sub(" ", names).lower())
+            and len(element.text_content()) < half
+        ):
+            found.add(element)
+    return found
+
+
+def _article_lines(article):
+    """The lines of an article's text, without what the page sets beside it."""
+    beside = _beside_the_text(article)
+    return [
+        line for line in _text_lines(article)
+        if line.block not in beside
+        and not any(above in beside for above in line.block.iterancestors())
+    ]
+
+
+def _is_prose(line):
+    """Whether a line reads as part of the article's text.
+
+    It ends as a sentence does and says something outside its links. A byline,
+    a row of links after a label such as "Read more:" and a line about using
+    the site do not count.
+    """
+    outside, label = line.unlinked, line.words.partition(":")[0]
+    if len(label) <= _MAX_LABEL_CHARS:
+        outside = outside.removeprefix(f"{label}:")
+    return bool(
+        _SENTENCE_END_RE.search(line.words)
+        and not _JOINING_WORDS_RE.fullmatch(outside)
+        and not _ABOUT_THE_SITE_RE.match(line.words)
+    )
+
+
+def _opens_with_an_author(line, site):
+    """Whether a line opens with a link to an author's page, as a note on one does."""
+    if not line.links:
+        return False
+    first = line.links[0]
+    address = first.get("href")
+    return line.words.startswith(" ".join(first.text_content().split())) and (
+        _is_author_link(first)
+        or bool(_on_site(address, site) and _AUTHOR_PAGE_RE.search(address))
+    )
+
+
+def _leads_away(link, site):
+    """Whether a link leads to another site, one for sharing links not counted."""
+    host = _host(link.get("href"))
+    return bool(host) and not _on_site(link.get("href"), site) and not any(
+        host == sharing or host.endswith("." + sharing) for sharing in _SHARING_HOSTS
+    )
+
+
+def _source_links(article, lines, site):
+    """The links in the article's lists of outside sources.
+
+    Most of such a list's links lead to other sites, and none of its links
+    holds a picture or a heading, as a story card's does. A list under a label
+    that a site puts over its own links is none.
+    """
+    lists = {}
+    for index, line in enumerate(lines):
+        outermost = None
+        for above in (line.block, *line.block.iterancestors()):
+            if above is article:
+                break
+            if above.tag in {"ol", "ul"}:
+                outermost = above
+        if outermost is not None:
+            lists.setdefault(outermost, []).append(index)
+    found = []
+    for indexes in lists.values():
+        links = [link for index in indexes for link in lines[index].links]
+        label = lines[indexes[0] - 1].words if indexes[0] else ""
+        if (
+            sum(_leads_away(link, site) for link in links) * 2 > len(links)
+            and all(map(_is_plain_link, links))
+            and not (
+                len(label) <= _MAX_LABEL_CHARS and _SITE_LIST_LABEL_RE.match(label)
+            )
+        ):
+            found += links
+    return found
+
+
+def _is_plain_link(link):
+    """Whether a link holds words in one line, and no picture or block of text."""
+    words = link.text_content().strip()
+    return bool(words) and "\n" not in words and all(
+        not isinstance(inside.tag, str)
+        or inside.tag in _INLINE_TAGS | _NO_TEXT_TAGS
+        for inside in link.iterdescendants()
+    )
+
+
+def _base_address(tree, archived_url):
+    """The address that the page's relative links start from."""
+    page = archived_url or ""
+    try:
+        base = urljoin(page, next(iter(tree.xpath("//base/@href")), "").strip())
+        return base if urlsplit(base).scheme in {"http", "https"} else page
+    except ValueError:
+        return page
+
+
+def _link_target(link, base):
+    """The whole address a link leads to, or None for one that stays on the page."""
+    href = (link.get("href") or "").strip()
+    if not href or re.match(r"#|javascript:", href, re.IGNORECASE):
+        return None
+    try:
+        return urljoin(base, href)
+    except ValueError:
+        return None
+
+
+def _is_read(block, article, has_paragraphs):
+    """Whether the extractor reads the words that stand in a block.
+
+    On a page of paragraphs it passes over words that stand in a <div> of
+    their own and gives only the links among them. Those stay links, so that
+    nothing more is lost there.
+    """
+    while block.tag in _INLINE_TAGS:
+        block = block.getparent()
+    if block.tag == "div" and not has_paragraphs:
+        return True
+    while block is not article:
+        if block.tag in _READ_TAGS:
+            return True
+        block = block.getparent()
+    return False
+
+
+def _mark_hard_spaces(line, signs):
+    """Write the hard spaces in an element's own line as numbers between the signs.
+
+    The extractor turns them into plain spaces in a paragraph that has no tags
+    inside it, which is what a paragraph becomes once its links are marked.
+    """
+    def marked(text):
+        return _HARD_SPACE_RE.sub(lambda space: str(ord(space[0])).join(signs), text)
+
+    for element in line.iter():
+        if element.text and _own_line(element) is line:
+            element.text = marked(element.text)
+        if element is not line and element.tail and _own_line(element.getparent()) is line:
+            element.tail = marked(element.tail)
+
+
+def _hide_links(tree, archived_url, site):
+    """Set the links in the article's text aside, so that their sentences stay.
+
+    The extractor takes a short block that is mostly links for a menu and drops
+    it, whatever it says. Each link in a sentence, and each in a list of
+    outside sources, is written here as its words between two signs with a
+    number, which _restore_links() turns back into the link. No tag changes
+    its kind, because that would change how the extractor reads the page (see
+    _keep_captions). Other links stay links, so that menus, share buttons and
+    lists of the site's own stories are still known by them.
+
+    Returns a copy of the page with the marks, the two signs, and the links'
+    addresses by number. The page itself is left alone: its details are read
+    from it afterwards.
+    """
+    used = set(_unescape_html("".join(tree.itertext())))
+    signs = next((pair for pair in _LINK_SIGNS if not used & set(pair)), None)
+    if signs is None or _article_element(tree) is None:
+        return tree, "", []
+    hidden = copy.deepcopy(tree)
+    article = _article_element(hidden)
+    lines, has_paragraphs = _article_lines(article), _has_paragraphs(hidden)
+    links = [
+        link for line in lines
+        if _is_prose(line) and not _opens_with_an_author(line, site)
+        and _is_read(line.block, article, has_paragraphs)
+        for link in line.links
+    ]
+    links += _source_links(article, lines, site)
+    base = _base_address(tree, archived_url)
+    addresses = {}
+    for link in links:
+        address = _link_target(link, base)
+        written = any(above.tag in _SPACING_KEPT_TAGS for above in link.iterancestors())
+        if address is not None and not written and _is_plain_link(link):
+            addresses[link] = address
+    if not addresses:
+        return tree, "", []
+    for line in dict.fromkeys(map(_own_line, addresses)):
+        _mark_hard_spaces(line, signs)
+    opening, closing = signs
+    for number, link in enumerate(addresses):
+        link.text = f"{opening}{number}:{link.text or ''}"
+        if len(link):
+            link[-1].tail = f"{link[-1].tail or ''}{closing}"
+        else:
+            link.text += closing
+        link.drop_tag()
+    return hidden, signs, list(addresses.values())
+
+
+def _restore_links(body, signs, addresses):
+    """Write each marked link as a Markdown link, the way the extractor does.
+
+    Spaces at the ends of a link's words stay outside the link. A mark that
+    came through in part is taken out, and its words stay as plain text.
+    """
+    if not addresses:
+        return body
+    opening, closing = map(re.escape, signs)
+
+    def link(match):
+        words = re.sub(
+            r"\\.|[\[\]]",
+            lambda found: found[0] if len(found[0]) == 2 else "\\" + found[0],
+            match[3],
+        )
+        address = addresses[int(match[1])]
+        if re.search(r"[ <>()]", address):
+            address = re.sub(r"([\\<>])", r"\\\1", address)
+            address = f"<{address}>"
+        return f"{match[2]}[{words}]({address}){match[4]}"
+
+    space = rf"{opening}(\d+){closing}"
+    body = re.sub(rf"^(?:{space})+|(?:{space})+$", "", body, flags=re.MULTILINE)
+    body = re.sub(space, lambda number: chr(int(number[1])), body)
+    body = re.sub(
+        rf"{opening}(\d+):(\s*)([^\n{opening}{closing}]*?\S)(\s*){closing}", link, body
+    )
+    return re.sub(rf"{opening}\d+:|[{opening}{closing}]", "", body)
 
 
 def _left_out_pictures(body, pictures):
@@ -2113,6 +2520,7 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
     if not is_ft and not preview and _host(requested_url) == "nytimes.com":
         preview = _possible_preview(tree, requested_url)
     pictures = _prepare_page(tree, archived_url, is_ft=is_ft)
+    marked, signs, addresses = _hide_links(tree, archived_url, _host(requested_url))
 
     stdout_capture, stderr_capture = io.StringIO(), io.StringIO()
     with warnings.catch_warnings(), contextlib.redirect_stdout(
@@ -2129,7 +2537,7 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
             }
         try:
             body = trafilatura.extract(
-                tree,
+                marked,
                 url=archived_url,
                 output_format="markdown",
                 include_comments=False,
@@ -2176,6 +2584,7 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                 article_metadata["site"] = "The New York Times"
     notes = list(wapo_notes)
     if body:
+        body = _restore_links(body, signs, addresses)
         notes.extend(_left_out_pictures(body, pictures))
         if preview:
             if _host(requested_url) == "nytimes.com" and _nyt_truncation_marker(tree):
