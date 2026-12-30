@@ -56,7 +56,7 @@ from reddit2md_listing import (
 )
 from reddit2md_page_js import _EXTRACT_JS
 from reddit2md_time import PageStuck, _ask, _cap_ms, _hard_left, _soft_ms
-from web2md_outcomes import kind_of_http_status
+from web2md_outcomes import kind_of_browser_error, kind_of_http_status
 
 # Kept importable from here for the code and the tests that take them from
 # this module.
@@ -173,7 +173,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             if work in done:
                 return work.result()
             if crash in done:
-                raise Reddit2MdError("the browser tab crashed", kind="internal")
+                raise Reddit2MdError("the browser tab crashed", kind="timeout")
             raise asyncio.TimeoutError
         finally:
             # Also when this call itself is cancelled: nothing may go on
@@ -540,7 +540,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             self._page_broken = True
             what = ("the browser tab crashed" if "crashed" in str(e)
                     else "browser error on the page")
-            raise Reddit2MdError(f"{what}: {_first_line(e)} ({url})", kind="internal") from e
+            raise Reddit2MdError(f"{what}: {_first_line(e)} ({url})", kind="timeout") from e
         except Reddit2MdError as e:
             if light and not await self._still_answers(page):
                 self._page_broken = True
@@ -579,7 +579,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         except PWError as e:
             if "crashed" in str(e):
                 raise
-            raise Reddit2MdError(f"page navigation failed: {e} ({url})", kind="unreachable") from e
+            raise Reddit2MdError(f"page navigation failed: {e} ({url})",
+                                 kind=kind_of_browser_error(str(e))) from e
 
         status = resp.status if resp is not None else None
         if status is not None and status >= 400:
@@ -631,7 +632,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         try:
             scraped = await _ask(page, state, _EXTRACT_JS)
         except PWError as e:
-            if "crashed" in str(e):
+            if "crashed" in str(e) or "has been closed" in str(e):
                 raise
             raise Reddit2MdError(f"DOM extraction failed: {e} ({url})", kind="unreadable") from e
 

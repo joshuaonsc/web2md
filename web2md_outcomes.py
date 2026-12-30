@@ -23,10 +23,12 @@ FAILURES = {
             "was shutting down. Nothing was fetched. Repeat it in a moment.",
     "refused": "The site declined to serve this machine: a block, a bot check, "
                "a sign-in wall, HTTP 403 or 429. Do not repeat it right away, "
-               "which can lengthen a block.",
+               "which can lengthen a block. After a 429, wait a minute at least.",
     "unreachable": "No connection to the site, or the site answered with a "
                    "fault of its own (HTTP 5xx). Repeat it later.",
-    "timeout": "A step ran out of time. One repeat later is reasonable.",
+    "timeout": "A step ran out of time, or the browser went away in the middle "
+               "of it. The next call starts a new one. One repeat is "
+               "reasonable.",
     "not_found": "There is no such thread, article or saved copy. A repeat "
                  "will not find one.",
     "unreadable": "Something came back that could not be used as the thread or "
@@ -52,6 +54,9 @@ THREAD_RESULTS = {
 ARTICLE_RESULTS = {
     "ok": "Article text came back and nothing marks it as less than that. The "
           "tool cannot tell whether the source held all of it.",
+    "gaps": "Passages of the article are missing from the text, or came "
+            "through in part. The Retrieval Notes count them and quote how "
+            "they open.",
     "cut": "The end of the text was left out to fit the size limit.",
     "possible_preview": "The page appears to show only the article's opening. "
                         "Another copy or source may hold the rest.",
@@ -92,10 +97,13 @@ def kind_of_http_status(status):
 def kind_of_browser_error(message):
     """The kind of failure when Chromium could not open a page.
 
-    A browser that does not start, or that goes away, is a fault on this machine.
+    A browser that does not start is a fault on this machine that a repeat
+    meets again. One that goes away is replaced for the next call.
     """
-    if "BrowserType.launch" in message or "has been closed" in message:
+    if "BrowserType.launch" in message:
         return "internal"
+    if "has been closed" in message or "crashed" in message:
+        return "timeout"
     return "unreachable"
 
 
@@ -113,6 +121,7 @@ _RETRIEVAL_OPENINGS = (
     ("The text is very short", "very_short"),
     ("The article text was truncated", "cut"),
     ("Article text was further truncated", "cut"),
+    ("Missing from the text", "gaps"),
 )
 
 

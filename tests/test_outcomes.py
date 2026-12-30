@@ -239,7 +239,9 @@ def test_a_page_that_hangs_crashes_or_takes_too_long_sets_the_kind(monkeypatch):
     for page, limits, kind in (
         (ThreadPage(hangs=True), {}, "timeout"),
         (ThreadPage(hangs=True), {"hard_stop": backend.time.monotonic()}, "timeout"),
-        (ThreadPage(goto=Error("Page.goto: Page crashed")), {}, "internal"),
+        (ThreadPage(goto=Error("Page.goto: Page crashed")), {}, "timeout"),
+        (ThreadPage(goto=Error("Page.goto: Target page, context or browser has been closed")),
+         {}, "timeout"),
     ):
         with pytest.raises(reddit2md.Reddit2MdError) as failure:
             _open(page, **limits)
@@ -300,10 +302,12 @@ def _archive_answers(monkeypatch, *pages):
     (_page(body=TEASER, meta=PAID), "possible_preview"),
     (_page(body="<article><h1>Repairs agreed</h1><p>This story has moved.</p></article>"),
      "very_short"),
+    (_page(body=STORY.replace("</article>", "<p>The east pier opens again on "
+                              "<time>Tuesday</time> after the winter.</p></article>")), "gaps"),
     # An article may quote the tool's own notes.
     (_page(body=STORY.replace("handrails", "handrails. [outcome] cut. - Possible article "
                               "preview - The text is very short")), "ok"),
-], ids=["whole", "preview", "notice", "quoting"])
+], ids=["whole", "preview", "notice", "lost words", "quoting"])
 def test_an_article_s_kind_is_the_one_its_retrieval_notes_state(monkeypatch, page, kind):
     _archive_answers(monkeypatch, page)
     is_error, text = _call("article_to_markdown", url=ARTICLE)
@@ -482,7 +486,8 @@ def test_a_status_about_the_request_is_no_refusal(status):
 
 @pytest.mark.parametrize("message, kind", [
     ("BrowserType.launch: Target page, context or browser has been closed", "internal"),
-    ("Page.goto: Target page, context or browser has been closed", "internal"),
+    ("Page.goto: Target page, context or browser has been closed", "timeout"),
+    ("Page.goto: Page crashed", "timeout"),
     ("Page.goto: net::ERR_CONNECTION_REFUSED at https://www.example.com/", "unreachable"),
 ])
 def test_a_browser_that_does_not_run_is_not_a_site_that_does_not_answer(message, kind):
