@@ -176,8 +176,12 @@ SENTENCE = "The plan is out for all to read."
     f"<ul><li>{SENTENCE}<ul><li>And this hangs from it here.</li></ul></li></ul>",
     f"<table><tr><td>{SENTENCE}</td><td>The next | cell has one.</td></tr></table>",
     f"<p>{PROSE[1]}</p>",
+    f"<p>It is <a href='https://o.example.org/Wall_(town'>of the wall</a> (at noon). {SENTENCE}</p>",
+    "<p>See https://example.com/?a=1&amp;copy=2&amp;section=3 for the plan.</p>",
+    "<p>The council <em style='display:none'>of nine</em> voted for the plan.</p>",
 ], ids=["raised-and-lowered", "signs", "an-entity-written-out", "links", "hard-spaces", "line-breaks",
-        "picture", "quotation", "list", "table", "a-repeated-paragraph"])
+        "picture", "quotation", "list", "table", "a-repeated-paragraph",
+        "half-a-bracket-in-an-address", "an-address-in-print", "hidden-words"])
 def test_text_that_came_through_is_not_called_missing(markup, after, layout):
     assert _missing(_result(_article(markup, layout, after))) == []
 
@@ -204,10 +208,23 @@ def test_text_that_came_through_is_not_called_missing(markup, after, layout):
     "<h3><time>What does the plan say of it?</time></h3>",
     "<time>Hear the author read this story:</time>",
     "<time>Harbours and ferries</time><br><time>Not now.</time>",
+    "<time>Thursday, December 3, 2026, at 4:15 p.m.</time>",
+    "<time>Originally published Dec. 3, 2026, 4:15 p.m.</time>",
+    f"<div class='image'><img src='/a.jpg'></div><figcaption>{SENTENCE}</figcaption>",
+    f"<div class='gallery'><div class='slide'><p><time>{SENTENCE}</time></p></div></div>",
+    f"<div class='credit'><time>{SENTENCE}</time></div>",
+    f"<div class='video-embed'><time>{SENTENCE}</time></div>",
+    f"<div style='position:absolute;left:-10000px'><time>{SENTENCE}</time></div>",
+    "<time>Story continues below this advertisement.</time>",
+    "<time>This article is more than 5 years old.</time>",
+    "<time>You have 2 free articles left this month.</time>",
+    f"<section id='related-stories'><h2>Related Stories</h2><time>{SENTENCE}</time></section>",
 ], ids=["aside", "caption", "footer", "form", "newsletter-box", "gateway",
         "not-shown", "hidden-by-class", "partly-out-of-sight", "date", "copyright",
         "sign-up", "author-note", "a-line-that-is-one-link", "byline", "heading",
-        "lead-in", "labels"])
+        "lead-in", "labels", "weekday-and-date", "first-date", "caption-outside-its-figure",
+        "gallery", "credit", "embed", "off-the-screen", "below-the-advertisement",
+        "age-of-the-article", "articles-left", "section-named-after-its-label"])
 def test_what_is_no_sentence_of_the_story_is_not_counted(markup, after, layout):
     assert _missing(_result(_article(markup, layout, after))) == []
 
@@ -222,6 +239,84 @@ def test_what_a_site_sets_after_the_story_is_not_counted(label):
     assert _missing(_result(_article(furniture, after=[]))) == []
     # The same label in the middle of the story ends nothing.
     assert len(_missing(_result(_article(furniture)))) == 1
+
+
+END = (
+    "<div class='article-end'><p>Have a tip for our desk? Write to us soon.</p>"
+    "<p>There was a problem. Please try again in a while.</p></div>"
+)
+
+
+@LAYOUTS
+def test_lines_outside_the_box_that_holds_the_story_are_not_counted(layout):
+    story = "".join(map(layout, PROSE))
+    main = f"<article><header><h1>A Story</h1></header><div class='article-body'>{story}</div>{END}</article>"
+
+    assert _missing(_result(main)) == []
+
+
+def test_the_next_column_of_the_story_is_not_outside_it():
+    lost = "<p>The council met on <time>Tuesday</time> to hear of it.</p>"
+    columns = "".join(
+        f"<div class='column'>{words}</div>"
+        for words in ("".join(map(_paragraph, PROSE)), lost)
+    )
+    end = END.replace("<p>", "<p><time>").replace("</p>", "</time></p>")
+    main = f"<article><h1>A Story</h1>{columns}{end}</article>"
+
+    (note,) = _missing(_result(main))
+    assert "1 passage" in note and "The council met on Tuesday" in note
+
+
+def test_a_label_that_is_a_sentence_ends_nothing():
+    lost = "<div>You may ask why that is.</div><p>It was <time>Tuesday</time> when it fell.</p>"
+
+    assert len(_missing(_result(_article(lost, after=[])))) == 1
+
+
+@pytest.mark.parametrize("section", ["Social Security", "Sharing the Cost"])
+def test_a_section_named_after_its_own_heading_is_part_of_the_story(section):
+    name = section.lower().replace(" ", "-")
+    lost = (f"<section id='{name}'><h2>{section}</h2>"
+            "<p>The cheques would shrink by a <time>fifth</time> in 2033.</p></section>")
+
+    assert len(_missing(_result(_article(lost)))) == 1
+
+
+def test_the_entries_of_a_live_blog_are_part_of_the_story():
+    entries = "".join(
+        f"<article><h2>Entry {number}</h2><p>{PROSE[number]}</p>"
+        f"<p>The council met on <time>Tuesday</time> to hear plan {number}.</p></article>"
+        for number in range(3)
+    )
+    main = f"<article><h1>A Story</h1>{''.join(map(_paragraph, PROSE[3:]))}{entries}</article>"
+
+    (note,) = _missing(_result(main))
+    assert "3 passages" in note
+
+
+@pytest.mark.parametrize("other", [
+    "<article class='comment-body'><p>I was there and it was <time>not</time> so.</p></article>",
+    "<article class='card'><h2>Another Story</h2><p>The ferry stops in <time>winter</time>.</p></article>",
+], ids=["a-reader-s-comment", "a-card"])
+def test_the_only_article_element_need_not_be_the_story(other):
+    story = "".join(map(_paragraph, PROSE))
+
+    assert _missing(_result(f"<div class='post'><h1>A Story</h1>{story}</div>{other}")) == []
+
+
+@pytest.mark.parametrize("mark", ["<sup><a href='#n1'>1</a></sup>", " [1]", "*", " ■"])
+def test_a_sentence_with_a_footnote_mark_after_it_is_checked(mark):
+    lost = f"<p>The council met on <time>Tuesday</time> to hear the plan.{mark}</p>"
+
+    assert len(_missing(_result(_article(lost)))) == 1
+
+
+def test_signs_nobody_sees_are_left_out_of_the_note():
+    lost = "<p>The har&#x200b;bour plan &#x202e;was read on <time>Tuesday</time> to them.</p>"
+
+    (note,) = _missing(_result(_article(lost)))
+    assert "The harbour plan was read on Tuesday" in note
 
 
 def test_what_the_tool_took_out_itself_is_named_once():

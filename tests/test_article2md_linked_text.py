@@ -137,6 +137,100 @@ def test_without_the_marks_the_extractor_drops_the_sentence(monkeypatch):
     assert all(words in body for words in PROSE)
 
 
+# What the marks may not cost: each box here came through before there were any,
+# because the extractor counted the long link in it.
+
+FIRST = "The pier has been shut since a storm in the winter took part of the deck."
+SECOND = (
+    f"The council meets again in March, and {_link('the engineer from Leeds')} will "
+    "be there to answer for her report."
+)
+ICON = '<svg width="9" height="9"></svg>'
+
+
+@pytest.mark.parametrize("layout", [_wrapped, _in_a_div, _paragraph],
+                         ids=["wrapped", "div", "paragraph"])
+@pytest.mark.parametrize("row", [
+    f"{_link('Harbours', '/t/harbours')} {_link('Ferries', '/t/ferries')}",
+    _link(ICON, "https://facebook.com/share") + _link(ICON, "https://x.com/share"),
+    _link("Facebook", "https://facebook.com/s") + _link("X", "https://x.com/s"),
+    f"Reporting by {_link('Amy Poe', '/by/amy')} and {_link('Lee Roe', '/by/lee')}",
+], ids=["tags", "icons", "share-links", "reporters"])
+def test_sentences_in_a_box_with_a_row_of_short_links_stay(row, layout):
+    box = f"<div>{layout(FIRST)}{layout(SECOND)}<div>{row}</div></div>"
+    body = _body(box, layout, after=[])
+
+    assert FIRST in body
+    assert f"and {_written('the engineer from Leeds')} will be there" in body
+
+
+@LAYOUTS
+@pytest.mark.parametrize("opening", [
+    '<a id="part-2"></a>', '<a href="https://www.example.org/none"></a>',
+], ids=["an-anchor", "a-link-without-words"])
+def test_a_paragraph_with_links_that_say_nothing_stays_as_it_reads(opening, layout):
+    words = f"In its report {_link('the port authority')} said the deck was not safe."
+    body = _between(_body(layout(opening + words), layout))
+
+    assert f"In its report {_written('the port authority')} said the deck was not safe." in body
+
+
+@LAYOUTS
+def test_a_paragraph_with_footnotes_in_it_stays(layout):
+    body = _body(layout(
+        f"In its report {_link('the port authority')} said the deck was not safe, "
+        '<a href="#fn1">[1]</a> and in the week after it <a href="#fn2">[2]</a> the '
+        "council took the same view."
+    ), layout)
+
+    assert f"In its report {_written('the port authority')} said the deck" in body
+    assert "council took the same view." in body
+
+
+@LAYOUTS
+def test_a_list_with_one_sentence_among_short_links_stays(layout):
+    report = _link("the full report on the state of the pier")
+    body = _body(
+        f"<ul><li>The council has put {report} on its site.</li>"
+        f"<li>{_link('Map', '/map')}</li><li>{_link('Photos', '/photos')}</li></ul>",
+        layout,
+    )
+
+    assert "The council has put [the full report on the state of the pier](" in body
+
+
+def test_loose_words_after_a_picture_box_keep_what_they_had():
+    # A blog's own markup: one <div>, with line breaks for paragraphs.
+    picture = (
+        '<div class="separator"><a href="https://www.example.org/big.jpg">'
+        '<img src="/AbCd1/1.jpg"></a></div>'
+    )
+    words = f"The report is long, and {_link('the full text')} is there for all to read."
+    page = _page(
+        "<div>" + "<br><br>".join(PROSE[:3]) + picture + words + "<br><br>"
+        + "<br><br>".join(PROSE[3:]) + "</div>"
+    )
+    result = article2md_extract._extract(page, COPY, URL, "text/html; charset=utf-8")
+
+    assert f"{_written('the full text')} is there for all to read." in result["body"]
+
+
+def test_the_marks_do_not_change_how_a_short_page_is_read():
+    # Past 750 characters of <p> text the extractor reads the page otherwise,
+    # and a caption written for the first way was lost.
+    caption = "The harbour at dawn, seen from the pier."
+    links = " ".join(f"The {_link(f'report {n}')} is out." for n in range(4))
+    plain = " ".join(f"The report {n} is out." for n in range(4))
+    for length in range(735, 752, 3):
+        filler = ("word " * 200)[: length - len(plain) - 1].strip() + "."
+        body = article2md_extract._extract(
+            _page(f'<p>{links}</p><figure><img src="/AbCd1/1.jpg"><figcaption>{caption}'
+                  f"</figcaption></figure><p>{filler}</p>"),
+            COPY, URL, "text/html; charset=utf-8",
+        )["body"]
+        assert caption in body, length
+
+
 def test_linked_sentences_cost_a_copy_none_of_its_pictures():
     """Made into paragraphs they would be the page's only <p> text, and past a
     certain length of it the extractor stops reading <div>s as paragraphs."""
@@ -180,9 +274,14 @@ REST = " and the council said so on Tuesday."
      f"Mr.\u00a0Doe’s {_written('own\u00a0words')}{REST}"),
     (f"The {_link('a &amp; b')} at $5 or {_link('at $10')}{REST}",
      f"The {_written('a & b')} at $5 or {_written('at $10')}{REST}"),
+    (f"In <em>{_link('The Tide ')}</em>it is so{REST}",
+     f"In *{_written('The Tide')}* it is so{REST}"),
+    (f"<strong>What happened:&nbsp;</strong>{_link('The council')} met{REST}",
+     f"**What happened:**\u00a0{_written('The council')} met{REST}"),
 ], ids=["inside-a-word", "punctuation", "spaces-inside", "emphasis-inside",
         "emphasis-around", "brackets-and-stars", "exclamation-mark",
-        "non-breaking-space", "entity-and-dollars"])
+        "non-breaking-space", "entity-and-dollars", "space-at-the-end-of-emphasis",
+        "hard-space-at-the-end-of-emphasis"])
 def test_a_link_s_words_and_its_neighbours_come_out_as_written(written, expected, layout):
     assert _between(_body(layout(written), layout)) == expected
 
@@ -212,6 +311,13 @@ def test_a_relative_link_starts_from_the_page_s_base_address(base, expected):
     result = article2md_extract._extract(page, COPY, URL, "text/html; charset=utf-8")
 
     assert f"The [report]({expected}) is out" in result["body"]
+
+
+def test_an_address_with_a_bar_does_not_end_a_table_s_cell():
+    cell = f"The {_link('report', f'{AWAY}/a|b')} said no to it."
+    body = _body(f"<table><tr><td>{cell}</td><td>It is so.</td></tr></table>", _paragraph)
+
+    assert f"| The [report]({AWAY}/a%7Cb) said no to it. | It is so. |" in body
 
 
 def test_a_link_with_a_picture_in_it_is_left_to_the_picture_rules():
@@ -325,13 +431,23 @@ def test_a_list_with_one_link_to_the_site_among_outside_sources_stays():
     "<div>Follow us on " + ", ".join(
         _link(name, f"https://{name.lower()}.com/a") for name in ("Facebook", "X")
     ) + ".</div>",
+    "<div>Follow The Example Post Opinion section on " + ", ".join(
+        _link(name, f"https://www.{name.lower()}.com/a") for name in ("Facebook", "TikTok", "X")
+    ) + ".</div>",
+    f"<div>{_link('Jane Doe', '/authors/jane-doe')} covers ports for {_link('The Tide', '/t')}.</div>",
+    f"<div>From the Web</div>{_list(REPORTS)}",
+    "<ul>" + "".join(f"<li>{_link(name, address)}</li>" for name, address in (
+        ("Apple Podcasts", "https://podcasts.apple.com/a"), ("iHeart", "https://www.iheart.com/a"),
+        ("Amazon Music", "https://music.amazon.com/a"), ("Pocket Casts", "https://pca.st/a"),
+    )) + "</ul>",
     f"<div>Sign up for {_link('The Tide', f'{SITE}/tide')}, {_link('our letter', f'{SITE}/l')}.</div>",
     f"<div>{_link('Log in', f'{SITE}/in')} or {_link('subscribe', f'{SITE}/up')} to go on.</div>",
     '<div class="newsletter-box"><div>'
     f"{_link('The Tide', f'{SITE}/t')} and {_link('The Pier', f'{SITE}/p')} come daily.</div></div>",
 ], ids=["the-site-s-own-stories", "related-stories-elsewhere", "partners", "share-row",
         "apps", "sections", "topics", "byline", "author-note", "read-more", "teaser",
-        "follow-us", "newsletter", "log-in", "a-box-named-newsletter"])
+        "follow-us", "follow-a-section", "author-note-from-the-root", "from-the-web",
+        "podcast-apps", "newsletter", "log-in", "a-box-named-newsletter"])
 def test_links_that_are_no_part_of_the_text_are_treated_as_before(
     furniture, after, layout, monkeypatch
 ):

@@ -549,10 +549,13 @@ of a page does not say what text it left behind, so the sentences of the page's
 passages that are missing or cut and give the opening words of up to three. The
 lookup passes over headings, labels, lines of nothing but links, lines that
 are partly hidden from view and whatever the site sets beside or after the
-story, because a warning on a good page would teach the reader to ignore it. A
-page without an `<article>` is not checked, and a Post page read directly has a
-stricter check of its own (5.26). The reading model is still told not to call
-an article complete.
+story, because a warning on a good page would teach the reader to ignore it.
+After the last passage that came through, it stops where the page leaves the
+box that holds the story; a second column built like the first still belongs to
+it. A page without an `<article>` is not checked, nor is one whose `<article>`
+is a reader's comment or a card for another story, and a Post page read directly
+has a stricter check of its own (5.26). The reading model is still told not to
+call an article complete.
 
 Commits: [`b6e7614`][b6e7614], [`613e2e1`][613e2e1], [`5cbe042`][5cbe042].
 
@@ -614,6 +617,14 @@ lists of the site's own stories are given no marks, and Trafilatura still drops
 them. It also drops a list of links to the site's own pages that belongs to the
 article, which can leave a heading in the middle of the text with nothing under
 it.
+
+A review of this step found that the marks could do what they were there to
+prevent. A long link in a sentence can be all that keeps Trafilatura from taking
+a box for a menu, when the same box ends in a row of tags or share links. With
+that link hidden, the box went, sentence and all. The links in a box are now
+left as they are where hiding them would have it dropped, by Trafilatura's own
+measure, and so are links in loose words after a picture, which Trafilatura
+finds only by the link.
 
 A copy's markup is indented, and Trafilatura keeps the line breaks and spaces
 it finds inside a line of text. In trial 13 the byline stood at the top of the

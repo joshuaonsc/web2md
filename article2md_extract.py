@@ -189,7 +189,11 @@ _MAX_DESCRIPTION_CHARS = 300
 _MAX_LEFT_OUT_LISTED = 5
 # Tags that run on inside a line of text without being text, and the display
 # styles that leave a tag's own way of running on as it is.
-_RUNNING_TAGS = _INLINE_TAGS | {"data", "img", "picture", "source", "wbr"}
+_RUNNING_TAGS = _INLINE_TAGS | {"data", "img", "label", "output", "picture", "source", "wbr"}
+# Tags that set words apart by their look.
+_EMPHASIS_TAGS = {
+    "b", "del", "em", "i", "s", "strike", "strong", "sub", "sup", "u",
+}
 _RUNNING_STYLES = {"contents", "initial", "revert", "unset"}
 # Elements whose words are no part of a line of text: controls, drawings and
 # what is not shown.
@@ -205,43 +209,55 @@ _READ_TAGS = {
 # What a page sets beside its text, by the element's tag or by a word in the
 # names a publisher gives it.
 _BESIDE_TEXT_TAGS = {
-    "article", "aside", "dialog", "figure", "footer", "form", "menu", "nav",
+    "article", "aside", "dialog", "figcaption", "figure", "footer", "form", "menu",
+    "nav",
 }
 _BESIDE_TEXT_ATTRIBUTES = (
     "id", "class", "aria-label", "aria-labelledby", "data-component", "data-testid",
 )
 _BESIDE_TEXT_NAME_RE = re.compile(
-    r"(?<![a-z0-9])(?:ads?|advert\w*|author|banner|bio|byline|comments|consent|"
-    r"cookies?|footer|gateway|newsletters?|paywall|promos?|recirc\w*|recommended|"
-    r"related|shar(?:e|ing)|signup|social|sponsor\w*|subscribe|trending|"
-    r"truncator)(?![a-z0-9])"
+    r"(?<![a-z0-9])(?:ads?|advert\w*|author|banner|bio|byline|captions?|comments?|"
+    r"consent|cookies?|credits?|embed|footer|gallery|gateway|message|meta|"
+    r"newsletters?|overlay|paywall|promos?|recirc\w*|recommended|related|"
+    r"shar(?:e|ing)|signup|slides?|slideshow|social|sponsor\w*|subscribe|tags|"
+    r"trending|truncator|widget)(?![a-z0-9])"
 )
 _NAME_JOINT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 # How a page marks words that only a screen reader gives out, or nobody sees.
 _UNSEEN_RE = re.compile(
     r"(?:^|\s)(?:d-none|hidden|hide|is-hidden)(?=[\s;])|visually-?hidden|sr-only|"
     r"screen-?reader|clip(?:-path)?\s*:|visibility\s*:\s*hidden|"
-    r"(?:^|;)\s*(?:height|width)\s*:\s*1px", re.IGNORECASE,
+    r"(?:^|;)\s*(?:height|width)\s*:\s*1px|(?:^|;)\s*display\s*:\s*none|"
+    r"(?:^|;)\s*(?:max-)?(?:height|width)\s*:\s*0(?:px)?\s*(?:;|$)|"
+    r"(?:^|;)\s*(?:left|text-indent)\s*:\s*-\d{4,}", re.IGNORECASE,
 )
 # The end of a sentence, or of the words that lead into a quotation or a list.
-_SENTENCE_END_RE = re.compile(r"[.!?…:][\"'”’)\]]*$")
+# A footnote mark or an end sign may follow a full stop, except after a digit,
+# where it would be the rest of a number.
+_SENTENCE_END_RE = re.compile(
+    r"[.!?…:][\"'”’)\]]*$|"
+    r"(?<!\d)[.!?…][\"'”’)\]]*(?:\s*(?:\[?\d{1,3}\]?|[*†‡■♦]))+$"
+)
 # What stands between the names in a row of links or a byline.
 _JOINING_WORDS_RE = re.compile(r"(?:[\W_]|\b(?:and|by|or)\b)*", re.IGNORECASE)
 # How a line opens that is about using the site, and not part of a story.
 _ABOUT_THE_SITE_RE = re.compile(
-    r"(?:by (?:clicking|continuing|registering|signing up|submitting|subscribing)|"
+    r"(?:already (?:a|have)|"
+    r"by (?:clicking|continuing|registering|signing up|submitting|subscribing)|"
     r"(?:click|tap) here|download (?:our|the)|follow (?:us|\S+(?: \S+){0,2} on)|"
     r"get (?:more|our|the (?:best|latest))|join (?:our|us)|(?:log|sign) (?:in|up)|"
     r"(?:please|you) (?:agree|log|sign|subscribe)|read (?:also|more)|"
-    r"register (?:for|here|now|to)|see also|share (?:on|this|your)|subscribe|"
-    r"this site is protected|want (?:more|to (?:get|read|receive|stay)))\b",
+    r"register (?:for|here|now|to)|see also|share (?:on|this|your)|"
+    r"story continues|subscribe|this (?:article|story) (?:is more than \d|was saved)|"
+    r"this site is protected|you have \d+ (?:free )?(?:articles?|stories)|want (?:more|to (?:get|read|receive|stay)))\b",
     re.IGNORECASE,
 )
 # The label over links that a site sets beside its articles.
 _SITE_LIST_LABEL_RE = re.compile(
     r"(?:about the authors?|(?:[\d,]+ )?comments?$|editors['’] picks|follow us|"
     r"more (?:from|in|on|stories)|most (?:popular|read|viewed)|newsletters?|"
-    r"(?:from )?our partners|promoted|recommended|related|share (?:on|this)|"
+    r"(?:from )?our partners|(?:from |around |from around )the web|paid content|"
+    r"ad(?:vertiser)? content|promoted|recommended|related|share (?:on|this)|"
     r"sponsored|subscribe|topics|trending|(?:what to )?read (?:more|next)|"
     r"you (?:may|might))\b", re.IGNORECASE,
 )
@@ -249,17 +265,21 @@ _SITE_LIST_LABEL_RE = re.compile(
 # to fetch its app. They do not make a list one of outside sources.
 _SHARING_HOSTS = {
     "apps.apple.com", "bsky.app", "facebook.com", "flipboard.com",
-    "instagram.com", "itunes.apple.com", "linkedin.com", "open.spotify.com",
-    "pinterest.com", "play.google.com", "podcasts.apple.com", "reddit.com",
-    "t.me", "threads.com", "threads.net", "tiktok.com", "twitter.com", "wa.me",
+    "getpocket.com", "iheart.com", "instagram.com", "itunes.apple.com", "line.me",
+    "linkedin.com", "music.amazon.com", "news.ycombinator.com", "open.spotify.com",
+    "overcast.fm", "pca.st", "pinterest.com", "play.google.com", "pocketcasts.com",
+    "podcasts.apple.com", "reddit.com", "t.me", "telegram.me", "threads.com",
+    "threads.net", "tiktok.com", "tumblr.com", "twitter.com", "wa.me",
     "whatsapp.com", "x.com", "youtube.com",
 }
 # Lines that end in a full stop and are no sentences: a date and time, and a
 # line on copyright.
 _DATE_LINE_RE = re.compile(
-    r"(?:(?:first |last )?(?:posted|published|updated)|(?:jan|feb|mar|apr|may|jun|"
-    r"jul|aug|sep|oct|nov|dec)[a-z]*\.? \d)\b.{0,60}\b[ap]\.m\.", re.IGNORECASE,
+    r"(?:(?:first |last |originally )?(?:modified|posted|published|updated)|"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d)\b"
+    r".{0,60}\b[ap]\.m\.", re.IGNORECASE,
 )
+_DATE_END_RE = re.compile(r"\b[ap]\.m\.$", re.IGNORECASE)
 _COPYRIGHT_RE = re.compile(r"©|\bcopyright 20|\ball rights reserved\b", re.IGNORECASE)
 # A passage shorter than this is a label with a full stop.
 _MIN_PASSAGE_WORDS = 4
@@ -1772,10 +1792,30 @@ def _is_unseen(element):
     )
 
 
-def _beside_the_text(article):
+def _is_heading_s_id(element, name):
+    """Whether an id only repeats the heading inside the element.
+
+    Sections of a text are often named so: "social-security" says nothing about
+    the kind of box it is. A heading such as "Related stories" still does.
+    """
+    heading = next(element.iter("h1", "h2", "h3", "h4", "h5", "h6"), None)
+    if heading is None:
+        return False
+    words = " ".join(heading.text_content().split())
+    own, given = (
+        re.sub(r"[\W_]+", "-", text.casefold()).strip("-") for text in (words, name)
+    )
+    return "-" in own and own == given and not (
+        _SITE_LIST_LABEL_RE.match(words) or _ABOUT_THE_SITE_RE.match(words)
+    )
+
+
+def _beside_the_text(article, is_read=lambda element: False):
     """The elements in an article that hold something other than its text.
 
-    They are known by their tag, by the name the publisher gave them, or by
+    `is_read` tells of an <article> inside this one whether its words are in
+    the extracted text: an entry of a live blog is, a card for another story is
+    not. The others are known by their tag, by the name the publisher gave them, or by
     being out of sight. A name counts only on an element with less than half of
     the article's words: a larger one is a wrapper around the text, whatever it
     is called.
@@ -1786,8 +1826,13 @@ def _beside_the_text(article):
             continue
         names = " ".join(
             element.get(name) or "" for name in _BESIDE_TEXT_ATTRIBUTES
+            if not (name in ("id", "aria-labelledby")
+                    and _is_heading_s_id(element, element.get(name) or ""))
         )
-        if element.tag in _BESIDE_TEXT_TAGS or _is_unseen(element) or (
+        if (
+            element.tag in _BESIDE_TEXT_TAGS
+            and not (element.tag == "article" and is_read(element))
+        ) or _is_unseen(element) or (
             _BESIDE_TEXT_NAME_RE.search(_NAME_JOINT_RE.sub(" ", names).lower())
             and len(element.text_content()) < half
         ):
@@ -1795,9 +1840,9 @@ def _beside_the_text(article):
     return found
 
 
-def _article_lines(article):
+def _article_lines(article, is_read=lambda element: False):
     """The lines of an article's text, without what the page sets beside it."""
-    beside = _beside_the_text(article)
+    beside = _beside_the_text(article, is_read)
     return [
         line for line in _text_lines(article)
         if line.block not in beside
@@ -1819,6 +1864,18 @@ def _is_prose(line):
         _SENTENCE_END_RE.search(line.words)
         and not _JOINING_WORDS_RE.fullmatch(outside)
         and not _ABOUT_THE_SITE_RE.match(line.words)
+        and not (
+            re.match(r"follow\b", line.words, re.IGNORECASE) and line.links
+            and all(_is_sharing_host(_host(link.get("href"))) for link in line.links)
+        )
+    )
+
+
+def _is_sharing_host(host):
+    """Whether a host is one of the services an article is shared or heard on."""
+    return any(
+        host == sharing or (host or "").endswith("." + sharing)
+        for sharing in _SHARING_HOSTS
     )
 
 
@@ -1827,7 +1884,7 @@ def _opens_with_an_author(line, site):
     if not line.links:
         return False
     first = line.links[0]
-    address = first.get("href")
+    address = urljoin(f"https://{site}/", first.get("href") or "")
     return line.words.startswith(" ".join(first.text_content().split())) and (
         _is_author_link(first)
         or bool(_on_site(address, site) and _AUTHOR_PAGE_RE.search(address))
@@ -1837,8 +1894,8 @@ def _opens_with_an_author(line, site):
 def _leads_away(link, site):
     """Whether a link leads to another site, one for sharing links not counted."""
     host = _host(link.get("href"))
-    return bool(host) and not _on_site(link.get("href"), site) and not any(
-        host == sharing or host.endswith("." + sharing) for sharing in _SHARING_HOSTS
+    return bool(host) and not _on_site(link.get("href"), site) and not (
+        _is_sharing_host(host)
     )
 
 
@@ -1923,6 +1980,99 @@ def _is_read(block, article, has_paragraphs):
     return False
 
 
+def _follows_a_block(line):
+    """Whether a line's words come straight after a block, with no <br> between.
+
+    The extractor does not read such loose words. It does find a link among
+    them, and reads on from there, so the link has to stay one.
+    """
+    before = line.links[0]
+    while before.getparent() is not None and before is not line.block and (
+        before.getparent() is not line.block
+    ):
+        before = before.getparent()
+    for earlier in before.itersiblings(preceding=True):
+        if earlier.tag == "br":
+            return False
+        if isinstance(earlier.tag, str) and earlier.tag not in _RUNNING_TAGS:
+            return True
+    return False
+
+
+def _reads_as_menu(box, links):
+    """Whether the extractor drops a box for its links, by its own measure."""
+    size = len(" ".join(box.text_content().split()))
+    last = box.getnext() is None
+    limit = (60 if last else 30) if box.tag == "p" else (300 if last else 100)
+    if not links or size >= limit:
+        return False
+    lengths = [
+        len(words) for link in links if (words := " ".join(link.text_content().split()))
+    ]
+    short = sum(length < 10 for length in lengths)
+    return (
+        not lengths or sum(lengths) > size * 0.8
+        or len(lengths) > 1 and short > len(lengths) * 0.8 and sum(lengths) > size * 0.02
+        or box.tag == "div" and len(box) >= 3 and size < 100
+    )
+
+
+def _keep_boxes(addresses):
+    """Leave links unmarked in a box that would be dropped for the links left over.
+
+    A long link in a sentence can be all that keeps the extractor from taking a
+    box with a row of tags or share links in it for a menu.
+    """
+    boxes = dict.fromkeys(
+        box for link in addresses for box in link.iterancestors("div", "ol", "p", "ul")
+    )
+    changed = True
+    while changed:
+        changed = False
+        for box in boxes:
+            links = list(box.iter("a"))
+            left = [link for link in links if link not in addresses]
+            if len(left) < len(links) and _reads_as_menu(box, left) and (
+                not _reads_as_menu(box, links)
+            ):
+                for link in links:
+                    addresses.pop(link, None)
+                changed = True
+
+
+def _move_spaces_out(element):
+    """Set spaces at the ends of an element's words outside it.
+
+    The extractor does this for bold and italic words, whose signs are none
+    with a space inside them. It cannot see a space that stands behind a mark.
+    """
+    if len(element) == 0:
+        words = (element.text or "").strip()
+        if not words:
+            if element.text and element.getparent() is not None:
+                element.drop_tag()
+            return
+        start = element.text[:len(element.text) - len(element.text.lstrip())]
+        end = element.text[len(element.text.rstrip()):]
+        element.text = words
+    else:
+        first, tail = element.text or "", element[-1].tail or ""
+        start = first[:len(first) - len(first.lstrip())]
+        end = tail[len(tail.rstrip()):]
+        if start:
+            element.text = first.lstrip() or None
+        if end:
+            element[-1].tail = tail.rstrip() or None
+    if end:
+        element.tail = end + (element.tail or "")
+    if start:
+        earlier = element.getprevious()
+        if earlier is not None:
+            earlier.tail = (earlier.tail or "") + start
+        else:
+            element.getparent().text = (element.getparent().text or "") + start
+
+
 def _mark_hard_spaces(line, signs):
     """Write the hard spaces in an element's own line as numbers between the signs.
 
@@ -1965,6 +2115,7 @@ def _hide_links(tree, archived_url, site):
         link for line in lines
         if _is_prose(line) and not _opens_with_an_author(line, site)
         and _is_read(line.block, article, has_paragraphs)
+        and line.links and not _follows_a_block(line)
         for link in line.links
     ]
     links += _source_links(article, lines, site)
@@ -1975,9 +2126,20 @@ def _hide_links(tree, archived_url, site):
         written = any(above.tag in _SPACING_KEPT_TAGS for above in link.iterancestors())
         if address is not None and not written and _is_plain_link(link):
             addresses[link] = address
+    for line in dict.fromkeys(map(_own_line, addresses)):
+        # The extractor would hang the words that follow on a link without any.
+        for link in list(line.iter("a")):
+            if not link.text_content().strip() and link.find(".//img") is None and (
+                _own_line(link) is line
+            ):
+                link.drop_tag()
+    _keep_boxes(addresses)
     if not addresses:
         return tree, "", []
     for line in dict.fromkeys(map(_own_line, addresses)):
+        for element in reversed(list(line.iter("a", *_EMPHASIS_TAGS))):
+            if (element in addresses or element.tag != "a") and _own_line(element) is line:
+                _move_spaces_out(element)
         _mark_hard_spaces(line, signs)
     opening, closing = signs
     for number, link in enumerate(addresses):
@@ -1987,6 +2149,8 @@ def _hide_links(tree, archived_url, site):
         else:
             link.text += closing
         link.drop_tag()
+    if _has_paragraphs(hidden) != has_paragraphs:
+        return tree, "", []  # the marks alone would have the page read otherwise
     return hidden, signs, list(addresses.values())
 
 
@@ -2007,6 +2171,8 @@ def _restore_links(body, signs, addresses):
             match[3],
         )
         address = addresses[int(match[1])]
+        if match.string.startswith("|", match.string.rfind("\n", 0, match.start()) + 1):
+            address = address.replace("|", "%7C")  # it would end the table's cell
         if re.search(r"[ <>()]", address):
             address = re.sub(r"([\\<>])", r"\\\1", address)
             address = f"<{address}>"
@@ -2034,6 +2200,10 @@ def _is_passage(line, names, site):
         and not _is_author_note(line, names, site)
         and _plain_byline(line.words) is None
         and not _DATE_LINE_RE.fullmatch(line.words)
+        and not (_DATE_END_RE.search(line.words) and any(
+            " ".join(time.text_content().split()) == line.words
+            for time in line.block.iter("time")
+        ))
         and not _COPYRIGHT_RE.search(line.words)
     )
 
@@ -2057,6 +2227,33 @@ def _partly_unseen(article):
     return found
 
 
+def _outside_the_text(article, came):
+    """A test for lines that stand outside the element that holds the text.
+
+    A block beside that element and built like it, the next column of the
+    text, is not outside.
+    """
+    if not came:
+        return lambda line: False
+    chains = [[block, *block.iterancestors()] for block in came]
+    holder = next(
+        element for element in chains[0] if all(element in chain for chain in chains)
+    )
+
+    def outside(line):
+        own = [line.block, *line.block.iterancestors()]
+        if holder in own:
+            return False
+        held = [holder, *holder.iterancestors()]
+        shared = next(element for element in own if element in held)
+        if shared is line.block:
+            return True
+        one, other = own[own.index(shared) - 1], held[held.index(shared) - 1]
+        return (one.tag, one.get("class")) != (other.tag, other.get("class"))
+
+    return outside
+
+
 def _missing_passages(article, extracted, body, author, site):
     """The passages of an article that its text does not hold as the page has them.
 
@@ -2068,25 +2265,43 @@ def _missing_passages(article, extracted, body, author, site):
     because the extractor may rightly cut those words.
     """
     def comparison(text):
+        # An address with a bracket in it is written between < and >.
+        text = re.sub(r"\]\(<(?:\\.|[^<>\\\n])*>\)", "]", text)
         return _wapo_plain_comparison(re.sub(r"(?<!\\)</?(?:su[bp]|u)>", "", text))
+
+    def plain(words):
+        return _wapo_plain_comparison(re.sub(
+            r"&#?\w+;", lambda reference: _unescape_html(reference[0]), words
+        ))
+
+    def is_read(element):
+        return any(
+            plain(line.words) in whole for line in _text_lines(element)
+            if len(line.words.split()) >= _MIN_PASSAGE_WORDS and _is_prose(line)
+        )
 
     names = [
         _comparable(name) for name in re.split(r"\s*[;,]\s*|\s+and\s+", author or "")
         if " " in name.strip()
     ]
     whole, finished = comparison(extracted), comparison(body)
-    lines, partly_unseen = _article_lines(article), _partly_unseen(article)
+    lines, partly_unseen = _article_lines(article, is_read), _partly_unseen(article)
     passages = {
-        index: _wapo_plain_comparison(_unescape_html(line.words))
+        index: plain(line.words)
         for index, line in enumerate(lines)
         if _is_passage(line, names, site) and line.block not in partly_unseen
     }
+    came = [lines[i].block for i, words in passages.items() if words in whole]
+    if not came and article.find(".//h1") is None:
+        return []  # a comment or a card, and the story stands elsewhere
     last = max((i for i, words in passages.items() if words in finished), default=None)
+    outside = _outside_the_text(article, came)
     end = len(lines) if last is None else next(
         (index for index in range(last + 1, len(lines))
-         if _is_author_note(lines[index], names, site)
+         if outside(lines[index]) or _is_author_note(lines[index], names, site)
          or len(lines[index].words) <= _MAX_LABEL_CHARS
-         and _SITE_LIST_LABEL_RE.match(lines[index].words)),
+         and _SITE_LIST_LABEL_RE.match(lines[index].words)
+         and not _SENTENCE_END_RE.search(lines[index].words)),
         len(lines),
     )
     return [
@@ -2101,7 +2316,10 @@ def _missing_text_note(passages):
         return None
     openings = []
     for passage in passages[:_MAX_MISSING_QUOTED]:
-        words = passage.split()
+        words = "".join(
+            sign for sign in passage if unicodedata.category(sign) not in {"Cc", "Cf", "Co"}
+            or sign.isspace()
+        ).split()
         opening = _shortened(" ".join(words[:_MISSING_OPENING_WORDS])).rstrip(" .,:;…")
         openings.append(
             f'"{opening}{"…" if len(words) > _MISSING_OPENING_WORDS else ""}"'
