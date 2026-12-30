@@ -40,7 +40,12 @@ from reddit2md import Reddit2MdError, validate_url
 from reddit2md_continuation import ContinuationWalk, _continuation_links
 from reddit2md_coverage import _add_reason, _append_coverage_note, _log, _report
 from reddit2md_expand import ExpansionPasses
-from reddit2md_listing import _build_listing, _comment_in, _thread_id
+from reddit2md_listing import (
+    _build_listing,
+    _comment_in,
+    _shows_whole_thread,
+    _thread_id,
+)
 from reddit2md_page_js import _EXTRACT_JS
 
 # Kept importable from here for the code and the tests that take them from
@@ -279,9 +284,14 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             )
         # An address that is one comment's own page gives that comment and the
         # replies under it: one branch, to be reported as one, not as a thread
-        # that came back nearly empty.
+        # that came back nearly empty. Unless the page shows the whole thread,
+        # which is then what the result has to be called and counted against.
         branch = _comment_in(resolved_url)
-        if branch:
+        if branch and _shows_whole_thread(comments, branch):
+            state["whole_thread"] = branch
+            _log("[main] the address is one comment's own page, and it shows "
+                 "the whole thread")
+        elif branch:
             state["branch"] = branch
             post["branch"] = branch
 

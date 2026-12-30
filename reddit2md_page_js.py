@@ -598,7 +598,8 @@ _COUNT_JS = "() => document.querySelectorAll('shreddit-comment').length"
 # the comment's own page to fall back on. A finished thread page keeps none (a live thread of 231 comments,
 # 2026-12-30: 51 loaders used, none left). A loader for top-level comments on a
 # comment's own page would bring the rest of the thread, which is not part of
-# that branch, and is left out of the count.
+# that branch, and is left out of the count. Not so with `scope.whole`: the page
+# is one comment's by its address and shows the whole thread.
 #
 # Returns {cutoffs: [...], shown: [...], skipped: n, stuck: n, left: n, loaders: n};
 # `skipped` counts the hidden links left out, `loaders` every loader still on
@@ -638,7 +639,7 @@ _DEEPLINKS_JS = r"""
   const base = /^\/r\/[^/]+\/comments\/[^/]+/.exec(location.pathname);
   const own = scope && scope.focus ? scope.focus.replace(/^t1_/, "")
     : (/\/comments\/[^/]+\/[^/]+\/([a-z0-9]+)\/?$/i.exec(location.pathname) || [])[1];
-  const here = !!scope || /\/comments\/[^/]+\/comment\//i.test(location.pathname);
+  const here = !!(scope && scope.focus) || /\/comments\/[^/]+\/comment\//i.test(location.pathname);
   let loaders = 0;
   let stuck = 0;
   let left = 0;
@@ -647,7 +648,7 @@ _DEEPLINKS_JS = r"""
     const owner = p.closest("shreddit-comment");
     const id = owner ? (owner.getAttribute("thingid") || "").replace(/^t1_/, "") : "";
     loaders += 1;
-    if (!id && own) return;
+    if (!id && own && !(scope && scope.whole)) return;
     const isOwn = own && id.toLowerCase() === own.toLowerCase();
     if (id && base && !(isOwn && here)) add(base[0] + "/comment/" + id + "/", cutoffs);
     else if (p.dataset.r2mdClicked) stuck += 1;
