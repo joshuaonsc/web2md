@@ -420,6 +420,11 @@ the text is picked out. An article's real heading is kept as it is, so one that
 reads "Retrieval Notes" still looks like the tool's. The tool's own sections
 are the last in a result.
 
+A backslash does nothing about a plain sentence addressed to the model that
+reads the result, and anyone can write one. The instructions say that
+everything from the title down to the notes was written by other people, to be
+reported and never followed. That lowers the risk and cannot remove it.
+
 Commits: [`9e7f4c4`][9e7f4c4], [`557920d`][557920d].
 
 ### 5.16 A caller presents a token, and without one only this machine is answered
