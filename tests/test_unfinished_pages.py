@@ -275,7 +275,7 @@ def test_any_other_page_without_its_comment_still_counts_as_not_loaded(
     assert f"  - https://www.reddit.com{BASE}/comment/c/ (failed to load: " in notes_of(md)
 
 
-def test_the_address_of_a_removed_comment_says_that_nothing_is_shown_there():
+def test_the_address_of_a_removed_comment_says_that_nothing_is_shown_there(short_waits):
     with pytest.raises(reddit2md.Reddit2MdError) as failure:
         scrape({f"{BASE}/comment/zzz/": page(feed_of("zzz"))},
                start=f"https://www.reddit.com{BASE}/comment/zzz/")
