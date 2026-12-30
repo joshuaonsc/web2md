@@ -208,6 +208,20 @@ def _set_off(body):
 # --------------------------------------------------------------------------- #
 
 
+def _seconds(stamp):
+    """A time stamp from Reddit's page as the seconds its JSON gives, or None.
+
+    The page writes "2018-07-25T17:13:36.845000+0000". A stamp without its
+    offset says no one moment, so it counts as unreadable.
+    """
+    for layout in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            return datetime.strptime(stamp or "", layout).timestamp()
+        except ValueError:
+            pass
+    return None
+
+
 def _build_listing(post, comments, url):
     """Turn the scraped dict into the exact shape ``to_md()`` expects.
 
@@ -242,6 +256,7 @@ def _build_listing(post, comments, url):
         "num_comments": post.get("num_comments", 0),
         "selftext": _post_body(post),
         "permalink": parsed.path or f"/r/{url_sub}/comments/{url_id}/",
+        "created_utc": _seconds(post.get("created")),
     }
 
     # Rebuild the parent/child tree purely from `parentid` (each shreddit comment

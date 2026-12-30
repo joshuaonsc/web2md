@@ -164,6 +164,10 @@ Two days and one car. Which would you do first?
 ```
 ````
 
+A live page also gives the date of its post. It then stands above the time of
+the scrape and on the same clock, as `*Posted: 2018-07-25T12:13:36-05:00*`. A
+page that gives no date, or one that cannot be read, gets no such line.
+
 ## 4. How a scrape runs
 
 1. Check the address is a Reddit thread, a share link, or one comment's own
@@ -570,6 +574,16 @@ the headline survives in the copy as a `<time>` tag, and the first one in the
 `<article>` that holds the headline now gives the date. A tag in a sidebar, a
 story card or a link to another page is passed over, and so is one labelled
 as an update.
+
+A publisher's page often stamps its story in UTC. A story published at 8:30 in
+the evening in New York carries the next day's date there, and that date also
+went into the name of the reading copy. The day is now taken on the publisher's
+own clock: New York for the Times, the Journal and the Washington Post, London
+for the FT. The publisher is known by the article's address. A stamp with
+another offset, a date without a time, and a stamp from any other site keep the
+day they give. So does a UTC stamp of exactly midnight, which is often a bare
+date written out in full; a story really published at that moment, in the early
+evening in New York, keeps the UTC day.
 
 The archive writes the page's title into the copy's details and cuts a long one
 short. The title of the page of trial 17 comes out ending in half of the

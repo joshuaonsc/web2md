@@ -15,10 +15,11 @@ import sys
 import textwrap
 import unicodedata
 import warnings
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from email.message import Message
 from html import escape as _escape_html
 from urllib.parse import quote, urljoin, urlsplit
+from zoneinfo import ZoneInfo
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
 
 _MAX_HEADER_BYTES = 16 * 1024
@@ -35,6 +36,14 @@ _XML_ENCODING_RE = re.compile(
     re.IGNORECASE,
 )
 _ARCHIVE_HOSTS = {"archive.is", "archive.ph", "archive.today"}
+# The zone each of these publishers dates its stories in. Their pages stamp a
+# story in UTC. A site that is not listed keeps the day its stamp says.
+_PUBLISHER_ZONES = {
+    "ft.com": "Europe/London",
+    "nytimes.com": "America/New_York",
+    "washingtonpost.com": "America/New_York",
+    "wsj.com": "America/New_York",
+}
 # A copy's links go through the archive's own redirect:
 # https://archive.is/o/<the copy's code>/<destination>.
 _ARCHIVE_REDIRECT_RE = re.compile(
@@ -903,14 +912,41 @@ def _metadata(metadata, requested_url, archived_url=None, page_title=None, *, tr
     }, True
 
 
-def _normalise_publication_date(value):
+def _publisher_zone(url):
+    """The time zone the article's publisher dates its stories in, if known."""
+    host = _host(url) or ""
+    return next(
+        (ZoneInfo(zone) for site, zone in _PUBLISHER_ZONES.items()
+         if host == site or host.endswith("." + site)),
+        None,
+    )
+
+
+def _normalise_publication_date(value, article_url=None):
+    """The day in a publisher's date or time stamp, as year-month-day.
+
+    A stamp in UTC names the UTC day. A story published at 8:30 in the evening
+    in New York is stamped with the next one, so the stamp of a publisher whose
+    zone is known, by the article's own address, is put on its clock before the
+    day is taken. A stamp with another offset is on the publisher's clock
+    already, and a date without a time is the day it says. A UTC stamp of
+    exactly midnight counts as a date without a time, because a bare date is
+    often written out that way; a story really published at that moment, 7 in
+    the evening in New York (8 in summer), therefore keeps the UTC day.
+    """
     value = _plain(value)
     if not value:
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if (
+            parsed.utcoffset() == timedelta(0)
+            and parsed.time() != time.min
+            and (zone := _publisher_zone(article_url))
+        ):
+            parsed = parsed.astimezone(zone)
         return parsed.date().isoformat()
-    except ValueError:
+    except (OverflowError, ValueError):  # overflow: a stamp from the first day there is
         match = re.search(r"(?<!\d)(20\d{2}[-/.]\d{1,2}[-/.]\d{1,2})(?!\d)", value)
         if not match:
             return None
@@ -1109,7 +1145,7 @@ def _plain_byline_author(article):
     return None
 
 
-def _printed_publication_date(tree, saved_at, own_addresses):
+def _printed_publication_date(tree, saved_at, own_addresses, requested_url=None):
     """The date printed with the headline, read from the article's <time> tag.
 
     For a page whose metadata gives no date: an archive.is copy keeps the
@@ -1132,7 +1168,7 @@ def _printed_publication_date(tree, saved_at, own_addresses):
         label = " ".join(stamp.xpath("preceding::text()[normalize-space()][1]"))
         if _UPDATE_LABEL_RE.search(f"{label} {stamp.text_content()}"):
             continue
-        published = _normalise_publication_date(value)
+        published = _normalise_publication_date(value, requested_url)
         if published:
             return published
     return None
@@ -1172,7 +1208,9 @@ def _article_published_date(tree, archived_url=None, requested_url=None):
             normalised
             for node in _structured_articles(tree, requested_url)
             if node.get("datePublished")
-            and (normalised := _normalise_publication_date(node["datePublished"]))
+            and (normalised := _normalise_publication_date(
+                node["datePublished"], requested_url
+            ))
         ]
         if len(set(nyt_dates)) == 1:
             candidates.append(nyt_dates[0])
@@ -1189,7 +1227,7 @@ def _article_published_date(tree, archived_url=None, requested_url=None):
     published = next(
         (normalised for candidate in candidates
          if not (saved_at and re.sub(r"\D", "", str(candidate))[:14] == saved_at)
-         and (normalised := _normalise_publication_date(candidate))),
+         and (normalised := _normalise_publication_date(candidate, requested_url))),
         None,
     )
     if published:
@@ -1198,7 +1236,7 @@ def _article_published_date(tree, archived_url=None, requested_url=None):
         address for address in (requested_url, _archive_source_url(archived_url))
         if address
     ]
-    return _printed_publication_date(tree, saved_at, own_addresses)
+    return _printed_publication_date(tree, saved_at, own_addresses, requested_url)
 
 
 def _bom_html_charset(html):
@@ -2192,9 +2230,9 @@ def _wapo_article_tree(tree, requested_url, lxml_html):
     authors = [entry.get("name").strip() for entry in bylines
                if isinstance(entry, dict) and isinstance(entry.get("name"), str)
                and entry["name"].strip()]
-    published = _normalise_publication_date(data.get("first_publish_date"))
+    published = _normalise_publication_date(data.get("first_publish_date"), requested_url)
     if not published:
-        published = _normalise_publication_date(data.get("publish_date"))
+        published = _normalise_publication_date(data.get("publish_date"), requested_url)
     return root, expected, notes, "; ".join(authors), published
 
 
@@ -2346,7 +2384,9 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         article_metadata = {
             "title": _plain(ft_metadata.get("title")),
             "author": _plain(ft_metadata.get("author")),
-            "published": _normalise_publication_date(ft_metadata.get("published")),
+            "published": _normalise_publication_date(
+                ft_metadata.get("published"), requested_url
+            ),
             "site": "Financial Times",
         }
         metadata_verified = True
