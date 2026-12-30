@@ -12,12 +12,15 @@ REPO = Path(__file__).resolve().parent.parent
 INSTRUCTIONS = (REPO / "web2md_project_instructions.txt").read_text()
 CODE = "".join(
     path.read_text()
-    for path in (*sorted(REPO.glob("reddit2md*.py")), REPO / "server.py")
+    for path in (
+        *sorted(REPO.glob("reddit2md*.py")), *sorted(REPO.glob("web2md*.py")),
+        REPO / "server.py",
+    )
 )
 ARTICLES = INSTRUCTIONS[INSTRUCTIONS.index("\nARTICLES\n"):]
 ARTICLE_CODE = "".join(
     (REPO / name).read_text()
-    for name in ("article2md.py", "article2md_extract.py", "server.py")
+    for name in ("article2md.py", "article2md_extract.py", "server.py", "web2md_version.py")
 )
 
 
@@ -73,7 +76,18 @@ def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
     "[deeplink] stopping",
     "[main]",
     "[done]",
+    "[server]",
+    "[outcome]",
     "[size]",
+    "a restart is owed",
+    "Outcome: ",
+    "Posted",
+    "the page stopped answering",
+    "ran out of time on the page",
+    "the browser tab crashed",
+    "the browser did not start",
+    "Reddit shows nothing at this comment's own page",
+    "the page does not show the comment it is for",
     "network still busy after",
     "- **u/",
     "~~",
@@ -118,6 +132,12 @@ def test_every_phrase_the_instructions_key_on_is_one_the_code_produces(phrase):
     "[image: ",
     "Left out of the text: a captioned picture",
     "Left out at the end of the text:",
+    "Missing from the text, whole or in part:",
+    "[server]",
+    "[outcome]",
+    "a restart is owed",
+    "Outcome: ",
+    "consent to cookies",
     "The text is very short",
     "Possible article preview",
     "Skipped archive copy:",
