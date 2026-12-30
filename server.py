@@ -1,5 +1,7 @@
 import asyncio
+import concurrent.futures
 import contextvars
+import functools
 import hmac
 import io
 import os
@@ -8,6 +10,7 @@ import re
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import urlparse
 
@@ -16,6 +19,8 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 import article2md
+import web2md_outcomes as outcomes
+import web2md_version
 from reddit2md import build_markdown, to_md, validate_url, Reddit2MdError, _append_notes
 from reddit2md_playwright import PlaywrightFetcher, fetch_playwright_async
 
@@ -140,6 +145,12 @@ mcp = FastMCP(
     transport_security=_transport_security(_TOKEN),
 )
 
+# Read once, here, because this is the code the server goes on running whatever
+# happens to the folder afterwards. FastMCP takes no version of its own and
+# would give clients that of the MCP package.
+_VERSION = web2md_version.at_start(Path(__file__).resolve().parent)
+mcp._mcp_server.version = _VERSION.for_clients()
+
 # One warm Chromium browser/context for the whole server session. Lazily
 # launched on the first playwright-backed call and reused thereafter, so we pay
 # Chromium's cold-start cost once instead of per request.
@@ -148,9 +159,9 @@ _fetcher = PlaywrightFetcher()
 # Soft time budget (seconds) for a playwright scrape. It has to END inside the
 # client's tool-call timeout -- 240s for Claude's connector
 # (https://claude.com/docs/connectors/building) -- because a late result is
-# discarded whole. The budget only stops between steps, so the default leaves
-# room for the longest single step (~19s: a full scroll, the 10s network-idle
-# wait, then delay + buffer) plus a cold browser start and the result's trip
+# discarded whole. The budget only stops between steps. A step under way when
+# it runs out is cut short 15s later (HARD_STOP_AFTER_BUDGET_S in
+# reddit2md_settings), which leaves 15s for writing the result and its trip
 # back. Override via env; 0 disables.
 _MAX_RUNTIME = float(os.environ.get("REDDIT2MD_MAX_RUNTIME", "210"))
 if _MAX_RUNTIME <= 0:
@@ -228,7 +239,11 @@ def _announce(line):
 
 def _thread_label(url):
     """A thread URL cut down to what identifies it: r/<sub>/comments/<id>."""
-    parts = [part for part in urlparse(url).path.split("/") if part]
+    try:
+        path = urlparse(url).path
+    except ValueError:  # a stray bracket; validate_url() says so in full
+        return "invalid URL"
+    parts = [part for part in path.split("/") if part]
     if "comments" in parts:
         parts = parts[: parts.index("comments") + 2]
     return "/".join(parts)[:80] or url[:80]
@@ -250,14 +265,21 @@ def _outcome(notes):
     return ""
 
 
-def _with_log(md, log):
+def _logged(buffer):
+    """A call's log as the client gets it: which version of the code answered,
+    then whatever the call printed."""
+    return f"[server] {_VERSION.line()}\n{buffer.getvalue()}"
+
+
+def _with_log(md, log, outcome):
     """The finished result and its length: the Markdown, then the call's log.
 
-    The log's last line gives the length of the whole result in characters,
-    that line included. A client limits how large a tool result may be (Claude's
-    connector: about 150,000 characters), and nothing here trims a result to
-    fit, so each one says how large it was. The server's window gets the same
-    number.
+    The log closes with two lines of its own. The first gives the outcome, one
+    of the kinds in web2md_outcomes.py. The last gives the length of the whole
+    result in characters, that line included. A client limits how large a tool
+    result may be (Claude's connector: about 150,000 characters), and nothing
+    here trims a result to fit, so each one says how large it was. The server's
+    window gets the same number.
     """
     if log and not log.endswith("\n"):
         log += "\n"
@@ -265,6 +287,7 @@ def _with_log(md, log):
     def build(size):
         return (
             f"{md}\n\n---\n## Processing Log\n```\n{log}"
+            f"[outcome] {outcome}\n"
             f"[size] this result: {size} characters, log included\n```"
         )
 
@@ -274,6 +297,15 @@ def _with_log(md, log):
     while len(build(size)) != size:
         size = len(build(size))
     return build(size), size
+
+
+def _failed(reason, kind, log):
+    """The error a failed call raises: its reason, its kind, then its log.
+
+    Raised rather than returned so that the result is flagged as an error in
+    the protocol (isError).
+    """
+    return ToolError(f"FAILED: {reason}\nOutcome: {kind}\n\nDiagnostic log:\n{log}")
 
 
 _TITLE = "Reddit thread to Markdown"
@@ -312,8 +344,10 @@ async def reddit_to_markdown(
         url: Reddit thread URL (e.g. https://www.reddit.com/r/python/comments/abc/...).
             The address of one comment (.../comments/abc/comment/def/) returns
             that comment and the replies under it only: one branch of the
-            thread. A scrape that could not load every page lists such
-            addresses under "Pages not loaded" in its Coverage Notes.
+            thread. For a removed comment Reddit may show the whole thread, and
+            the Coverage Notes then say so. A scrape that could not load every
+            page lists such addresses under "Pages not loaded" in its Coverage
+            Notes.
         expand_deep: Expand depth-truncated "continue this thread" branches.
         expand_wide: Expand breadth-truncated "load more comments" stubs.
         full: Shorthand for expand_deep + expand_wide (fetch everything).
@@ -383,26 +417,29 @@ async def reddit_to_markdown(
                 )
             else:
                 raise Reddit2MdError(
-                    f"unknown backend {backend!r} (expected 'playwright' or 'json')"
+                    f"unknown backend {backend!r} (expected 'playwright' or 'json')",
+                    kind="bad_request",
                 )
-        result, size = _with_log(md, stderr_capture.getvalue())
+        result, size = _with_log(
+            md, _logged(stderr_capture), outcomes.thread_outcome(notes)
+        )
         ended = "finished in"
         detail = ", ".join(
             part for part in (_outcome(notes), f"{size} characters") if part
         )
     except Reddit2MdError as e:
         ended, detail = "failed after", str(e).strip().splitlines()[0][:160]
-        log_output = stderr_capture.getvalue()
-        # Raised rather than returned so the result is flagged as an error in
-        # the protocol (isError); the text still carries the reason and the log.
-        raise ToolError(f"FAILED: {e}\n\nDiagnostic log:\n{log_output}") from e
+        raise _failed(e, e.kind, _logged(stderr_capture)) from e
     except asyncio.CancelledError:
         # The client withdrew the call, or the connection it came over is gone.
         ended = "cancelled after"
         raise
     except Exception as e:
         ended, detail = "crashed after", f"{type(e).__name__}: {e}"[:160]
-        raise
+        raise _failed(
+            f"Reddit conversion crashed ({type(e).__name__}: {e})",
+            "internal", _logged(stderr_capture),
+        ) from e
     finally:
         _announce(
             f"reddit_to_markdown {ended} {time.monotonic() - began:.1f}s: {thread}"
@@ -414,6 +451,10 @@ async def reddit_to_markdown(
 
 _ARTICLE_TITLE = "Article to Markdown"
 _ARTICLE_MAX_RESULT_CHARS = article2md._MAX_TOOL_RESULT_CHARS
+# A call holds its thread while it waits in line. In the pool that the rest of
+# the server shares (12 threads on an 8-core machine) the waiting calls could
+# take every one, and the next call's 100 seconds would not have begun.
+_ARTICLE_THREADS = concurrent.futures.ThreadPoolExecutor(64, "article")
 _ARTICLE_VAULT = Literal[article2md.SUPPORTED_VAULTS]
 
 
@@ -457,8 +498,8 @@ async def article_to_markdown(
     All copies share a 90-second network budget. Archive requests have 5-second
     connect and 15-second read timeouts. One blocking read may extend the
     budget by that read timeout. Extraction of at most 8 MiB runs in an isolated
-    worker capped at 15 seconds. The lock wait is capped at 10 seconds, for
-    about 130 seconds plus result delivery. The complete response is capped at
+    worker capped at 15 seconds. The lock wait is capped at 100 seconds, for
+    about 220 seconds plus result delivery. The complete response is capped at
     145,000 characters.
     """
     began = time.monotonic()
@@ -470,39 +511,44 @@ async def article_to_markdown(
     try:
         with _capture_log(stderr_capture):
             # Article retrieval is blocking; keep it off the event loop.
-            _, md = await asyncio.to_thread(
-                article2md.build_markdown,
-                url,
-                vault=vault,
-                snapshot=snapshot,
-                cancel_event=cancel_event,
+            # The copied context carries the call's own log along.
+            _, md = await asyncio.get_running_loop().run_in_executor(
+                _ARTICLE_THREADS,
+                functools.partial(
+                    contextvars.copy_context().run,
+                    article2md.build_markdown,
+                    url,
+                    vault=vault,
+                    snapshot=snapshot,
+                    cancel_event=cancel_event,
+                ),
             )
-        result, size = _with_log(md, stderr_capture.getvalue())
+        log = _logged(stderr_capture)
+        result, size = _with_log(md, log, outcomes.article_outcome(md))
         for _ in range(3):
             if size <= _ARTICLE_MAX_RESULT_CHARS:
                 break
             markdown_budget = len(md) - (size - _ARTICLE_MAX_RESULT_CHARS) - 8
             md = article2md.trim_markdown_to_limit(md, markdown_budget)
-            result, size = _with_log(md, stderr_capture.getvalue())
+            result, size = _with_log(md, log, outcomes.article_outcome(md))
         if size > _ARTICLE_MAX_RESULT_CHARS:
             raise article2md.Article2MdError(
-                "article metadata and processing log exceed the tool result size limit"
+                "article metadata and processing log exceed the tool result size limit",
+                kind="unreadable",
             )
         ended, detail = "finished in", f"{size} characters"
     except article2md.Article2MdError as e:
         ended, detail = "failed after", str(e).strip().splitlines()[0][:160]
-        raise ToolError(
-            f"FAILED: {e}\n\nDiagnostic log:\n{stderr_capture.getvalue()}"
-        ) from e
+        raise _failed(e, e.kind, _logged(stderr_capture)) from e
     except asyncio.CancelledError:
         cancel_event.set()
         ended = "cancelled after"
         raise
     except Exception as e:
         ended, detail = "crashed after", f"{type(e).__name__}: {e}"[:160]
-        raise ToolError(
-            f"FAILED: article conversion crashed ({type(e).__name__}: {e})"
-            f"\n\nDiagnostic log:\n{stderr_capture.getvalue()}"
+        raise _failed(
+            f"article conversion crashed ({type(e).__name__}: {e})",
+            "internal", _logged(stderr_capture),
         ) from e
     finally:
         _announce(
@@ -550,10 +596,16 @@ def _who_is_answered(host, token):
             "anyone who can reach it is answered")
 
 
+def _listening_line():
+    """The first line in the server's window."""
+    return (f"listening on {_HOST}:{_PORT}; {_VERSION.line()}; "
+            f"{_who_is_answered(_HOST, _TOKEN)}")
+
+
 if __name__ == "__main__":
     import uvicorn
 
-    _announce(f"listening on {_HOST}:{_PORT}; {_who_is_answered(_HOST, _TOKEN)}")
+    _announce(_listening_line())
     try:
         uvicorn.run(
             build_app(), host=_HOST, port=_PORT,

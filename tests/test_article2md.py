@@ -490,7 +490,8 @@ def test_server_success_uses_reddit_log_format_and_reports_window_and_result_siz
     assert result.isError is False
     assert len(result.content) == 1 and result.structuredContent is None
     text = result.content[0].text
-    assert "## Processing Log\n```\n[article2md] archive request" in text
+    assert (f"## Processing Log\n```\n[server] {server._VERSION.line()}\n"
+            "[article2md] archive request") in text
     assert text.endswith(f"[size] this result: {len(text)} characters, log included\n```")
     out, err = capsys.readouterr()
     assert out == ""

@@ -57,6 +57,38 @@ _EXTRACT_JS = r"""
     return pictures.some((img) => !isEmote(img)) ? "image" : null;
   }
 
+  // --- Marks somebody typed, told apart from the marks written here --------
+  // A line typed as "## Coverage Notes", "---" or "- 40 comments captured" is
+  // plain words on Reddit's page. Copied as it stands it is a heading, a rule
+  // or a bullet in the Markdown, and can pass for the tool's own. Once the
+  // text is one string, a typed mark and one that serialize() wrote look the
+  // same. So every character such a mark is made of is tagged where the page's
+  // text is read, and settle() goes by the tags when the lines are final. The
+  // tag is a character Unicode keeps out of text; one found there is dropped.
+  const TYPED = "\uFDD0";
+  function typed(text) {
+    return text.replaceAll(TYPED, "").replace(/[-#*+=_`~]/g, TYPED + "$&");
+  }
+  // A backslash goes before the first typed character of a mark that would
+  // open its line, or make up all of it: a heading, a bullet, a code fence,
+  // which would swallow everything down to the next one, a rule, or the
+  // line of "=" or "-" that turns the words above it into a heading. A Markdown
+  // reader shows the character as typed. The line counts from after the quote
+  // signs, bullets and numbers that stand before it.
+  function settle(text) {
+    return text.split("\n").map((line) => {
+      if (!line.includes(TYPED)) return line;
+      const at = /^(?:[ \t]*(?:>|\*(?= )|\d+[.)](?= )))*[ \t]*/.exec(line)[0].length;
+      const rest = line.slice(at);
+      const words = rest.replaceAll(TYPED, "");
+      const opens = rest.startsWith(TYPED) &&
+                    /^(?:(?:#{1,6}|[-*+])(?:[ \t]|$)|`{3}[^`]*$|~{3})/.test(words);
+      const rule = /^(?:([-*_])[ \t]*(?:\1[ \t]*){2,}|-+|=+)[ \t]*$/.test(words);
+      return line.slice(0, at) +
+             (opens || rule ? rest.replace(TYPED, "\\") : rest).replaceAll(TYPED, "");
+    }).join("\n");
+  }
+
   // --- HTML -> lightweight markdown, preserving paragraphs and links ------
   // `textOnly` leaves media out: used to read the words beside a picture that
   // a link wraps, once the link itself has become the picture's marker.
@@ -86,7 +118,7 @@ _EXTRACT_JS = r"""
         // by six spaces, which a Markdown reader takes for a code block. The
         // line breaks are kept; the spaces and tabs around them are dropped.
         // Code is not touched: a <pre> is copied whole in its own case below.
-        out += child.textContent.replace(/[ \t]*\n[ \t]*/g, "\n");
+        out += typed(child.textContent.replace(/[ \t]*\n[ \t]*/g, "\n"));
         return;
       }
       if (child.nodeType !== Node.ELEMENT_NODE) return;
@@ -145,7 +177,14 @@ _EXTRACT_JS = r"""
           out += `*${inner}*`;
           break;
         case "code":
-          out += "`" + inner + "`";
+          // A backslash would show inside code. A line break in front of a
+          // typed mark becomes the space it is shown as, so the mark cannot
+          // open a line.
+          // Each run of spaces is looked at once: a pattern that looks ahead for
+          // the mark took minutes over a few thousand empty lines.
+          out += "`" + inner.replace(/\s+\uFDD0?/g, (run) =>
+            run.includes("\n") && run.endsWith(TYPED) ? " " : run,
+          ).replaceAll(TYPED, "") + "`";
           break;
         // Three marks Reddit shows and plain words do not. Each is written as
         // it is typed on Reddit. Without them the words came through bare:
@@ -178,9 +217,15 @@ _EXTRACT_JS = r"""
           out += inner.slice(inner.trimEnd().length);
           break;
         }
-        case "pre":
-          out += "\n\n```\n" + child.textContent.replace(/\n+$/, "") + "\n```\n\n";
+        case "pre": {
+          // The fence is longer than any run of backticks in the code, which
+          // would close it.
+          const code = child.textContent.replaceAll(TYPED, "").replace(/\n+$/, "");
+          const runs = (code.match(/`{3,}/g) || []).map((run) => run.length);
+          const fence = "`".repeat(Math.max(2, ...runs) + 1);
+          out += "\n\n" + fence + "\n" + code + "\n" + fence + "\n\n";
           break;
+        }
         case "blockquote":
           out += "\n\n> " + inner.trim().replace(/\n/g, "\n> ") + "\n\n";
           break;
@@ -328,7 +373,7 @@ _EXTRACT_JS = r"""
   // in it: {text, media: {image: n, gif: n, video: n}}.
   function read(node) {
     seen = {};
-    const text = clean(serialize(node));
+    const text = settle(clean(serialize(node)));
     const media = seen;
     seen = null;
     return { text, media };
@@ -406,9 +451,23 @@ _EXTRACT_JS = r"""
   // still anchor real reply subthreads, so dropping them would orphan or lose
   // their children. querySelectorAll returns each element once; the tree is
   // rebuilt Python-side from each comment's `parentid`.
+  //
+  // For some replies that were removed Reddit sends a stand-in. It names no
+  // parent, stands inside the comment it answers, and is called "t1_deleted"
+  // like every other one. It is named after the comment around it here, so that
+  // it keeps its place and is the same one on another page of the thread.
   const comments = [];
+  const around = (el) => el.parentElement && el.parentElement.closest("shreddit-comment");
+  const nameOf = (el) => {
+    const id = el.getAttribute("thingid") || "";
+    const outer = id === "t1_deleted" ? around(el) : null;
+    return outer ? "t1_deleted-" + nameOf(outer) : id;
+  };
+  const parentOf = (el) => {
+    const outer = el.getAttribute("parentid") ? null : around(el);
+    return outer ? nameOf(outer) : el.getAttribute("parentid") || "";
+  };
   document.querySelectorAll("shreddit-comment").forEach((el) => {
-    const thingid = el.getAttribute("thingid") || "";
     const timeEl = el.querySelector("time");
     const author = el.getAttribute("author") || "[unknown]";
     // Reddit's own flag for a comment that is gone. A deleted or removed
@@ -425,8 +484,8 @@ _EXTRACT_JS = r"""
       body = deleted ? "[deleted]" : "[no text captured]";
     }
     comments.push({
-      name: thingid,
-      parent_id: el.getAttribute("parentid") || "",
+      name: nameOf(el),
+      parent_id: parentOf(el),
       author: author,
       score: parseInt(el.getAttribute("score") || "0", 10) || 0,
       depth: parseInt(el.getAttribute("depth") || "0", 10) || 0,
@@ -437,7 +496,10 @@ _EXTRACT_JS = r"""
     });
   });
 
-  return { post, comments };
+  // The comments whose own feed is here: a comment's own page names it.
+  const feeds = Array.from(document.querySelectorAll("shreddit-comment-tree[thingid]"),
+                           (tree) => tree.getAttribute("thingid"));
+  return { post, comments, feeds };
 }
 """
 
@@ -550,7 +612,28 @@ async () => {
 }
 """
 
+# Which comments are on the page, by their ids.
+_NAMES_JS = """
+() => Array.from(document.querySelectorAll("shreddit-comment"),
+                 (el) => (el.getAttribute("thingid") || "").toLowerCase())
+"""
+
 _COUNT_JS = "() => document.querySelectorAll('shreddit-comment').length"
+
+# What the page itself says about how far it has got: the comments Reddit
+# reports for the thread (null if it does not say), those on the page, and the
+# loaders still there.
+_PROGRESS_JS = r"""
+() => {
+  const post = document.querySelector("shreddit-post");
+  const reported = parseInt((post && post.getAttribute("comment-count")) || "", 10);
+  return {
+    reported: Number.isNaN(reported) ? null : reported,
+    shown: document.querySelectorAll("shreddit-comment").length,
+    loaders: document.querySelectorAll('faceplate-partial[src*="more-comments"]').length,
+  };
+}
+"""
 
 # Collect the "continue this thread" continuation links worth a page load. Once
 # a reply chain passes Reddit's depth cutoff, shreddit stops rendering inline
@@ -584,8 +667,23 @@ _COUNT_JS = "() => document.querySelectorAll('shreddit-comment').length"
 # and a continuation page shows it again without its replies, which would make
 # every one of them look like a cutoff.
 #
-# Returns {cutoffs: [...], shown: [...], skipped: n}; `skipped` counts the
-# hidden links left out.
+# Some loaders have no page to fall back on. On a thread's page that is one for
+# top-level comments, which hangs under no comment; on a comment's own page it
+# is one for that comment's replies, whose page is the page already open. If
+# such a loader is still there, comments are missing that nothing else will
+# bring, and the result cannot be called complete. They are counted as `stuck`
+# if they were clicked and as `left` if they were not. The page the walk opened
+# is told by `scope.focus`, since a page can change its own address. An address
+# with the comment behind the title, /comments/<post>/<title>/<comment>/, has
+# the comment's own page to fall back on. A finished thread page keeps none (a live thread of 231 comments,
+# 2026-12-30: 51 loaders used, none left). A loader for top-level comments on a
+# comment's own page would bring the rest of the thread, which is not part of
+# that branch, and is left out of the count. Not so with `scope.whole`: the page
+# is one comment's by its address and shows the whole thread.
+#
+# Returns {cutoffs: [...], shown: [...], skipped: n, stuck: n, left: n, loaders: n};
+# `skipped` counts the hidden links left out, `loaders` every loader still on
+# the page that was not left alone on purpose.
 _DEEPLINKS_JS = r"""
 (scope) => {
   const known = scope && scope.known ? new Set(scope.known) : null;
@@ -619,14 +717,25 @@ _DEEPLINKS_JS = r"""
     add(href, replies ? shown : cutoffs);
   });
   const base = /^\/r\/[^/]+\/comments\/[^/]+/.exec(location.pathname);
+  const own = scope && scope.focus ? scope.focus.replace(/^t1_/, "")
+    : (/\/comments\/[^/]+\/[^/]+\/([a-z0-9]+)\/?$/i.exec(location.pathname) || [])[1];
+  const here = !!(scope && scope.focus) || /\/comments\/[^/]+\/comment\//i.test(location.pathname);
+  let loaders = 0;
+  let stuck = 0;
+  let left = 0;
   document.querySelectorAll('faceplate-partial[src*="more-comments"]').forEach((p) => {
     if (p.dataset.r2mdSkipped) return;  // left alone on purpose, see _EXPAND_JS
     const owner = p.closest("shreddit-comment");
     const id = owner ? (owner.getAttribute("thingid") || "").replace(/^t1_/, "") : "";
-    if (base && id) add(base[0] + "/comment/" + id + "/", cutoffs);
+    loaders += 1;
+    if (!id && own && !(scope && scope.whole)) return;
+    const isOwn = own && id.toLowerCase() === own.toLowerCase();
+    if (id && base && !(isOwn && here)) add(base[0] + "/comment/" + id + "/", cutoffs);
+    else if (p.dataset.r2mdClicked) stuck += 1;
+    else left += 1;
   });
   cutoffs.concat(shown).forEach((abs) => hidden.delete(
     (hrefRe.exec(new URL(abs).pathname) || [])[1]));
-  return { cutoffs, shown, skipped: hidden.size };
+  return { cutoffs, shown, skipped: hidden.size, stuck, left, loaders };
 }
 """

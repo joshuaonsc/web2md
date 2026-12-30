@@ -8,6 +8,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from article2md import Article2MdError, _same_nyt_page, _nyt_url, validate_url
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
+from web2md_outcomes import kind_of_browser_error, kind_of_http_status
 
 _HOSTS = {"nytimes.com", "www.nytimes.com"}
 _GOOGLEBOT = (
@@ -80,7 +81,10 @@ def _read_page(page, article_url):
     )
     if not response or response.status != 200:
         status = f"HTTP {response.status}" if response else "no response"
-        raise Article2MdError(f"NYT browser returned {status}")
+        raise Article2MdError(
+            f"NYT browser returned {status}",
+            kind=kind_of_http_status(response.status if response else None),
+        )
 
     started = time.monotonic()
     deadline = started + _RENDER_SECONDS
@@ -89,15 +93,17 @@ def _read_page(page, article_url):
     saw_human_check = False
     while time.monotonic() < deadline:
         if not _same_nyt_page(page.url, article_url):
-            raise Article2MdError("NYT browser navigated away from the requested article")
+            raise Article2MdError(
+                "NYT browser navigated away from the requested article", kind="unreadable"
+            )
         state = page.evaluate(_ARTICLE_STATE)
         if state.get("humanCheck"):
             saw_human_check = True
         canonical = state.get("canonical")
         if canonical and not _same_nyt_page(canonical, article_url):
-            raise Article2MdError("NYT browser returned a different article")
+            raise Article2MdError("NYT browser returned a different article", kind="unreadable")
         if state.get("bodies", 0) > 1:
-            raise Article2MdError("NYT browser found more than one article body")
+            raise Article2MdError("NYT browser found more than one article body", kind="unreadable")
         ready = bool(
             canonical and state.get("title") and state.get("bodies") == 1
             and state.get("paragraphs", 0) > 0
@@ -107,7 +113,10 @@ def _read_page(page, article_url):
                     and time.monotonic() - started >= _MIN_RENDER_SECONDS):
                 content = page.content()
                 if len(content.encode("utf-8")) > MAX_ARCHIVE_HTML_BYTES:
-                    raise Article2MdError("NYT browser returned an article that is too large to read")
+                    raise Article2MdError(
+                        "NYT browser returned an article that is too large to read",
+                        kind="unreadable",
+                    )
                 return {"url": _browser_url(page.url), "html": content}
         elif ready:
             previous, stable_since = state, time.monotonic()
@@ -116,15 +125,15 @@ def _read_page(page, article_url):
         page.wait_for_timeout(250)
 
     if saw_human_check:
-        raise Article2MdError("NYT browser returned a human-check page")
-    raise Article2MdError("NYT browser did not render the requested article")
+        raise Article2MdError("NYT browser returned a human-check page", kind="refused")
+    raise Article2MdError("NYT browser did not render the requested article", kind="unreadable")
 
 
 def render(url):
     try:
         from playwright.sync_api import Error, TimeoutError, sync_playwright
     except ImportError as exc:
-        raise Article2MdError("nyt_bpc requires Playwright and Chromium") from exc
+        raise Article2MdError("nyt_bpc requires Playwright and Chromium", kind="internal") from exc
 
     article_url = _browser_url(url)
     for host in _HOSTS:
@@ -162,11 +171,16 @@ def render(url):
             finally:
                 browser.close()
     except TimeoutError as exc:
-        raise Article2MdError("NYT browser timed out loading the article") from exc
+        raise Article2MdError("NYT browser timed out loading the article", kind="timeout") from exc
     except Error as exc:
         if "Executable doesn't exist" in str(exc):
-            raise Article2MdError("nyt_bpc requires Chromium. Run playwright install chromium") from exc
-        raise Article2MdError("NYT browser could not open the requested article") from exc
+            raise Article2MdError(
+                "nyt_bpc requires Chromium. Run playwright install chromium", kind="internal"
+            ) from exc
+        raise Article2MdError(
+            "NYT browser could not open the requested article",
+            kind=kind_of_browser_error(str(exc)),
+        ) from exc
 
 
 def main():
@@ -174,7 +188,7 @@ def main():
         url = _nyt_url(json.load(sys.stdin)["url"])
         result = {"status": "ok", **render(url)}
     except Article2MdError as exc:
-        result = {"status": "error", "error": str(exc)}
+        result = {"status": "error", "error": str(exc), "kind": exc.kind}
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
     sys.stdout.buffer.flush()
 

@@ -85,7 +85,9 @@ Choose an archive copy with `--snapshot` on the CLI or `snapshot` on
 The [project instructions](web2md_project_instructions.txt) select
 `latest_readable` for archive reads unless you request a specific copy.
 The tool follows the archive's **prior** link only when a verified save
-holds a known check or error page, no article text, or a likely preview.
+holds a known check, consent or error page, no article text, or a likely
+preview. Such pages are known by their wording in English and fifteen other
+languages, listed in [article2md_notices.py](article2md_notices.py).
 All copies share one 90-second network budget. A live archive challenge,
 HTTP error or unverifiable copy stops the search. No new save is requested.
 
@@ -94,6 +96,15 @@ with dates and reasons. On failure, the error includes the same skipped-copy
 history. An older copy can predate corrections. A paid page showing just one
 or two short paragraphs may be a preview. Single-copy requests keep that text
 with a warning. None of these checks can establish that an article is complete.
+
+When sentences of the page's article are missing from the returned text, the
+Retrieval Notes count them and give the opening words of the first few. A page
+that does not mark its article is checked only where the story can be told from
+the rest of the page. On a page in English that marks its article they also name
+a list of links that is missing when a sentence of the text leads into it or a
+heading is left with nothing under it. Other lost lists and lost headings are
+not reported. A Washington Post page read directly is held against its own source
+text, and the call fails if any is missing.
 
 `wsj_referrer` requests an article directly from `wsj.com` or
 `www.wsj.com` in a fresh, signed-out headless Chromium session using the
@@ -189,9 +200,9 @@ python server.py                          # serves streamable-http on 127.0.0.1:
 
 By default the server answers only callers on the same machine. Giving it a public address takes a token: see [Who can call the server](#who-can-call-the-server).
 
-The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. Each scrape is bounded by a soft time budget (default 210s, override with the `REDDIT2MD_MAX_RUNTIME` env var; `0` disables) so a deep-link-heavy thread returns partial data with an *expansion incomplete* note instead of being killed by the client's request timeout. Claude's connector allows a tool call 240 seconds and discards a late result whole; the budget only stops between steps, so the default sits below that limit by the longest single step plus delivery time. Keep any override under your client's limit by the same margin. The pause before each "continue this thread" page follows the call's `delay` unless the `REDDIT2MD_NAV_DELAY` env var sets it separately (seconds; `0` removes the pause).
+The server launches Chromium once and **keeps it warm across calls**, so each scrape avoids cold-start overhead; the legacy `json` backend runs off the event loop. Each scrape is bounded by a soft time budget (default 210s, override with the `REDDIT2MD_MAX_RUNTIME` env var; `0` disables) so a deep-link-heavy thread returns partial data with an *expansion incomplete* note instead of being killed by the client's request timeout. A step still under way when it runs out is cut short 15 seconds later, and a browser tab that hangs or crashes costs its own page, not the scrape. Claude's connector allows a tool call 240 seconds and discards a late result whole; the default sits below that limit by those 15 seconds plus delivery time. Keep any override under your client's limit by the same margin. The pause before each "continue this thread" page follows the call's `delay` unless the `REDDIT2MD_NAV_DELAY` env var sets it separately (seconds; `0` removes the pause).
 
-The server runs **one scrape at a time**. A call that arrives while another is running waits for it, and the wait comes out of the waiting call's own time budget, because its client has been counting since the call was made. Such a call comes back with whatever it had time to collect and an *expansion incomplete* note that names the wait, or, when less than 30 seconds of its budget remain once the browser is free, fails at once with a `server busy` message. For complete results, send one thread at a time.
+The server runs **one scrape at a time**. A call that arrives while another is running waits for it, and the wait comes out of the waiting call's own time budget, because its client has been counting since the call was made. Such a call comes back with whatever it had time to collect and an *expansion incomplete* note that names the wait, or, when less than 30 seconds of its budget remain, fails with a `server busy` message. For complete results, send one thread at a time.
 
 ### Who can call the server
 
@@ -209,7 +220,7 @@ What follows from them:
 - **With a token.** A request is answered only if it carries the token, whatever name it was addressed to, so the server can sit behind a tunnel. Without the token the answer is HTTP 401. The token is accepted as `Authorization: Bearer <token>`, as the bare token in `Authorization`, or in `X-API-Key` or `X-Auth-Token`. It is never accepted in the address.
 - **`WEB2MD_HOST=0.0.0.0` and no token.** The server answers anyone who can reach it, as it did before version 2. The server says so in its window when it starts. Use it only on a network you trust.
 
-When the server starts it writes one line saying which of these applies.
+When the server starts it writes one line saying which of these applies and which version of the code it is running.
 
 To use a token with Claude, add the connector and give it the token in the form its dialog offers:
 
@@ -217,6 +228,17 @@ To use a token with Claude, add the connector and give it the token in the form 
 - **Request headers.** Use the header name `authorization` and the value `Bearer <your token>`. Claude sends the value exactly as entered.
 
 A connector's authentication cannot be edited afterwards, so a connector that was added without the token has to be removed and added again. Another client, such as one for a local model or another provider, can send the token in any of the headers listed above.
+
+### Calling the tools from a program
+
+Every result names its outcome in one word, so a program need not read the sentences around it. [`web2md_outcomes.py`](web2md_outcomes.py) says what each word means and what to do next. Those words and meanings stay as they are; the sentences may be reworded.
+
+- **A failed call** is flagged as an error. Its text gives the reason after `FAILED: ` and, on the line below the reason, `Outcome: ` with one of `busy`, `refused`, `unreachable`, `timeout`, `not_found`, `unreadable`, `bad_request` or `internal`.
+- **A finished call** has `[outcome] ` with its word on the last line but one of the processing log, above `[size]`. For a thread it is `complete`, `incomplete` or `partial_scope`. For an article it is `ok`, `gaps`, `cut`, `possible_preview` or `very_short`.
+
+Both also carry a `[server]` line at the top of the log with the version, the commit the server was started from and the date of the project instructions, for example `[server] web2md 2.0, commit 455fa97, instructions 2026-12-17 16:20`. When the folder has changed since, the line ends by saying how: the commit it is at now, `newer article code is in use` when a file that each article call reads from disk was edited, and `a restart is owed` when a file the server holds was.
+
+A call with a missing argument or an unknown `vault` is turned away before the tool runs. It is flagged as an error too and has none of these lines.
 
 ### Launcher (macOS)
 
@@ -241,8 +263,8 @@ The tool never drops comments silently, and it always tells you whether the scra
 
 **Playwright backend.** Each cycle the tool scrolls to pull in Reddit's lazy-loaded comment feed and (with `--expand-deep`/`--expand-wide`/`--full`) clicks "more replies"/"more comments" stubs (controls only: a link that leads to another page is never clicked, whatever its words), repeating until two consecutive cycles add no new comments (the tree has settled) or a 50-cycle safety limit is hit. Each cycle waits for the page's network to go quiet; if some request never finishes, that wait times out once and is dropped for the rest of the page, so a stalled connection costs ten seconds, not ten per cycle (the processing log says when this happens). With `--expand-deep`, it then follows the "continue this thread" permalink pages (recursively, up to a 150-page cap) and merges those subtrees in. Only real cutoffs cost a page load: Reddit gives every comment that has replies a hidden "More replies" link to its own page, and those are skipped when the replies are already on the page. Real cutoffs are followed before threads Reddit shows only in part, and a continuation page expands only what hangs off comments not seen before, so branches an earlier page delivered are not loaded twice. A continuation page is small and arrives whole, so one cycle that adds nothing ends it; it gets the usual two only if a control was clicked on it. The walk stops at the first page Reddit refuses (HTTP 429 or 403, a block page, a login wall) instead of asking for the rest. The processing log has one line per page followed, with what it added or why it failed, and times the main page and the whole run. It then appends a `## Coverage Notes` section containing **exactly one** completeness marker (so completeness can be read mechanically, never inferred):
 
-- **Complete** (`all expansion controls exhausted`) — a fully-expanded run (`--expand-deep`/`--full`) that hit no limits. When the captured count is notably below Reddit's reported count, the note attributes the gap to deleted/removed/ghost comments Reddit doesn't render, *not* missed content. (This matters because Reddit's reported count and the captured count rarely agree, so a raw count comparison is misleading — completeness, not the count, is the thing to check.)
-- **Incomplete** (`expansion incomplete (…)`) — a cap was hit, a stub stalled, the time budget ran out, or a deep-link page failed to load; real comments may be missing. When pages failed, the note says why (`HTTP 429 ×2`, `page load timed out ×1`, …), and when the time budget ran out or Reddit refused a page it says how many continuation pages were left unvisited. It ends with what to do next: re-running may recover the rest, except after a time-budget stop (a re-run starts from the beginning) or when Reddit refused pages (re-running at once can lengthen a block).
+- **Complete** (`all expansion controls exhausted`) — a fully-expanded run (`--full`) that hit no limits and in which every page finished loading. When the captured count is notably below Reddit's reported count, the note attributes the gap to deleted/removed/ghost comments Reddit doesn't render, *not* missed content. (This matters because Reddit's reported count and the captured count rarely agree, so a raw count comparison is misleading — completeness, not the count, is the thing to check.)
+- **Incomplete** (`expansion incomplete (…)`) — a cap was hit, a stub stalled, the time budget ran out, a deep-link page failed to load, or a page never showed comments it should have; real comments may be missing. That covers a "load more" control that never answered, a thread that shows none of the comments Reddit reports, a continuation page without the comment it is for, and controls left alone because `--expand-wide` was not given. When pages failed, the note says why (`HTTP 429 ×2`, `page load timed out ×1`, …), and when the time budget ran out or Reddit refused a page it says how many continuation pages were left unvisited. The page of a deleted or removed comment that Reddit shows empty does not count, since no re-run can fill it; a line of its own says so. The marker ends with what to do next: re-running may recover the rest, except after a time-budget stop (a re-run starts from the beginning) or when Reddit refused pages (re-running at once can lengthen a block).
 - **Not fully expanded** (`depth expansion not requested`) — you scraped without `--expand-deep`/`--full`, so "continue this thread" branches weren't followed; re-run with it for complete coverage.
 
 The count can also come out *above* Reddit's. Reddit leaves deleted and removed comments out of the count it reports, while the tool keeps them as placeholders wherever replies hang off them, so an old thread can yield more comments than reported. The marker then says how many of the captured comments are placeholders (`267 comments captured of 231 reported (41 of the captured are placeholders for deleted or removed comments, which Reddit's count leaves out)`).
@@ -253,7 +275,7 @@ Informational lines may appear *in addition to* the marker, never instead of it:
 - `Marked but not read: …` — what the thread held that was left as a marker: the post's image, gallery, video or GIF, the page a link post points to, and the images, GIFs and videos in comments.
 - `N comment(s) had no text or media the scraper could read …` — how many comments are labelled `[no text captured]`.
 
-**Pages left out, and scraping one branch.** When a scrape could not load every "continue this thread" page (the time budget ran out, Reddit refused a page, or a page failed), the notes end with `Pages not loaded (N)`: one line per page, with its address and whose comment it hangs under. Each is one comment's own page, holding the replies under it that the capture lacks. Open one to read them, or give the address to the tool (CLI or MCP): a comment's address scrapes that one branch, the comment and everything under it. A branch is reported as a branch (`[one branch of the thread: …]` under the title, and `N comments captured from one branch of the thread …` in the notes) and is not counted against the whole thread.
+**Pages left out, and scraping one branch.** When a scrape could not load every "continue this thread" page (the time budget ran out, Reddit refused a page, or a page failed), the notes end with `Pages not loaded (N)`: one line per page, with its address and whose comment it hangs under. Each is one comment's own page, holding the replies under it that the capture lacks. Open one to read them, or give the address to the tool (CLI or MCP): a comment's address scrapes that one branch, the comment and everything under it. A branch is reported as a branch (`[one branch of the thread: …]` under the title, and `N comments captured from one branch of the thread …` in the notes) and is not counted against the whole thread. For a removed comment Reddit may show the whole thread at that address; the result is then counted as the thread, and the notes say so.
 
 **JSON backend (legacy).** Anything it does not fetch is written inline as one of:
 

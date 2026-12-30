@@ -11,14 +11,17 @@ from pathlib import Path
 
 import requests
 
+from web2md_outcomes import ReportedError, kind_of_http_status
+
 UA_CACHE = Path.home() / ".reddit2md_ua"
 
 
-class Reddit2MdError(Exception):
+class Reddit2MdError(ReportedError):
     """Raised for any recoverable failure (bad URL, network error, bad response).
 
     Replaces the former sys.exit() calls so callers that import this module
     (e.g. an MCP server wrapper) can catch failures without the process dying.
+    Its `kind` (web2md_outcomes.py) says what sort of failure it is.
     """
 
 
@@ -66,7 +69,8 @@ def validate_url(url, allow_share=False):
         f"{url!r} is not a valid Reddit thread URL.\n"
         f"expected shape: https://www.reddit.com/r/<sub>/comments/<id>/..."
         + ("\n(share links of the form /r/<sub>/s/<code> are also accepted)"
-           if allow_share else "")
+           if allow_share else ""),
+        kind="bad_request",
     )
 
 
@@ -239,22 +243,31 @@ def _http_get(url, ctx=None, max_retries=6):
     return None, "HTTP 429 (retries exhausted)"
 
 
+def _fetch_failure_kind(err):
+    """The kind of failure behind the reason _http_get gives, which is a string."""
+    status = re.match(r"HTTP (\d{3})\b", err)
+    if status:
+        return kind_of_http_status(int(status[1]))
+    return "timeout" if "timed out" in err.lower() else "unreachable"
+
+
 def fetch(url):
     if "/.json" not in url:
         url = url.rstrip("/") + "/.json"
     url += "?limit=500&raw_json=1"
     resp, err = _http_get(url)
     if err:
-        raise Reddit2MdError(f"initial fetch failed: {err} ({url})")
+        raise Reddit2MdError(f"initial fetch failed: {err} ({url})", kind=_fetch_failure_kind(err))
     try:
         data = resp.json()
     except ValueError:
         raise Reddit2MdError(
-            "Reddit response was not valid JSON (thread may not exist or be private)"
+            "Reddit response was not valid JSON (thread may not exist or be private)",
+            kind="unreadable",
         )
     if not isinstance(data, list) or len(data) < 2:
         raise Reddit2MdError(
-            f"unexpected response shape from Reddit: {data!r:.200}"
+            f"unexpected response shape from Reddit: {data!r:.200}", kind="unreadable"
         )
     return data
 
@@ -376,6 +389,16 @@ def render_morechildren(things, parent_name, depth, out, ctx):
         render(sib, depth, out, ctx)
 
 
+def _heading(title):
+    """A thread's title as the words of one heading line.
+
+    After a line break the rest of a title would stand at the margin as a line
+    of the result's own. A "#" that ends a heading is dropped by a Markdown
+    reader unless a backslash stands before it.
+    """
+    return re.sub(r"(^| )(#+)$", r"\1\\\2", " ".join(title.split()))
+
+
 def render(node, depth, out, ctx):
     if node["kind"] == "more":
         d = node["data"]
@@ -477,6 +500,15 @@ def render(node, depth, out, ctx):
             render(child, depth + 1, out, ctx)
 
 
+def _posted(post):
+    """When the post was made, on the server's clock like "Recorded", or ""."""
+    try:
+        made = datetime.fromtimestamp(post.get("created_utc"), timezone.utc)
+        return made.astimezone().isoformat(timespec="seconds")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""  # no date, or none that can be read
+
+
 def to_md(data, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0):
     p = data[0]["data"]["children"][0]["data"]
     ctx = {
@@ -496,14 +528,16 @@ def to_md(data, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0):
 
     url = "https://www.reddit.com" + p["permalink"]
     recorded = datetime.now().astimezone().isoformat(timespec="seconds")
+    posted = _posted(p)
 
     out = [
-        f"# {p['title']}",
+        f"# {_heading(p['title'])}",
         "",
         f"<{url}>",
         "",
         f"*u/{p['author']} in r/{p['subreddit']} — {p['score']} pts, {p['num_comments']} comments*",
         "",
+        *([f"*Posted: {posted}*", ""] if posted else []),
         f"*Recorded: {recorded}*",
         "",
         body,
@@ -588,7 +622,8 @@ def build_markdown(
         return title, _append_notes(md, notes)
 
     raise Reddit2MdError(
-        f"unknown backend {backend!r} (expected 'playwright' or 'json')"
+        f"unknown backend {backend!r} (expected 'playwright' or 'json')",
+        kind="bad_request",
     )
 
 

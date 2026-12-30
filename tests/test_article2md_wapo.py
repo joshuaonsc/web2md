@@ -203,6 +203,14 @@ def test_structured_publication_date_is_used_if_the_page_omits_it(monkeypatch):
     assert result["published"] == "2026-12-16"
 
 
+def test_an_evening_story_s_structured_date_is_the_day_in_new_york(monkeypatch):
+    raw = page().replace(b"<meta property='article:published_time' content='2026-12-16T12:00:00Z'>", b"")
+    raw = raw.replace(b"2026-12-16T12:00:00Z", b"2026-12-17T01:30:00Z")
+    responses(monkeypatch, FakeResponse(chunks=[raw]))
+    result = article.fetch_article(URL, vault="wapo_crawler")
+    assert result["published"] == "2026-12-16"
+
+
 def test_missing_image_and_unsupported_embed_are_reported(monkeypatch):
     content = [{"type": "text", "content": FIRST}, {"type": "image", "url": "file:///secret"},
                {"type": "video"}]

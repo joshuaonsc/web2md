@@ -6,6 +6,7 @@ part turns that record into the notes that close a result, so that a gap in a
 capture is never silent. Nothing here touches the browser.
 """
 
+import asyncio
 import re
 import sys
 from collections import Counter
@@ -68,6 +69,10 @@ def _first_line(error):
     return str(error).strip().splitlines()[0][:200]
 
 
+# A comment's own page that arrived with nothing on it.
+_NOTHING_SHOWN = "Reddit shows nothing there"
+
+
 def _failure_kind(message):
     """Short label for why a page failed, for tallying in the coverage note."""
     m = re.match(r"HTTP (\d{3}) ", message)
@@ -81,6 +86,12 @@ def _failure_kind(message):
         ("post content never rendered", "post content never rendered"),
         ("DOM extraction failed", "DOM extraction failed"),
         ("changed to another thread", "page left the thread"),
+        ("does not show the comment", "its comment was not on the page"),
+        ("shows nothing at this comment", _NOTHING_SHOWN),
+        ("browser tab crashed", "browser tab crashed"),
+        ("page stopped answering", "page stopped answering"),
+        ("ran out of time on the page", "ran out of time"),
+        ("browser error", "browser error"),
     ):
         if needle in message:
             return label
@@ -93,16 +104,67 @@ def _failure_kind(message):
 _REFUSALS = ("HTTP 429", "HTTP 403", "bot-detection block", "login wall")
 
 
+def _loader_refusal(state):
+    """'HTTP 429' if Reddit refused a request for more comments, else "".
+
+    The loaders on a page fetch their comments with requests of their own. A
+    refusal of one of those is the same answer as a refused page (5.4 in the
+    design notes): stop asking.
+    """
+    answers = state.get("loader_failures") or {}
+    for status in (429, 403):
+        if answers.get(status):
+            return f"HTTP {status}"
+    return ""
+
+
+def _loader_reasons(state):
+    """Why comments may be missing although no page and no click failed.
+
+    `loaders_stuck` counts the loaders that were clicked, never brought their
+    comments and have no page to fall back on, `loaders_left` those that were
+    not clicked, and `loaders_vanished` tells of failed requests after which no
+    loader was left to show for it (see _judge_loaders).
+    """
+    reasons = []
+    answers = state.get("loader_failures") or {}
+    listed = ", ".join(f"HTTP {status} ×{n}" for status, n in sorted(answers.items()))
+    if _loader_refusal(state):
+        reasons.append(f"Reddit refused requests for more comments: {listed}")
+    stuck, left = state.get("loaders_stuck", 0), state.get("loaders_left", 0)
+    if left and state.get("expand_wide") is False:
+        reasons.append(
+            f"{left} 'load more comments' control(s) left unclicked, because "
+            "expand_wide was not requested"
+        )
+    else:  # nothing on them told the scraper what they are
+        stuck += left
+    if stuck:
+        reasons.append(
+            f"{stuck} control(s) that load more comments never loaded them"
+            + (f": {listed}" if listed and not _loader_refusal(state) else "")
+        )
+    elif state.get("loaders_vanished") and not _loader_refusal(state):
+        reasons.append(f"requests for more comments failed: {listed}")
+    if state.get("links_unread"):
+        reasons.append(
+            "the links to further pages could not be read on "
+            f"{_plural(state['links_unread'], 'page')}"
+        )
+    return reasons
+
+
 async def _report(state, message):
     """Tell the caller where the scrape has got to, if it asked to be told.
 
-    Best-effort: a reporter that fails must never fail the scrape.
+    Best-effort: a reporter that fails must never fail the scrape, and one that
+    does not come back must not hold it up.
     """
     on_progress = state.get("on_progress")
     if on_progress is None:
         return
     try:
-        await on_progress(message)
+        await asyncio.wait_for(on_progress(message), settings.REPORT_LIMIT_S)
     except Exception:  # noqa: BLE001
         pass
 
@@ -266,6 +328,27 @@ def _append_completeness(notes, post, comments, state, expand_deep):
             "nested replies."
         )
 
+    gone = state.get("branches_gone", 0)
+    if gone:
+        pages = _plural(gone, "'continue this thread' page")
+        notes.append(
+            f"{pages} brought no replies: the comment was deleted or removed, "
+            "and Reddit no longer shows any there."
+        )
+
+    asked_for = state.get("whole_thread")
+    if asked_for:
+        itself = [
+            c for c in comments if (c.get("name") or "").lower() == f"t1_{asked_for}"
+        ]
+        about = "" if itself else " That comment is not among those captured."
+        if any(map(_is_placeholder, itself)):
+            about = " That comment was deleted or removed."
+        notes.append(
+            "The address is one comment's own page, but Reddit showed the thread "
+            f"there, so the count is the thread's.{about}"
+        )
+
     media = _media_note(post, comments)
     if media:
         notes.append(media)
@@ -303,7 +386,14 @@ def _append_completeness(notes, post, comments, state, expand_deep):
             + (f"; the whole thread reports {reported})" if reported else ")")
         )
 
+    if "ran out of time" in (state.get("deeplink_failures") or {}):
+        # The last page of the walk can be cut off by the hard stop without any
+        # reason naming the budget, or the wait that took a part of it.
+        _add_reason(state, _budget_reason(state))
     reasons = list(state.get("reasons", []))
+    if reported and not scraped_n:
+        reasons.append(f"no comment appeared, although Reddit reports {reported}")
+    reasons += _loader_reasons(state)
     if state.get("deeplink_capped"):
         reasons.append(
             f"hit the {settings.MAX_DEEPLINK_FETCHES} 'continue this thread' deep-link cap"
@@ -331,7 +421,7 @@ def _append_completeness(notes, post, comments, state, expand_deep):
         # starts from the beginning when repeated, and repeating a run that
         # Reddit refused pages to is how a temporary block becomes a longer one.
         kinds = state.get("deeplink_failures") or {}
-        refused = any(k in _REFUSALS for k in kinds)
+        refused = _loader_refusal(state) or any(k in _REFUSALS for k in kinds)
         out_of_time = any("time budget" in r for r in reasons)
         if refused:
             advice = ("Reddit refused some pages, so do not re-run right away; "
@@ -339,6 +429,8 @@ def _append_completeness(notes, post, comments, state, expand_deep):
         elif out_of_time:
             advice = ("A re-run starts from the beginning, so it is unlikely "
                       "to get further.")
+        elif len(reasons) == 1 and "expand_wide was not requested" in reasons[0]:
+            advice = "Re-run with full (or expand_wide) to load them."
         else:
             advice = "Re-running may recover them."
         notes.append(

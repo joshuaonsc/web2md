@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from article2md import Article2MdError, _ft_app_url, validate_url
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
+from web2md_outcomes import kind_of_browser_error, kind_of_http_status
 
 _HOSTS = {"app.ft.com", "app-api.ft.com"}
 _RENDER_SECONDS = 25
@@ -173,32 +174,46 @@ def _read_page(page, app_url):
     response = page.goto(app_url, wait_until="domcontentloaded", timeout=30_000)
     if not response or response.status != 200:
         status = f"HTTP {response.status}" if response else "no response"
-        raise Article2MdError(f"ft_app returned {status}")
+        raise Article2MdError(
+            f"ft_app returned {status}",
+            kind=kind_of_http_status(response.status if response else None),
+        )
     deadline = time.monotonic() + _RENDER_SECONDS
     previous = None
     stable_since = None
     while time.monotonic() < deadline:
         result = page.evaluate(_READ_ARTICLE, article_id)
         if page.url != app_url:
-            raise Article2MdError("ft_app navigated away from the requested article")
+            raise Article2MdError(
+                "ft_app navigated away from the requested article", kind="unreadable"
+            )
         if result and len(result.get("html", "").encode("utf-8")) > MAX_ARCHIVE_HTML_BYTES:
-            raise Article2MdError("ft_app returned an article that is too large to read")
+            raise Article2MdError(
+                "ft_app returned an article that is too large to read", kind="unreadable"
+            )
         if result != previous:
             previous = result
             stable_since = time.monotonic()
         elif result and time.monotonic() - stable_since >= _SETTLE_SECONDS:
             if result.get("error"):
-                raise Article2MdError(result["error"])
+                raise Article2MdError(
+                    result["error"],
+                    kind="refused" if "requires sign-in" in result["error"] else "unreadable",
+                )
             return result
         page.wait_for_timeout(250)
-    raise Article2MdError("ft_app did not render a stable article matching the requested ID")
+    raise Article2MdError(
+        "ft_app did not render a stable article matching the requested ID", kind="unreadable"
+    )
 
 
 def render(app_url):
     try:
         from playwright.sync_api import Error, TimeoutError, sync_playwright
     except ImportError as exc:
-        raise Article2MdError("ft_app requires Playwright and its Chromium browser") from exc
+        raise Article2MdError(
+            "ft_app requires Playwright and its Chromium browser", kind="internal"
+        ) from exc
 
     for host in _HOSTS:
         validate_url("https://" + host)
@@ -219,11 +234,16 @@ def render(app_url):
             finally:
                 browser.close()
     except TimeoutError as exc:
-        raise Article2MdError("ft_app timed out loading the article") from exc
+        raise Article2MdError("ft_app timed out loading the article", kind="timeout") from exc
     except Error as exc:
         if "Executable doesn't exist" in str(exc):
-            raise Article2MdError("ft_app requires Chromium. Run playwright install chromium") from exc
-        raise Article2MdError("ft_app could not open the requested article in Chromium") from exc
+            raise Article2MdError(
+                "ft_app requires Chromium. Run playwright install chromium", kind="internal"
+            ) from exc
+        raise Article2MdError(
+            "ft_app could not open the requested article in Chromium",
+            kind=kind_of_browser_error(str(exc)),
+        ) from exc
 
 
 def main():
@@ -231,7 +251,7 @@ def main():
         app_url = _ft_app_url(json.load(sys.stdin)["url"])
         result = {"status": "ok", **render(app_url)}
     except Article2MdError as exc:
-        result = {"status": "error", "error": str(exc)}
+        result = {"status": "error", "error": str(exc), "kind": exc.kind}
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
 
 

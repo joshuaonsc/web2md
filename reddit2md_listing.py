@@ -188,6 +188,59 @@ def _comment_in(url):
     return found.group(1).lower() if found else ""
 
 
+def _around(comments, wanted):
+    """The names of the comments above `wanted`, and of those beside its branch.
+
+    The page of one comment holds that comment, the replies under it and, where
+    the address asks for context, the comments above it. A comment is beside
+    the branch if it leads up to the post and is none of these. A chain that
+    ends at a comment the page does not have says nothing about where it
+    belongs, so it is in neither set.
+    """
+    parents = {
+        c["name"].lower(): (c.get("parent_id") or "").lower()
+        for c in comments if c.get("name")
+    }
+    under = {}
+    for name, parent in parents.items():
+        under.setdefault(parent, []).append(name)
+    target = f"t1_{wanted}"
+    # Without the comment itself, one that has no id may be the one meant.
+    climbs = [parents[target]] if target in parents else [
+        (c.get("parent_id") or "").lower() for c in comments if not c.get("name")
+    ]
+    above = set()
+    for name in climbs:
+        while name in parents and name not in above:
+            above.add(name)
+            name = parents[name]
+    # From the post downwards, leaving out what hangs under the comment itself.
+    waiting = [
+        name for parent, names in under.items() if not parent.startswith("t1_")
+        for name in names if name != "t1_deleted"
+    ]
+    beside = set()
+    while waiting:
+        name = waiting.pop()
+        if name != target:
+            if name not in above:
+                beside.add(name)
+            waiting += under.get(name, [])
+    # A stand-in that stands inside no comment says nothing about its place. It
+    # is beside the branch only if something else is.
+    if beside and "t1_deleted" in parents:
+        beside.add("t1_deleted")
+    return above, beside
+
+
+def _without(comments, names):
+    """`comments` without the named ones, and without replies that have no id."""
+    return [
+        c for c in comments
+        if (c.get("name") or c.get("parent_id") or "").lower() not in names
+    ]
+
+
 # to_md() writes a comment as "- **u/name** (score): " and carries on with its
 # body on the same line. A body that opens with a list, a table, a quote or a
 # code block has to open on a line of its own instead. Sharing the author's
@@ -206,6 +259,20 @@ def _set_off(body):
 # --------------------------------------------------------------------------- #
 # Tree assembly: flat depth-tagged list -> Reddit "listing" data structure
 # --------------------------------------------------------------------------- #
+
+
+def _seconds(stamp):
+    """A time stamp from Reddit's page as the seconds its JSON gives, or None.
+
+    The page writes "2018-07-25T17:13:36.845000+0000". A stamp without its
+    offset says no one moment, so it counts as unreadable.
+    """
+    for layout in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            return datetime.strptime(stamp or "", layout).timestamp()
+        except ValueError:
+            pass
+    return None
 
 
 def _build_listing(post, comments, url):
@@ -242,6 +309,7 @@ def _build_listing(post, comments, url):
         "num_comments": post.get("num_comments", 0),
         "selftext": _post_body(post),
         "permalink": parsed.path or f"/r/{url_sub}/comments/{url_id}/",
+        "created_utc": _seconds(post.get("created")),
     }
 
     # Rebuild the parent/child tree purely from `parentid` (each shreddit comment
