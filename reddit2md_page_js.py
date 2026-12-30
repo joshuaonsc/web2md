@@ -437,7 +437,10 @@ _EXTRACT_JS = r"""
     });
   });
 
-  return { post, comments };
+  // The comments whose own feed is here: a comment's own page names it.
+  const feeds = Array.from(document.querySelectorAll("shreddit-comment-tree[thingid]"),
+                           (tree) => tree.getAttribute("thingid"));
+  return { post, comments, feeds };
 }
 """
 

@@ -224,9 +224,17 @@ gave the same. Four things are now checked on every page: that no loader is
 left whose comments nothing else can bring, that none of the loaders' own
 requests failed, that the links to further pages could be read, and that a
 comment's own page shows that comment. A thread that shows no comment although
-Reddit reports some is incomplete too. A finished live thread leaves no loader
-behind (231 comments, 51 loaders used, 2026-12-30), so these checks stay quiet
-on a good result.
+Reddit reports some is incomplete too.
+
+The thread of 267 comments was read again with these checks (2026-12-30). None
+of its 51 loaders was left over, and the capture was the same 267. One page
+stood out: a removed comment with "1 more reply" under it, whose own page came
+with nothing on it. No re-run can fill such a page, so it does not make the
+result incomplete, and a line in the notes says what was found there. It is
+told by the feed for that comment being there and empty, and by the comment
+being marked as deleted or removed in the thread. Pages of other comments also
+promise a reply and show none. One of them was watched for 25 seconds and
+nothing came, so those replies are ones Reddit counts and does not show.
 
 Commits: [`3c44279`][3c44279], [`06cafda`][06cafda].
 

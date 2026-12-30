@@ -12,11 +12,13 @@ from urllib.parse import urlparse
 import reddit2md_settings as settings
 from reddit2md import Reddit2MdError
 from reddit2md_coverage import (
+    _NOTHING_SHOWN,
     _REFUSALS,
     _add_reason,
     _budget_reason,
     _failure_kind,
     _first_line,
+    _is_placeholder,
     _loader_refusal,
     _log,
     _report,
@@ -180,6 +182,17 @@ class ContinuationWalk:
                 # pass unrecorded either: why it failed is what tells a slow
                 # page from Reddit refusing to serve this address.
                 kind = _failure_kind(str(e))
+                if kind == _NOTHING_SHOWN and any(
+                    c.get("name") == scope["focus"] and _is_placeholder(c)
+                    for c in comments
+                ):
+                    # The comment is gone and so is everything under it. There
+                    # is nothing left to load, now or in a re-run. The same
+                    # page for a comment that still has its words is a failure.
+                    state["branches_gone"] = state.get("branches_gone", 0) + 1
+                    _log(f"[deeplink] page {number}: {path} is empty, for a "
+                         f"deleted or removed comment")
+                    continue
                 state["deeplink_failed"] += 1
                 state.setdefault("deeplink_failures", Counter())[kind] += 1
                 state.setdefault("deeplink_failed_urls", []).append(

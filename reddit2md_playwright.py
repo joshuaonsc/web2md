@@ -402,6 +402,12 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         names = [(c.get("name") or "").lower() for c in scraped.get("comments") or []]
         wanted = _comment_in(url if light else state.get("landed_on") or url)
         if wanted and "t1_" + wanted not in names and "" not in names:
+            if not names and "t1_" + wanted in (scraped.get("feeds") or []):
+                # Not a page that fell short: its feed came, and it is empty.
+                raise Reddit2MdError(
+                    f"Reddit shows nothing at this comment's own page; the "
+                    f"comment may have been removed: {url}"
+                )
             raise Reddit2MdError(
                 f"the page does not show the comment it is for (it shows "
                 f"{len(names)} other comment(s)); that comment may have been "

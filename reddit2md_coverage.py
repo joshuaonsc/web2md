@@ -68,6 +68,10 @@ def _first_line(error):
     return str(error).strip().splitlines()[0][:200]
 
 
+# A comment's own page that arrived with nothing on it.
+_NOTHING_SHOWN = "Reddit shows nothing there"
+
+
 def _failure_kind(message):
     """Short label for why a page failed, for tallying in the coverage note."""
     m = re.match(r"HTTP (\d{3}) ", message)
@@ -82,6 +86,7 @@ def _failure_kind(message):
         ("DOM extraction failed", "DOM extraction failed"),
         ("changed to another thread", "page left the thread"),
         ("does not show the comment", "its comment was not on the page"),
+        ("shows nothing at this comment", _NOTHING_SHOWN),
     ):
         if needle in message:
             return label
@@ -312,6 +317,14 @@ def _append_completeness(notes, post, comments, state, expand_deep):
         notes.append(
             f"Followed {followed} 'continue this thread' deep-link(s) to recover "
             "nested replies."
+        )
+
+    gone = state.get("branches_gone", 0)
+    if gone:
+        notes.append(
+            f"{_plural(gone, "'continue this thread' page")} had nothing on "
+            f"{'it' if gone == 1 else 'them'}: the comment was deleted or removed, "
+            "and Reddit no longer shows any replies there."
         )
 
     media = _media_note(post, comments)

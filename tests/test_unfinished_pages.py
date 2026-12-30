@@ -164,6 +164,55 @@ def test_a_continuation_page_without_its_own_comment_counts_as_not_loaded(short_
     assert COMPLETE not in md
 
 
+def feed_of(cid):
+    """The element that holds the comments on a comment's own page."""
+    return f'<shreddit-comment-tree thingid="t1_{cid}"></shreddit-comment-tree>'
+
+
+def without_words(pages, cid, words):
+    """The thread with one comment's words replaced by Reddit's own for a gone one."""
+    return {**pages, TITLE: pages[TITLE].replace(f"<p>body of {cid}</p>", f"<p>{words}</p>")}
+
+
+@pytest.mark.parametrize("words", [
+    "Comment removed by moderator", "Comment deleted by user",
+])
+def test_the_empty_page_of_a_removed_comment_leaves_the_result_complete(short_waits, words):
+    # As on a live thread: "1 more reply" under a removed comment, whose own
+    # page arrives with its feed and nothing in it. No re-run can fill it.
+    pages = without_words(site(), "c", words)
+    pages[f"{BASE}/comment/c/"] = page(feed_of("c"))
+    md, log, requested = scrape(pages)
+    assert COMPLETE in md and "Pages not loaded" not in md
+    assert ("1 'continue this thread' page had nothing on it: the comment was "
+            "deleted or removed, and Reddit no longer shows any replies there."
+            ) in notes_of(md)
+    assert "is empty, for a deleted or removed comment" in log
+
+
+@pytest.mark.parametrize("why, gone, shown", [
+    ("the comment still has its words", False, feed_of("c")),
+    ("no feed for it arrived", True, ""),
+    ("the feed is another comment's", True, feed_of("zzz")),
+    ("other comments are shown", True,
+     feed_of("c") + comment("stranger", "t3_p1", 0, replies_link=None)),
+])
+def test_any_other_page_without_its_comment_still_counts_as_not_loaded(
+        short_waits, why, gone, shown):
+    pages = without_words(site(), "c", "Comment removed by moderator") if gone else site()
+    pages[f"{BASE}/comment/c/"] = page(shown)
+    md, log, requested = scrape(pages)
+    assert COMPLETE not in md, why
+    assert f"  - https://www.reddit.com{BASE}/comment/c/ (failed to load: " in notes_of(md)
+
+
+def test_the_address_of_a_removed_comment_says_that_nothing_is_shown_there():
+    with pytest.raises(reddit2md.Reddit2MdError) as failure:
+        scrape({f"{BASE}/comment/zzz/": page(feed_of("zzz"))},
+               start=f"https://www.reddit.com{BASE}/comment/zzz/")
+    assert "Reddit shows nothing at this comment's own page" in str(failure.value)
+
+
 def test_an_address_whose_comment_is_gone_fails_instead_of_giving_others():
     with pytest.raises(reddit2md.Reddit2MdError) as failure:
         scrape({f"{BASE}/comment/zzz/": page(comment("q", "t3_p1", 0, replies_link=None))},
