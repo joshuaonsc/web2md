@@ -698,7 +698,8 @@ def _read_wsj(url, cancel_event):
         "Vault used: wsj_referrer.",
         f"Original article URL: {url}",
         f"Read directly from the Wall Street Journal at {source_url}",
-        "The page was rendered in a fresh headless Chromium session using the news-aggregator referrer identified by BPC.",
+        "The page was rendered in a fresh headless Chromium session with a "
+        "Chrome-compatible browser identity and the news-aggregator referrer identified by BPC.",
         "Link and image URLs are extracted from the publisher's HTML.",
         *_extraction_notes(result),
     ]

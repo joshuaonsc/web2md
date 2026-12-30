@@ -86,6 +86,7 @@ def test_wsj_uses_one_browser_call_and_the_common_markdown_format(monkeypatch):
     assert "![image" not in md
     assert "Vault used: wsj_referrer." in md and "## Processing Log" in md
     assert "fresh headless Chromium session" in md
+    assert "Chrome-compatible browser identity" in md
     assert "Archive copy date:" not in md
     assert md.endswith(f"[size] this result: {len(md)} characters, log included\n```")
     assert calls == [({"url": URL}, b"", article._MAX_FETCH_SECONDS, "WSJ browser rendering")]

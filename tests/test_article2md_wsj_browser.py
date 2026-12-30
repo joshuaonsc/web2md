@@ -1,6 +1,8 @@
 """Offline browser tests for rendering a WSJ article."""
 
 import json
+import re
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +17,47 @@ WORDS = (
     "The council reviewed the plan and asked engineers to publish an update "
     "before the next public meeting. "
 )
+
+
+@pytest.mark.parametrize("product, major, full", [
+    ("Chrome/148.0.7778.96", "148", "148.0.7778.96"),
+    ("HeadlessChrome/160.0.8195.19", "160", "160.0.8195.19"),
+])
+def test_client_hints_keep_native_platform_and_match_browser_version(product, major, full):
+    native = {
+        "brands": [{"brand": "Chromium", "version": major},
+                   {"brand": "Google Chrome", "version": "old"}],
+        "fullVersionList": [{"brand": "Chromium", "version": full},
+                            {"brand": "Google Chrome", "version": "old"}],
+        "platform": "macOS", "platformVersion": "10_15_7", "architecture": "x86",
+        "model": "", "mobile": False, "bitness": "64", "wow64": False,
+    }
+    before = json.loads(json.dumps(native))
+    hints = wsj._chrome_client_hints(native, product)
+    assert hints["brands"] == [
+        {"brand": "Chromium", "version": major},
+        {"brand": "Google Chrome", "version": major},
+    ]
+    assert hints["fullVersionList"] == [
+        {"brand": "Chromium", "version": full},
+        {"brand": "Google Chrome", "version": full},
+    ]
+    for key in ("platform", "platformVersion", "architecture", "model", "mobile",
+                "bitness", "wow64"):
+        assert hints[key] == native[key]
+    assert native == before
+    with pytest.raises(article.Article2MdError, match="could not determine its client hints"):
+        wsj._chrome_client_hints(native, "Chrome/not-a-version")
+
+
+@pytest.mark.parametrize("native, product", [
+    (None, "Chrome/148.0.0.0"),
+    ({}, "Chrome/148.0.0.0"),
+    ({"brands": [], "fullVersionList": []}, "invalid"),
+])
+def test_missing_browser_identity_is_reported(native, product):
+    with pytest.raises(article.Article2MdError, match="could not determine its client hints"):
+        wsj._chrome_client_hints(native, product)
 
 
 @pytest.mark.parametrize("url, expected", [
@@ -218,6 +261,20 @@ def serve(page, markup, *, status=200):
     return observed
 
 
+def test_client_hint_probe_fulfils_its_page_without_network(browser):
+    context = browser.new_context(service_workers="block")
+    unexpected = []
+    context.route("**/*", lambda route: (unexpected.append(route.request.url), route.abort()))
+    try:
+        native = wsj._native_client_hints(context)
+        assert isinstance(native["brands"], list)
+        assert isinstance(native["fullVersionList"], list)
+        assert not unexpected
+        assert not context.pages
+    finally:
+        context.close()
+
+
 def test_render_uses_headless_chromium_with_a_desktop_user_agent_and_referrer(monkeypatch):
     pytest.importorskip("playwright.sync_api")
     observed = []
@@ -230,15 +287,23 @@ def test_render_uses_headless_chromium_with_a_desktop_user_agent_and_referrer(mo
         context.route("**/*", lambda route: route.abort())
 
         def answer(route):
-            observed.append(route.request.headers)
-            route.fulfill(status=200, content_type="text/html", body=document(count=12))
+            observed.append(route.request.all_headers())
+            script = (
+                "<script>document.body.dataset.chromeMajor = "
+                "(navigator.userAgentData.brands.find(b => b.brand === 'Google Chrome') || {}).version;"
+                "</script>"
+            )
+            markup = document(count=12).replace("</body>", script + "</body>")
+            route.fulfill(status=200, content_type="text/html", body=markup)
 
         page.route(url, answer)
         return lambda: None
 
     monkeypatch.setattr(wsj, "_guard", guard)
     try:
-        result = wsj.render(URL)
+        # Other browser fixtures may already own the sync Playwright loop.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            result = executor.submit(wsj.render, URL).result()
     except article.Article2MdError as exc:
         if "requires Chromium" in str(exc):
             pytest.skip("Playwright Chromium is not installed")
@@ -248,6 +313,9 @@ def test_render_uses_headless_chromium_with_a_desktop_user_agent_and_referrer(mo
     assert observed[0]["referer"] == article._WSJ_REFERRER
     assert "Chrome/" in observed[0]["user-agent"]
     assert "HeadlessChrome/" not in observed[0]["user-agent"]
+    major = re.search(r"Chrome/(\d+)", observed[0]["user-agent"]).group(1)
+    assert f'"Google Chrome";v="{major}"' in observed[0]["sec-ch-ua"]
+    assert f'data-chrome-major="{major}"' in result["html"]
 
 
 def test_waits_for_full_text_and_uses_the_shared_markdown_extractor(page):

@@ -815,6 +815,17 @@ active and requests restricted to WSJ hosts, the outage article's navigation
 again returned HTTP 401 and no article paragraphs. These observations do not
 identify the cause of the 401 or establish whether browser state matters.
 
+The 401 page included a CAPTCHA service. In a fresh headless session Chrome
+159 returned the outage article, while Playwright Chromium 148 and 160 received
+the check. Their client hints identified Chromium but did not include the
+Chrome brand used by the user-agent string. Adding a Chrome brand with the
+browser's own version to its native client hints returned the outage article
+on both Chromium versions, and a second WSJ article on Chromium 148. These
+trials do not establish which signal the publisher used, or guarantee future
+access. The worker obtains native platform details from a locally fulfilled
+synthetic page, then makes one article navigation; the synthetic page makes no
+network request. It does not use the reader's browser, profile or extension.
+
 Browser requests are restricted to the publisher hosts and resources needed
 to render, and a redirect is checked before it is followed. A move between
 sections is accepted only for the same full article slug and eight-digit

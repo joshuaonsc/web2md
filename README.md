@@ -96,11 +96,12 @@ with a warning. None of these checks can establish that an article is complete.
 
 `wsj_referrer` requests an article directly from `wsj.com` or
 `www.wsj.com` in a fresh, signed-out headless Chromium session using the
-referrer identified by BPC. It uses the shared Markdown extractor and does not
-use your Chrome profile or require BPC to be installed. The publisher can
-still block the request or change its page, and preview detection cannot
-guarantee that every article is complete. A failure does not switch to the
-archive.
+referrer identified by BPC. Its Chrome-compatible client hints retain the
+browser's own platform and version. It uses the shared Markdown extractor and
+does not use your Chrome profile or require Chrome or BPC to be installed.
+The publisher can still block the request or change its page, and preview
+detection cannot guarantee that every article is complete. A failure does not
+switch to the archive.
 
 The project instructions select `wsj_referrer` for WSJ links unless another
 source is requested. The CLI and MCP defaults remain `archive.is` when the
