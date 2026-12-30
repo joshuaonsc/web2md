@@ -16,6 +16,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 import article2md
+import web2md_outcomes as outcomes
 from reddit2md import build_markdown, to_md, validate_url, Reddit2MdError, _append_notes
 from reddit2md_playwright import PlaywrightFetcher, fetch_playwright_async
 
@@ -250,14 +251,15 @@ def _outcome(notes):
     return ""
 
 
-def _with_log(md, log):
+def _with_log(md, log, outcome):
     """The finished result and its length: the Markdown, then the call's log.
 
-    The log's last line gives the length of the whole result in characters,
-    that line included. A client limits how large a tool result may be (Claude's
-    connector: about 150,000 characters), and nothing here trims a result to
-    fit, so each one says how large it was. The server's window gets the same
-    number.
+    The log closes with two lines of its own. The first gives the outcome, one
+    of the kinds in web2md_outcomes.py. The last gives the length of the whole
+    result in characters, that line included. A client limits how large a tool
+    result may be (Claude's connector: about 150,000 characters), and nothing
+    here trims a result to fit, so each one says how large it was. The server's
+    window gets the same number.
     """
     if log and not log.endswith("\n"):
         log += "\n"
@@ -265,6 +267,7 @@ def _with_log(md, log):
     def build(size):
         return (
             f"{md}\n\n---\n## Processing Log\n```\n{log}"
+            f"[outcome] {outcome}\n"
             f"[size] this result: {size} characters, log included\n```"
         )
 
@@ -274,6 +277,15 @@ def _with_log(md, log):
     while len(build(size)) != size:
         size = len(build(size))
     return build(size), size
+
+
+def _failed(reason, kind, log):
+    """The error a failed call raises: its reason, its kind, then its log.
+
+    Raised rather than returned so that the result is flagged as an error in
+    the protocol (isError).
+    """
+    return ToolError(f"FAILED: {reason}\nOutcome: {kind}\n\nDiagnostic log:\n{log}")
 
 
 _TITLE = "Reddit thread to Markdown"
@@ -383,26 +395,29 @@ async def reddit_to_markdown(
                 )
             else:
                 raise Reddit2MdError(
-                    f"unknown backend {backend!r} (expected 'playwright' or 'json')"
+                    f"unknown backend {backend!r} (expected 'playwright' or 'json')",
+                    kind="bad_request",
                 )
-        result, size = _with_log(md, stderr_capture.getvalue())
+        result, size = _with_log(
+            md, stderr_capture.getvalue(), outcomes.thread_outcome(notes)
+        )
         ended = "finished in"
         detail = ", ".join(
             part for part in (_outcome(notes), f"{size} characters") if part
         )
     except Reddit2MdError as e:
         ended, detail = "failed after", str(e).strip().splitlines()[0][:160]
-        log_output = stderr_capture.getvalue()
-        # Raised rather than returned so the result is flagged as an error in
-        # the protocol (isError); the text still carries the reason and the log.
-        raise ToolError(f"FAILED: {e}\n\nDiagnostic log:\n{log_output}") from e
+        raise _failed(e, e.kind, stderr_capture.getvalue()) from e
     except asyncio.CancelledError:
         # The client withdrew the call, or the connection it came over is gone.
         ended = "cancelled after"
         raise
     except Exception as e:
         ended, detail = "crashed after", f"{type(e).__name__}: {e}"[:160]
-        raise
+        raise _failed(
+            f"Reddit conversion crashed ({type(e).__name__}: {e})",
+            "internal", stderr_capture.getvalue(),
+        ) from e
     finally:
         _announce(
             f"reddit_to_markdown {ended} {time.monotonic() - began:.1f}s: {thread}"
@@ -477,32 +492,32 @@ async def article_to_markdown(
                 snapshot=snapshot,
                 cancel_event=cancel_event,
             )
-        result, size = _with_log(md, stderr_capture.getvalue())
+        log = stderr_capture.getvalue()
+        result, size = _with_log(md, log, outcomes.article_outcome(md))
         for _ in range(3):
             if size <= _ARTICLE_MAX_RESULT_CHARS:
                 break
             markdown_budget = len(md) - (size - _ARTICLE_MAX_RESULT_CHARS) - 8
             md = article2md.trim_markdown_to_limit(md, markdown_budget)
-            result, size = _with_log(md, stderr_capture.getvalue())
+            result, size = _with_log(md, log, outcomes.article_outcome(md))
         if size > _ARTICLE_MAX_RESULT_CHARS:
             raise article2md.Article2MdError(
-                "article metadata and processing log exceed the tool result size limit"
+                "article metadata and processing log exceed the tool result size limit",
+                kind="unreadable",
             )
         ended, detail = "finished in", f"{size} characters"
     except article2md.Article2MdError as e:
         ended, detail = "failed after", str(e).strip().splitlines()[0][:160]
-        raise ToolError(
-            f"FAILED: {e}\n\nDiagnostic log:\n{stderr_capture.getvalue()}"
-        ) from e
+        raise _failed(e, e.kind, stderr_capture.getvalue()) from e
     except asyncio.CancelledError:
         cancel_event.set()
         ended = "cancelled after"
         raise
     except Exception as e:
         ended, detail = "crashed after", f"{type(e).__name__}: {e}"[:160]
-        raise ToolError(
-            f"FAILED: article conversion crashed ({type(e).__name__}: {e})"
-            f"\n\nDiagnostic log:\n{stderr_capture.getvalue()}"
+        raise _failed(
+            f"article conversion crashed ({type(e).__name__}: {e})",
+            "internal", stderr_capture.getvalue(),
         ) from e
     finally:
         _announce(

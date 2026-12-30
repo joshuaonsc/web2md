@@ -19,6 +19,7 @@ if __name__ == "__main__":  # run as a script: make the repo importable
     sys.path[:0] = [str(REPO), str(REPO / "tests")]
 
 import server  # noqa: E402
+import web2md_outcomes as outcomes  # noqa: E402
 from test_fake_reddit import BASE, scrape  # noqa: E402
 from test_media_markers import body, image, page, post, text_body  # noqa: E402
 
@@ -54,7 +55,9 @@ COMMENTS = [
 def sample_result():
     """The result a client would receive for the made-up thread."""
     md, log, _ = scrape({f"{BASE}/title/": page(POST, *COMMENTS)})
-    result, size = server._with_log(md, log)
+    notes = [line[2:] for line in md.split("## Coverage Notes")[1].splitlines()
+             if line.startswith("- ")]
+    result, size = server._with_log(md, log, outcomes.thread_outcome(notes))
     assert len(result) == size
     return result
 

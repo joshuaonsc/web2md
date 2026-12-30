@@ -14,6 +14,7 @@ from article2md import (
     validate_url,
 )
 from article2md_limits import MAX_ARCHIVE_HTML_BYTES
+from web2md_outcomes import kind_of_http_status
 
 _HOSTS = {"wsj.com", "www.wsj.com", "s.wsj.net"}
 _RENDER_SECONDS = 25
@@ -67,13 +68,15 @@ def _chrome_client_hints(native, product):
             or not isinstance(native, dict)
             or not all(isinstance(native.get(key), str) for key in required)
             or not isinstance(native.get("mobile"), bool)):
-        raise Article2MdError("WSJ browser could not determine its client hints")
+        raise Article2MdError("WSJ browser could not determine its client hints", kind="internal")
     for key in ("brands", "fullVersionList"):
         values = native.get(key)
         if (not isinstance(values, list)
                 or any(not isinstance(item, dict) or not isinstance(item.get("brand"), str)
                        or not isinstance(item.get("version"), str) for item in values)):
-            raise Article2MdError("WSJ browser could not determine its client hints")
+            raise Article2MdError(
+                "WSJ browser could not determine its client hints", kind="internal"
+            )
 
     keys = ("brands", "fullVersionList", "platform", "platformVersion",
             "architecture", "model", "mobile", "bitness", "wow64")
@@ -240,7 +243,10 @@ def _read_page(page, article_url):
     )
     if not response or response.status != 200:
         status = f"HTTP {response.status}" if response else "no response"
-        raise Article2MdError(f"WSJ browser returned {status}")
+        raise Article2MdError(
+            f"WSJ browser returned {status}",
+            kind=kind_of_http_status(response.status if response else None),
+        )
     started = time.monotonic()
     deadline = started + _RENDER_SECONDS
     previous = None
@@ -252,7 +258,9 @@ def _read_page(page, article_url):
         except Article2MdError:
             same_page = False
         if not same_page:
-            raise Article2MdError("WSJ browser navigated away from the requested article")
+            raise Article2MdError(
+                "WSJ browser navigated away from the requested article", kind="unreadable"
+            )
         state = page.evaluate(_ARTICLE_STATE)
         canonical = state.get("canonical")
         if canonical:
@@ -261,9 +269,9 @@ def _read_page(page, article_url):
             except Article2MdError:
                 same = False
             if not same:
-                raise Article2MdError("WSJ browser returned a different article")
+                raise Article2MdError("WSJ browser returned a different article", kind="unreadable")
         if state.get("candidates", 0) > 1:
-            raise Article2MdError("WSJ browser found more than one article body")
+            raise Article2MdError("WSJ browser found more than one article body", kind="unreadable")
         ready = (
             canonical and state.get("heading") and state.get("candidates") == 1
             and state.get("paragraphs", 0) > 0
@@ -278,19 +286,26 @@ def _read_page(page, article_url):
               and time.monotonic() - started >= _MIN_RENDER_SECONDS):
             content = page.evaluate(_CLEAN_HTML)
             if len(content.encode("utf-8")) > MAX_ARCHIVE_HTML_BYTES:
-                raise Article2MdError("WSJ browser returned an article that is too large to read")
+                raise Article2MdError(
+                    "WSJ browser returned an article that is too large to read",
+                    kind="unreadable",
+                )
             return {"url": _wsj_url(page.url), "html": content}
         page.wait_for_timeout(250)
     if saw_preview:
-        raise Article2MdError("WSJ browser returned only a possible article preview")
-    raise Article2MdError("WSJ browser did not render the requested article")
+        raise Article2MdError(
+            "WSJ browser returned only a possible article preview", kind="unreadable"
+        )
+    raise Article2MdError("WSJ browser did not render the requested article", kind="unreadable")
 
 
 def render(url):
     try:
         from playwright.sync_api import Error, TimeoutError, sync_playwright
     except ImportError as exc:
-        raise Article2MdError("wsj_referrer requires Playwright and Chromium") from exc
+        raise Article2MdError(
+            "wsj_referrer requires Playwright and Chromium", kind="internal"
+        ) from exc
 
     article_url = _browser_url(url)
     for host in _HOSTS:
@@ -331,11 +346,16 @@ def render(url):
             finally:
                 browser.close()
     except TimeoutError as exc:
-        raise Article2MdError("WSJ browser timed out loading the article") from exc
+        raise Article2MdError("WSJ browser timed out loading the article", kind="timeout") from exc
     except Error as exc:
         if "Executable doesn't exist" in str(exc):
-            raise Article2MdError("wsj_referrer requires Chromium. Run playwright install chromium") from exc
-        raise Article2MdError("WSJ browser could not open the requested article") from exc
+            raise Article2MdError(
+                "wsj_referrer requires Chromium. Run playwright install chromium",
+                kind="internal",
+            ) from exc
+        raise Article2MdError(
+            "WSJ browser could not open the requested article", kind="unreachable"
+        ) from exc
 
 
 def main():
@@ -343,7 +363,7 @@ def main():
         url = _wsj_url(json.load(sys.stdin)["url"])
         result = {"status": "ok", **render(url)}
     except Article2MdError as exc:
-        result = {"status": "error", "error": str(exc)}
+        result = {"status": "error", "error": str(exc), "kind": exc.kind}
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
 
 

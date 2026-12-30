@@ -218,6 +218,15 @@ To use a token with Claude, add the connector and give it the token in the form 
 
 A connector's authentication cannot be edited afterwards, so a connector that was added without the token has to be removed and added again. Another client, such as one for a local model or another provider, can send the token in any of the headers listed above.
 
+### Calling the tools from a program
+
+Every result names its outcome in one word, so a program need not read the sentences around it. [`web2md_outcomes.py`](web2md_outcomes.py) says what each word means and what to do next. Those words and meanings stay as they are; the sentences may be reworded.
+
+- **A failed call** is flagged as an error. Its text gives the reason after `FAILED: ` and, on the line below the reason, `Outcome: ` with one of `busy`, `refused`, `unreachable`, `timeout`, `not_found`, `unreadable`, `bad_request` or `internal`.
+- **A finished call** has `[outcome] ` with its word on the last line but one of the processing log, above `[size]`. For a thread it is `complete`, `incomplete` or `partial_scope`. For an article it is `ok`, `cut`, `possible_preview` or `very_short`.
+
+A call with a missing argument or an unknown `vault` is turned away before the tool runs. It is flagged as an error too and has neither line.
+
 ### Launcher (macOS)
 
 `start-web2md.sh` starts the server and a `cloudflared` tunnel together, each in its own Terminal window, and keeps the Mac awake (`caffeinate`) while the server runs. The values that differ from one machine to the next, the virtualenv folder and the tunnel's name, come from a `.env` file next to the script, which git ignores:

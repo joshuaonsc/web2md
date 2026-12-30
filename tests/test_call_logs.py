@@ -1,7 +1,7 @@
 """Each tool call's log holds its own lines, even when calls overlap, and the
 server's own window gets a line when a call starts and when it ends. A
-finished result's log closes with the length of that result, and the window's
-closing line gives the same number."""
+finished result's log closes with its outcome and the length of that result,
+and the window's closing line gives the same number."""
 
 import asyncio
 import io
@@ -32,13 +32,17 @@ def _log_lines(text):
 
 
 SIZE_LINE = r"\[size\] this result: (\d+) characters, log included"
+# The stand-in scrapes here write no Coverage Notes, so nothing vouches for them.
+OUTCOME_LINE = "[outcome] incomplete"
 
 
 def _scrape_lines(text):
-    """A finished result's log lines, less the closing one that gives its size."""
+    """A finished result's log lines, less the two that close it: its outcome
+    and its size."""
     lines = _log_lines(text)
     assert re.fullmatch(SIZE_LINE, lines[-1])
-    return lines[:-1]
+    assert lines[-2] == OUTCOME_LINE
+    return lines[:-2]
 
 
 def _overlapping(monkeypatch, fake_fetch, calls):
@@ -261,7 +265,8 @@ def test_a_finished_result_closes_its_log_with_its_own_length(monkeypatch):
     (result,) = _overlapping(monkeypatch, _scraper(), [("title", {})])
     text = result.content[0].text
     assert text.endswith(
-        f"[title] cycle 2\n[size] this result: {len(text)} characters, log included\n```")
+        f"[title] cycle 2\n{OUTCOME_LINE}\n"
+        f"[size] this result: {len(text)} characters, log included\n```")
 
 
 def test_a_result_with_nothing_logged_still_gives_its_length(monkeypatch):
@@ -269,7 +274,7 @@ def test_a_result_with_nothing_logged_still_gives_its_length(monkeypatch):
     (result,) = _overlapping(monkeypatch, _scraper(), [("quiet", {"backend": "json"})])
     text = result.content[0].text
     assert text == (
-        "# quiet\n\n---\n## Processing Log\n```\n"
+        f"# quiet\n\n---\n## Processing Log\n```\n{OUTCOME_LINE}\n"
         f"[size] this result: {len(text)} characters, log included\n```")
 
 
@@ -277,19 +282,23 @@ def test_a_result_with_nothing_logged_still_gives_its_length(monkeypatch):
 def test_the_length_given_counts_its_own_digits(target):
     # Writing the number changes the length it reports. Results on either side
     # of each power of ten are where a count taken too early would be one out.
-    for body in range(target - 90, target + 3):
-        result, size = server._with_log("x" * body, "[done] 1 comments\n")
+    sizes = []
+    for body in range(max(0, target - 160), target + 3):
+        result, size = server._with_log("x" * body, "[done] 1 comments\n", "complete")
         assert len(result) == size
         assert f"[size] this result: {size} characters, log included" in result
+        sizes.append(size)
+    # What stands around the body is itself longer than 100 characters.
+    assert target == 100 or min(sizes) < target - 1 < target + 1 < max(sizes)
 
 
 def test_the_size_line_stands_on_a_line_of_its_own():
     # A log that does not end its last line must not run into it.
-    result, size = server._with_log("# T", "[load] cut short")
+    result, size = server._with_log("# T", "[load] cut short", "complete")
     assert _log_lines(result) == [
-        "[load] cut short", f"[size] this result: {size} characters, log included"]
+        "[load] cut short", "[outcome] complete", f"[size] this result: {size} characters, log included"]
 
 
 def test_characters_are_counted_as_python_counts_them():
-    result, size = server._with_log("caf\u00e9 \U0001F600", "")
+    result, size = server._with_log("caf\u00e9 \U0001F600", "", "complete")
     assert size == len(result) and "caf\u00e9 \U0001F600" in result

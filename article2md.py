@@ -21,6 +21,7 @@ from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 import requests
 import article2md_limits as _limits
+from web2md_outcomes import ReportedError, kind_of_http_status
 
 # server.py offers `article_to_markdown` to clients only while this is True, so
 # a tool that cannot work yet never appears in anyone's tool list.
@@ -66,12 +67,12 @@ _CALLS_LOCK = threading.Lock()
 _ACTIVE_CALLS = set()
 
 
-class Article2MdError(Exception):
+class Article2MdError(ReportedError):
     """Raised for any failure the caller should be told about in plain words
     (bad URL, page unreachable, no article text found).
 
     The command line prints it as `error: ...`; the MCP tool returns it as
-    `FAILED: ...`.
+    `FAILED: ...`, with its `kind` (web2md_outcomes.py) on the line below.
     """
 
 
@@ -146,7 +147,8 @@ def validate_url(url, allow_local=False):
     if scheme not in ("http", "https") or not host or has_login:
         raise Article2MdError(
             f"{url!r} is not a valid article URL.\n"
-            f"expected shape: https://<site>/<path>"
+            f"expected shape: https://<site>/<path>",
+            kind="bad_request",
         )
     if allow_local:
         return
@@ -162,17 +164,19 @@ def validate_url(url, allow_local=False):
         if not _PLAIN_IPV4_RE.fullmatch(host):
             raise Article2MdError(
                 f"refusing {host!r}: a numeric address has to be written in "
-                f"the plain a.b.c.d form"
+                f"the plain a.b.c.d form",
+                kind="bad_request",
             )
         addresses = {host}
     else:
         try:
             addresses = _resolve(host)
         except (OSError, UnicodeError) as e:
-            raise Article2MdError(f"cannot look up {host!r}: {e}") from e
+            raise Article2MdError(f"cannot look up {host!r}: {e}", kind="unreachable") from e
     if not addresses or not all(_is_public(a) for a in addresses):
         raise Article2MdError(
-            f"refusing {host!r}: it does not point to a public internet address"
+            f"refusing {host!r}: it does not point to a public internet address",
+            kind="bad_request",
         )
 
 
@@ -187,7 +191,8 @@ def _normalise_vault(vault):
     if name not in SUPPORTED_VAULTS:
         choices = ", ".join(SUPPORTED_VAULTS)
         raise Article2MdError(
-            f"unsupported vault {vault!r}; currently supported: {choices}"
+            f"unsupported vault {vault!r}; currently supported: {choices}",
+            kind="bad_request",
         )
     return name
 
@@ -220,7 +225,9 @@ def _validate_snapshot(snapshot, vault):
     if snapshot == DEFAULT_SNAPSHOT:
         return
     if vault != DEFAULT_VAULT:
-        raise Article2MdError("snapshot selection is only available for archive.is")
+        raise Article2MdError(
+            "snapshot selection is only available for archive.is", kind="bad_request"
+        )
     if snapshot == "latest_readable":
         return
     if isinstance(snapshot, str) and re.fullmatch(r"[0-9]{14}", snapshot):
@@ -231,7 +238,8 @@ def _validate_snapshot(snapshot, vault):
             pass
     raise Article2MdError(
         "snapshot must be newest, latest_readable or an exact UTC date and time "
-        "in YYYYMMDDhhmmss format"
+        "in YYYYMMDDhhmmss format",
+        kind="bad_request",
     )
 
 
@@ -246,10 +254,13 @@ def _validate_archive_address(url):
     try:
         parts = urlsplit(url)
     except ValueError as exc:
-        raise Article2MdError("archive.is returned an invalid redirect address") from exc
+        raise Article2MdError(
+            "archive.is returned an invalid redirect address", kind="unreadable"
+        ) from exc
     if parts.scheme != "https" or parts.netloc.lower() not in _ARCHIVE_HOSTS:
         raise Article2MdError(
-            "archive.is redirected to an address outside its supported domains"
+            "archive.is redirected to an address outside its supported domains",
+            kind="unreadable",
         )
     validate_url(url)
 
@@ -259,7 +270,9 @@ def _read_response_body(response, deadline, cancel_event=None, *, source="archiv
     content_length = response.headers.get("Content-Length", "")
     try:
         if content_length and int(content_length) > _MAX_RESPONSE_BYTES:
-            raise Article2MdError(f"{source} returned a page that is too large to read")
+            raise Article2MdError(
+                f"{source} returned a page that is too large to read", kind="unreadable"
+            )
     except ValueError:
         pass
 
@@ -268,14 +281,16 @@ def _read_response_body(response, deadline, cancel_event=None, *, source="archiv
     for chunk in response.iter_content(chunk_size=_READ_CHUNK_BYTES):
         _check_cancelled(cancel_event)
         if time.monotonic() >= deadline:
-            raise Article2MdError(f"timed out while reading the {source} page")
+            raise Article2MdError(f"timed out while reading the {source} page", kind="timeout")
         size += len(chunk)
         if size > _MAX_RESPONSE_BYTES:
-            raise Article2MdError(f"{source} returned a page that is too large to read")
+            raise Article2MdError(
+                f"{source} returned a page that is too large to read", kind="unreadable"
+            )
         chunks.append(chunk)
     body = b"".join(chunks)
     if not body:
-        raise Article2MdError(f"{source} returned an empty HTTP 200 response")
+        raise Article2MdError(f"{source} returned an empty HTTP 200 response", kind="unreadable")
     return body
 
 
@@ -309,7 +324,7 @@ def _fetch_archive_html(url, cancel_event=None, *, address=None, deadline=None):
         _validate_archive_address(current)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise Article2MdError("timed out while contacting archive.is")
+            raise Article2MdError("timed out while contacting archive.is", kind="timeout")
 
         try:
             response = requests.get(
@@ -325,11 +340,11 @@ def _fetch_archive_html(url, cancel_event=None, *, address=None, deadline=None):
         except requests.Timeout as e:
             _check_cancelled(cancel_event)
             _request_log(current, "timeout")
-            raise Article2MdError("timed out while contacting archive.is") from e
+            raise Article2MdError("timed out while contacting archive.is", kind="timeout") from e
         except requests.RequestException as e:
             _check_cancelled(cancel_event)
             _request_log(current, "connection error")
-            raise Article2MdError("could not contact archive.is") from e
+            raise Article2MdError("could not contact archive.is", kind="unreachable") from e
 
         try:
             _check_cancelled(cancel_event)
@@ -338,42 +353,52 @@ def _fetch_archive_html(url, cancel_event=None, *, address=None, deadline=None):
                 location = response.headers.get("Location")
                 if not location:
                     raise Article2MdError(
-                        f"archive.is returned HTTP {response.status_code} without a redirect destination"
+                        f"archive.is returned HTTP {response.status_code} without a redirect destination",
+                        kind="unreadable",
                     )
                 if redirect_count == _MAX_REDIRECTS:
-                    raise Article2MdError("archive.is redirected too many times")
+                    raise Article2MdError("archive.is redirected too many times", kind="unreadable")
                 try:
                     current = urljoin(current, location)
                 except ValueError as exc:
-                    raise Article2MdError("archive.is returned an invalid redirect address") from exc
+                    raise Article2MdError(
+                        "archive.is returned an invalid redirect address", kind="unreadable"
+                    ) from exc
                 _validate_archive_address(current)
                 continue
 
             if response.status_code != 200:
                 raise Article2MdError(
-                    f"archive.is returned HTTP {response.status_code}"
+                    f"archive.is returned HTTP {response.status_code}",
+                    kind=kind_of_http_status(response.status_code),
                 )
             response_content_type = response.headers.get("Content-Type", "")
             content_type = response_content_type.lower()
             if content_type and "html" not in content_type:
-                raise Article2MdError("archive.is did not return an HTML article page")
+                raise Article2MdError(
+                    "archive.is did not return an HTML article page", kind="unreadable"
+                )
             try:
                 html = _read_response_body(response, deadline, cancel_event)
             except requests.Timeout as e:
-                raise Article2MdError("timed out while reading the archive.is page") from e
+                raise Article2MdError(
+                    "timed out while reading the archive.is page", kind="timeout"
+                ) from e
             except requests.RequestException as e:
-                raise Article2MdError("could not read the archive.is page") from e
+                raise Article2MdError(
+                    "could not read the archive.is page", kind="unreachable"
+                ) from e
             _check_cancelled(cancel_event)
             return html, current, deadline, response_content_type
         finally:
             response.close()
 
-    raise Article2MdError("archive.is could not resolve the article")
+    raise Article2MdError("archive.is could not resolve the article", kind="unreadable")
 
 
 def _check_cancelled(cancel_event):
     if cancel_event is not None and cancel_event.is_set():
-        raise Article2MdError("article retrieval was cancelled")
+        raise Article2MdError("article retrieval was cancelled", kind="busy")
 
 
 def _acquire_article_lock(cancel_event):
@@ -447,7 +472,7 @@ def _run_worker(filename, request, html, seconds, stage, cancel_event):
                 close_fds=True,
             )
         except OSError as e:
-            raise Article2MdError(f"could not start {stage}") from e
+            raise Article2MdError(f"could not start {stage}", kind="internal") from e
 
         with _EXTRACTOR_LOCK:
             _ACTIVE_EXTRACTORS.add(process)
@@ -457,7 +482,8 @@ def _run_worker(filename, request, html, seconds, stage, cancel_event):
                 remaining = seconds - (time.monotonic() - began)
                 if remaining <= 0:
                     raise Article2MdError(
-                        f"{stage} exceeded its {seconds}-second time budget"
+                        f"{stage} exceeded its {seconds}-second time budget",
+                        kind="timeout",
                     )
                 wait_for = min(0.1, remaining)
                 if cancel_event is None:
@@ -472,15 +498,16 @@ def _run_worker(filename, request, html, seconds, stage, cancel_event):
             if process.returncode != 0:
                 _log_worker_output(stderr_text, stage)
                 raise Article2MdError(
-                    f"{stage} stopped without a result (exit {process.returncode})"
+                    f"{stage} stopped without a result (exit {process.returncode})",
+                    kind="internal",
                 )
             try:
                 result = json.loads(output.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as e:
                 _log_worker_output(stderr_text, stage)
-                raise Article2MdError(f"{stage} returned an invalid result") from e
+                raise Article2MdError(f"{stage} returned an invalid result", kind="internal") from e
             if not isinstance(result, dict):
-                raise Article2MdError(f"{stage} returned an invalid result")
+                raise Article2MdError(f"{stage} returned an invalid result", kind="internal")
             _log_worker_output(result.get("stderr", ""), stage)
             if result.get("stdout_chars"):
                 print(
@@ -524,14 +551,16 @@ def _extract_content(
     status = result.get("status")
     if status == "unverified_copy":
         raise Article2MdError(
-            "could not verify the archive copy's date and original article address"
+            "could not verify the archive copy's date and original article address",
+            kind="unreadable",
         )
     if inspect_snapshot and result.get("snapshot") and status in {"human_check", "error_page"}:
         # Only a verified saved failure can have a usable predecessor.
         return result
     if status == "missing":
         raise Article2MdError(
-            "article extraction is unavailable; install dependencies from requirements.txt"
+            "article extraction is unavailable; install dependencies from requirements.txt",
+            kind="internal",
         )
     if status in {"human_check", "error_page", "parser_error"}:
         if status == "parser_error":
@@ -540,10 +569,25 @@ def _extract_content(
                 file=sys.stderr,
                 flush=True,
             )
-        raise Article2MdError(result.get("error", "archive response was not an article copy"))
+        reason = result.get("error", "archive response was not an article copy")
+        raise Article2MdError(reason, kind=_page_failure_kind(status, reason))
     if status != "ok":
-        raise Article2MdError("article extraction returned an invalid result")
+        raise Article2MdError("article extraction returned an invalid result", kind="internal")
     return result
+
+
+def _page_failure_kind(status, reason):
+    """The kind of failure when the page that came back holds no article.
+
+    A check or a block page that the source itself answered with means it is
+    declining this machine. The same page inside a saved copy is what the
+    archive was shown when it made the copy, and says nothing about this call.
+    """
+    if "the copy saved in archive.is holds" in reason:
+        return "unreadable"
+    if status == "human_check" or "access was blocked" in reason:
+        return "refused"
+    return "unreadable"
 
 
 def _extraction_notes(result):
@@ -637,7 +681,8 @@ def _ft_app_url(url):
             return "https://app.ft.com/content/" + match[1].lower()
     raise Article2MdError(
         "ft_app requires a Financial Times article at /content/<UUID> "
-        "on ft.com, www.ft.com or app.ft.com"
+        "on ft.com, www.ft.com or app.ft.com",
+        kind="bad_request",
     )
 
 
@@ -653,7 +698,8 @@ def _wsj_url(url):
             and not any(ord(c) < 32 for c in url)):
         return urlunsplit(("https", parts.netloc.lower(), parts.path, parts.query, ""))
     raise Article2MdError(
-        "wsj_referrer requires an article URL on wsj.com or www.wsj.com"
+        "wsj_referrer requires an article URL on wsj.com or www.wsj.com",
+        kind="bad_request",
     )
 
 
@@ -684,7 +730,8 @@ def _nyt_url(url):
             and not any(ord(char) < 32 or ord(char) == 127 for char in url)):
         return urlunsplit(("https", "www.nytimes.com", parts.path, parts.query, ""))
     raise Article2MdError(
-        "nyt_bpc requires a dated article URL on nytimes.com or www.nytimes.com"
+        "nyt_bpc requires a dated article URL on nytimes.com or www.nytimes.com",
+        kind="bad_request",
     )
 
 
@@ -724,7 +771,10 @@ def _read_wsj(url, cancel_event):
         _MAX_FETCH_SECONDS, "WSJ browser rendering", cancel_event,
     )
     if rendered.get("status") != "ok":
-        raise Article2MdError(rendered.get("error") or "WSJ browser could not render the article")
+        raise Article2MdError(
+            rendered.get("error") or "WSJ browser could not render the article",
+            kind=rendered.get("kind"),
+        )
     source_url = rendered.get("url")
     content = rendered.get("html")
     try:
@@ -732,17 +782,21 @@ def _read_wsj(url, cancel_event):
     except (Article2MdError, TypeError, ValueError):
         valid_source = False
     if not valid_source or not isinstance(content, str) or not content:
-        raise Article2MdError("WSJ browser returned an invalid article result")
+        raise Article2MdError("WSJ browser returned an invalid article result", kind="internal")
     html = content.encode("utf-8")
     if len(html) > _MAX_RESPONSE_BYTES:
-        raise Article2MdError("WSJ browser returned an article that is too large to read")
+        raise Article2MdError(
+            "WSJ browser returned an article that is too large to read", kind="unreadable"
+        )
     result = _extract_content(
         html, source_url, source_url, cancel_event,
         content_type="text/html; charset=utf-8", wsj_direct=True,
     )
     body = (result.get("body") or "").strip()
     if not body:
-        raise Article2MdError("the Wall Street Journal returned no readable article text")
+        raise Article2MdError(
+            "the Wall Street Journal returned no readable article text", kind="unreadable"
+        )
     notes = [
         "Vault used: wsj_referrer.",
         f"Original article URL: {url}",
@@ -763,27 +817,36 @@ def _read_nyt(url, cancel_event):
     )
     if rendered.get("status") != "ok":
         raise Article2MdError(
-            rendered.get("error") or "NYT browser could not render the article"
+            rendered.get("error") or "NYT browser could not render the article",
+            kind=rendered.get("kind"),
         )
     source_url = rendered.get("url")
     content = rendered.get("html")
     if (not _same_nyt_page(source_url, url)
             or not isinstance(content, str) or not content):
-        raise Article2MdError("NYT browser returned an invalid article result")
+        raise Article2MdError("NYT browser returned an invalid article result", kind="internal")
     html = content.encode("utf-8")
     if len(html) > _MAX_RESPONSE_BYTES:
-        raise Article2MdError("NYT browser returned an article that is too large to read")
+        raise Article2MdError(
+            "NYT browser returned an article that is too large to read", kind="unreadable"
+        )
     result = _extract_content(
         html, source_url, _nyt_url(url), cancel_event,
         content_type="text/html; charset=utf-8", nyt_direct=True,
     )
     if not result.get("metadata_verified"):
-        raise Article2MdError("the New York Times page did not verify the requested article")
+        raise Article2MdError(
+            "the New York Times page did not verify the requested article", kind="unreadable"
+        )
     if result.get("possible_preview"):
-        raise Article2MdError("the New York Times returned only a possible article preview")
+        raise Article2MdError(
+            "the New York Times returned only a possible article preview", kind="unreadable"
+        )
     body = (result.get("body") or "").strip()
     if not body:
-        raise Article2MdError("the New York Times returned no readable article text")
+        raise Article2MdError(
+            "the New York Times returned no readable article text", kind="unreadable"
+        )
     return body, result["metadata"], source_url, [
         "Vault used: nyt_bpc.",
         f"Original article URL: {url}",
@@ -802,17 +865,22 @@ def _read_ft_app(url, app_url, cancel_event):
         "FT app rendering", cancel_event,
     )
     if rendered.get("status") != "ok":
-        raise Article2MdError(rendered.get("error") or "ft_app could not render the article")
+        raise Article2MdError(
+            rendered.get("error") or "ft_app could not render the article",
+            kind=rendered.get("kind"),
+        )
     html = rendered["html"].encode("utf-8")
     if len(html) > _MAX_RESPONSE_BYTES:
-        raise Article2MdError("ft_app returned an article that is too large to read")
+        raise Article2MdError(
+            "ft_app returned an article that is too large to read", kind="unreadable"
+        )
     result = _extract_content(
         html, app_url, app_url, cancel_event, content_type="text/html; charset=utf-8",
         ft_metadata=rendered["metadata"],
     )
     body = result.get("body")
     if not body or not body.strip():
-        raise Article2MdError("ft_app returned no readable article text")
+        raise Article2MdError("ft_app returned no readable article text", kind="unreadable")
     notes = [
         "Vault used: ft_app.",
         f"Original article URL: {url}",
@@ -842,7 +910,8 @@ def _wapo_url(url):
             and not any(ord(c) < 32 for c in url)):
         return urlunsplit(("https", parts.netloc.lower(), parts.path, parts.query, ""))
     raise Article2MdError(
-        "wapo_crawler requires an article URL on washingtonpost.com or www.washingtonpost.com"
+        "wapo_crawler requires an article URL on washingtonpost.com or www.washingtonpost.com",
+        kind="bad_request",
     )
 
 
@@ -866,7 +935,9 @@ def _fetch_wapo_html(url, cancel_event):
             validate_url(current)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise Article2MdError("timed out while contacting the Washington Post")
+                raise Article2MdError(
+                    "timed out while contacting the Washington Post", kind="timeout"
+                )
             try:
                 response = session.get(
                     current, headers=_WAPO_HEADERS, allow_redirects=False, stream=True,
@@ -875,10 +946,14 @@ def _fetch_wapo_html(url, cancel_event):
                 )
             except requests.Timeout as exc:
                 _check_cancelled(cancel_event)
-                raise Article2MdError("timed out while contacting the Washington Post") from exc
+                raise Article2MdError(
+                    "timed out while contacting the Washington Post", kind="timeout"
+                ) from exc
             except requests.RequestException as exc:
                 _check_cancelled(cancel_event)
-                raise Article2MdError("could not contact the Washington Post") from exc
+                raise Article2MdError(
+                    "could not contact the Washington Post", kind="unreachable"
+                ) from exc
             try:
                 _check_cancelled(cancel_event)
                 print(
@@ -887,37 +962,58 @@ def _fetch_wapo_html(url, cancel_event):
                 )
                 if response.status_code in _REDIRECT_CODES:
                     if redirects == _MAX_REDIRECTS:
-                        raise Article2MdError("the Washington Post redirected too many times")
+                        raise Article2MdError(
+                            "the Washington Post redirected too many times", kind="unreadable"
+                        )
                     location = response.headers.get("Location")
                     if not location:
-                        raise Article2MdError("the Washington Post returned a redirect without a destination")
+                        raise Article2MdError(
+                            "the Washington Post returned a redirect without a destination",
+                            kind="unreadable",
+                        )
                     try:
                         target = urljoin(current, location)
                         if urlsplit(target).scheme != "https":
                             raise ValueError("insecure redirect")
                         target = _wapo_url(target)
                     except (Article2MdError, ValueError) as exc:
-                        raise Article2MdError("the Washington Post returned an invalid redirect") from exc
+                        raise Article2MdError(
+                            "the Washington Post returned an invalid redirect",
+                            kind="unreadable",
+                        ) from exc
                     if not _same_wapo_page(target, current):
-                        raise Article2MdError("the Washington Post redirected to a different article")
+                        raise Article2MdError(
+                            "the Washington Post redirected to a different article",
+                            kind="unreadable",
+                        )
                     current = target
                     continue
                 if response.status_code != 200:
-                    raise Article2MdError(f"the Washington Post returned HTTP {response.status_code}")
+                    raise Article2MdError(
+                        f"the Washington Post returned HTTP {response.status_code}",
+                        kind=kind_of_http_status(response.status_code),
+                    )
                 content_type = response.headers.get("Content-Type", "")
                 if content_type and "html" not in content_type.lower():
-                    raise Article2MdError("the Washington Post did not return an HTML article page")
+                    raise Article2MdError(
+                        "the Washington Post did not return an HTML article page",
+                        kind="unreadable",
+                    )
                 try:
                     body = _read_response_body(response, deadline, cancel_event, source="Washington Post")
                 except requests.Timeout as exc:
-                    raise Article2MdError("timed out while reading the Washington Post page") from exc
+                    raise Article2MdError(
+                        "timed out while reading the Washington Post page", kind="timeout"
+                    ) from exc
                 except requests.RequestException as exc:
-                    raise Article2MdError("could not read the Washington Post page") from exc
+                    raise Article2MdError(
+                        "could not read the Washington Post page", kind="unreachable"
+                    ) from exc
                 _check_cancelled(cancel_event)
                 return body, current, content_type
             finally:
                 response.close()
-    raise Article2MdError("the Washington Post could not resolve the article")
+    raise Article2MdError("the Washington Post could not resolve the article", kind="unreadable")
 
 
 def _read_wapo(url, cancel_event):
@@ -928,7 +1024,9 @@ def _read_wapo(url, cancel_event):
     )
     body = (result.get("body") or "").strip()
     if not body:
-        raise Article2MdError("the Washington Post returned no readable article text")
+        raise Article2MdError(
+            "the Washington Post returned no readable article text", kind="unreadable"
+        )
     return body, result["metadata"], source_url, [
         "Vault used: wapo_crawler.",
         f"Original article URL: {url}",
@@ -949,27 +1047,36 @@ def _extract_archive_content(html, archived_url, requested_url, cancel_event=Non
         return result
     info = result.get("snapshot")
     if not info:
-        raise Article2MdError("archive.is did not return a verifiable saved copy")
+        raise Article2MdError(
+            "archive.is did not return a verifiable saved copy", kind="unreadable"
+        )
     stamp = info["stamp"]
     if before and stamp >= before:
-        raise Article2MdError("the archive history did not lead to an older copy")
+        raise Article2MdError(
+            "the archive history did not lead to an older copy", kind="unreadable"
+        )
     if snapshot != "latest_readable":
         if stamp != snapshot:
             raise Article2MdError(
                 f"archive.is returned copy {stamp} UTC instead of the requested "
-                f"copy {snapshot} UTC"
+                f"copy {snapshot} UTC",
+                kind="not_found",
             )
         if result["status"] != "ok":
-            raise Article2MdError(result["error"])
+            raise Article2MdError(
+                result["error"], kind=_page_failure_kind(result["status"], result["error"])
+            )
     return result
 
 
 def _prior_address(archived_url, href):
     """Only the archive's short capture links are valid history destinations."""
     if not href:
-        raise Article2MdError("no readable archive copy found (no earlier copy linked)")
+        raise Article2MdError(
+            "no readable archive copy found (no earlier copy linked)", kind="unreadable"
+        )
     if not re.fullmatch(r"(?:https://[a-zA-Z.]+)?/[A-Za-z0-9]{5}", href):
-        raise Article2MdError("the archive's earlier-copy link is invalid")
+        raise Article2MdError("the archive's earlier-copy link is invalid", kind="unreadable")
     address = urljoin(archived_url, href)
     _validate_archive_address(address)
     return address
@@ -984,7 +1091,7 @@ def _select_archive_copy(url, snapshot, cancel_event, skipped):
     while True:
         _check_cancelled(cancel_event)
         if address in seen:
-            raise Article2MdError("the archive history repeats a copy")
+            raise Article2MdError("the archive history repeats a copy", kind="unreadable")
         seen.add(address)
         html, archived_url, _, content_type = _fetch_archive_html(
             url, cancel_event, address=address, deadline=deadline
@@ -992,7 +1099,8 @@ def _select_archive_copy(url, snapshot, cancel_event, skipped):
         seen.add(archived_url)
         if time.monotonic() >= deadline:
             raise Article2MdError(
-                "archive.is fetch budget expired before article extraction could start"
+                "archive.is fetch budget expired before article extraction could start",
+                kind="timeout",
             )
         result = _extract_archive_content(
             html, archived_url, url, cancel_event, content_type=content_type,
@@ -1011,7 +1119,9 @@ def _select_archive_copy(url, snapshot, cancel_event, skipped):
             return result, archived_url
         skipped.append(f"Skipped archive copy: {reason}.")
         if len(skipped) >= _MAX_SNAPSHOTS:
-            raise Article2MdError(f"no readable archive copy found in {_MAX_SNAPSHOTS} copies")
+            raise Article2MdError(
+                f"no readable archive copy found in {_MAX_SNAPSHOTS} copies", kind="unreadable"
+            )
         _check_cancelled(cancel_event)
         before = result["snapshot"]["stamp"]
         address = _prior_address(archived_url, result["snapshot"].get("prior"))
@@ -1024,12 +1134,13 @@ def _read_archive(url, cancel_event, snapshot):
         result, archived_url = _select_archive_copy(lookup_url, snapshot, cancel_event, skipped)
     except Article2MdError as exc:
         if skipped:
-            raise Article2MdError("\n".join([str(exc), *skipped])) from exc
+            raise Article2MdError("\n".join([str(exc), *skipped]), kind=exc.kind) from exc
         raise
     body = (result.get("body") or "").strip()
     if not body:
         raise Article2MdError(
-            "archive.is returned an HTTP 200 page, but no article text was found"
+            "archive.is returned an HTTP 200 page, but no article text was found",
+            kind="unreadable",
         )
 
     notes = [
@@ -1074,7 +1185,8 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
                  allow_local=allow_local and not direct_url)
     if not _acquire_article_lock(cancel_event):
         raise Article2MdError(
-            "another article request is running; this request could not acquire the article service"
+            "another article request is running; this request could not acquire the article service",
+            kind="busy",
         )
     try:
         _check_cancelled(cancel_event)
@@ -1103,6 +1215,13 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
             "published": metadata["published"],
             "notes": notes,
         }
+    except Article2MdError as exc:
+        if exc.kind == "bad_request":
+            # The caller's address and options were accepted above. An address
+            # refused from here on is one the source's name or a redirect led
+            # to, and the caller has nothing to correct.
+            exc.kind = "unreachable"
+        raise
     finally:
         _ARTICLE_LOCK.release()
 
@@ -1112,7 +1231,7 @@ def to_md(article, requested_url=None):
     title = (article.get("title") or "").strip() or "Untitled article"
     body = (article.get("body") or "").strip()
     if not body:
-        raise Article2MdError("no article text was found on the page")
+        raise Article2MdError("no article text was found on the page", kind="unreadable")
 
     url = article.get("url") or requested_url
     byline = " — ".join(
@@ -1175,7 +1294,9 @@ def trim_markdown_to_limit(markdown, max_chars):
     body_start = markdown.find("\n\n", recorded)
     notes_start = markdown.rfind("\n\n---\n## Retrieval Notes", body_start)
     if recorded < 0 or body_start < 0 or notes_start < 0:
-        raise Article2MdError("article metadata exceeds the tool result size limit")
+        raise Article2MdError(
+            "article metadata exceeds the tool result size limit", kind="unreadable"
+        )
     body_start += 2
     body = markdown[body_start:notes_start].rstrip()
     prefix = markdown[:body_start]
@@ -1188,11 +1309,15 @@ def trim_markdown_to_limit(markdown, max_chars):
 
     available = max_chars - len(prefix) - len(notes) - 2
     if available < 0:
-        raise Article2MdError("article metadata exceeds the tool result size limit")
+        raise Article2MdError(
+            "article metadata exceeds the tool result size limit", kind="unreadable"
+        )
     shortened = _truncate_body_at_boundary(body, min(available, len(body)))
     result = prefix + shortened + "\n\n" + notes
     if len(result) > max_chars:
-        raise Article2MdError("article metadata exceeds the tool result size limit")
+        raise Article2MdError(
+            "article metadata exceeds the tool result size limit", kind="unreadable"
+        )
     return result
 
 
