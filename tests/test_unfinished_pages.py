@@ -346,3 +346,65 @@ def test_every_new_reason_still_gives_exactly_one_marker():
                    "2 control(s) that load more comments never loaded them: HTTP 503 ×2",
                    "the links to further pages could not be read on 1 page"):
         assert reason in marker
+
+
+# --- a comment's own page that shows the whole thread -------------------------- #
+
+REMOVED = f"{BASE}/comment/c/"
+
+
+def gone(html, cid="c"):
+    return html.replace(f"<p>body of {cid}</p>", "<p>Comment removed by moderator</p>")
+
+
+@pytest.fixture(scope="module")
+def whole_thread_run():
+    pages = site()
+    pages[REMOVED] = gone(pages[TITLE])  # Reddit shows the thread there
+    return scrape(pages, start=f"https://www.reddit.com{REMOVED}")
+
+
+def test_a_whole_thread_at_a_comments_address_is_not_called_a_branch(whole_thread_run):
+    md, log, requested = whole_thread_run
+    for body in ("body of a", "body of b", "body of d", "loaded e1", "body of f"):
+        assert body in md
+    assert "one branch of the thread" not in md and "this branch only" not in md
+    assert ("- The address is one comment's own page, and Reddit showed the whole "
+            "thread there, so this result is the whole thread. That comment was "
+            "deleted or removed.\n") in notes_of(md)
+
+
+def test_a_whole_thread_at_a_comments_address_is_counted_as_a_thread(whole_thread_run):
+    md, log, requested = whole_thread_run
+    assert f"{md.count('- **u/')} comments captured of 12 reported" in notes_of(md)
+    # A thread that comes back with a third of its comments has a gap to tell.
+    pages = {REMOVED: gone(site()[TITLE].replace('comment-count="12"', 'comment-count="60"'))}
+    md, log, requested = scrape(pages, start=f"https://www.reddit.com{REMOVED}")
+    assert "of 60 reported" in notes_of(md) and "-comment gap" in notes_of(md)
+
+
+def test_a_comment_that_is_still_there_is_not_called_removed():
+    pages = site()
+    pages[REMOVED] = pages[TITLE]
+    md, log, requested = scrape(pages, start=f"https://www.reddit.com{REMOVED}")
+    assert "so this result is the whole thread.\n" in notes_of(md)
+    assert "That comment was" not in md
+
+
+@pytest.mark.parametrize("wide", [True, False])
+def test_a_dead_loader_counts_when_the_page_shows_the_whole_thread(wide):
+    # On a page that is one branch the same loader is no part of what was asked.
+    pages = {REMOVED: gone(site()[TITLE]).replace("</body>", feed_loader() + "</body>")}
+    md, log, requested = scrape(pages, status={FEED: 503}, wide=wide,
+                                start=f"https://www.reddit.com{REMOVED}")
+    assert "expansion incomplete (" in md and COMPLETE not in md
+    assert ("1 control(s) that load more comments never loaded them" if wide else
+            "1 'load more comments' control(s) left unclicked") in md
+
+
+def test_a_page_with_the_comments_above_it_is_still_a_branch():
+    pages = {REMOVED: page(comment("a", "t3_p1", 0, comment("b", "t1_a", 1, comment(
+        "c", "t1_b", 2, comment("c1", "t1_c", 3, replies_link=None)))))}
+    md, log, requested = scrape(pages, start=f"https://www.reddit.com{REMOVED}?context=3")
+    assert "4 comments captured from one branch of the thread" in notes_of(md)
+    assert "the whole thread." not in notes_of(md)

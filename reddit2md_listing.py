@@ -188,6 +188,44 @@ def _comment_in(url):
     return found.group(1).lower() if found else ""
 
 
+def _shows_whole_thread(comments, wanted):
+    """Whether the page of the comment `wanted` came with the rest of the thread.
+
+    Reddit does that for a removed comment: its address then shows every
+    comment of the thread (seen 2026-12-30). A page that is one branch holds
+    that comment, the replies under it and, where the address asks for context,
+    the comments above it. One comment that is none of these is enough to tell.
+    It has to lead up to the post, since a chain that ends at a comment the page
+    does not have says nothing about where it belongs.
+    """
+    parents = {
+        c["name"].lower(): (c.get("parent_id") or "").lower()
+        for c in comments if c.get("name")
+    }
+    under = {}
+    for name, parent in parents.items():
+        under.setdefault(parent, []).append(name)
+    target = f"t1_{wanted}"
+    above = set()
+    name = parents.get(target)
+    while name in parents and name not in above:
+        above.add(name)
+        name = parents[name]
+    # From the post downwards, leaving out what hangs under the comment itself.
+    waiting = [
+        name for parent, names in under.items() if not parent.startswith("t1_")
+        for name in names
+    ]
+    while waiting:
+        name = waiting.pop()
+        if name == target:
+            continue
+        if name not in above:
+            return True
+        waiting += under.get(name, [])
+    return False
+
+
 # to_md() writes a comment as "- **u/name** (score): " and carries on with its
 # body on the same line. A body that opens with a list, a table, a quote or a
 # code block has to open on a line of its own instead. Sharing the author's

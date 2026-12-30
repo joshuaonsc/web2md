@@ -336,6 +336,18 @@ def _append_completeness(notes, post, comments, state, expand_deep):
             "and Reddit no longer shows any replies there."
         )
 
+    asked_for = state.get("whole_thread")
+    if asked_for:
+        removed = any(
+            (c.get("name") or "").lower() == f"t1_{asked_for}" and _is_placeholder(c)
+            for c in comments
+        )
+        notes.append(
+            "The address is one comment's own page, and Reddit showed the whole "
+            "thread there, so this result is the whole thread."
+            + (" That comment was deleted or removed." if removed else "")
+        )
+
     media = _media_note(post, comments)
     if media:
         notes.append(media)

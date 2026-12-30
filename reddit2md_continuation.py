@@ -35,6 +35,8 @@ async def _continuation_links(page, state, scope=None):
     a page that cannot be asked: it gives no links, and a thread whose links
     were never read must not pass for one that has none.
     """
+    if scope is None and state.get("whole_thread"):
+        scope = {"whole": True}
     try:
         found = await _ask(page, state, _DEEPLINKS_JS, scope)
     except Exception as e:  # noqa: BLE001 - whatever went wrong, the walk goes on

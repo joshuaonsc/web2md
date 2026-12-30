@@ -1,7 +1,9 @@
 """Tree assembly is parentid-only (no DOM-depth fallback) and order-independent,
 which is what makes the deep-link subtree merge correct."""
 
-from reddit2md_playwright import _build_listing
+import pytest
+
+from reddit2md_playwright import _build_listing, _shows_whole_thread
 
 URL = "https://www.reddit.com/r/python/comments/abc/slug/"
 POST = {"id": "abc", "subreddit": "python", "title": "T", "author": "op",
@@ -76,3 +78,45 @@ def test_post_fields_fall_back_to_url():
     assert p["subreddit"] == "python"
     assert p["id"] == "abc"
     assert p["permalink"] == "/r/python/comments/abc/slug/"
+
+
+# --- a comment's own page that shows the whole thread -------------------------- #
+
+def _on_page(*pairs):
+    return [{"name": name, "parent_id": parent} for name, parent in pairs]
+
+
+ONE_BRANCH = [
+    # The comment and its replies, re-rooted on its own page.
+    _on_page(("t1_c", "t1_b"), ("t1_d", "t1_c"), ("t1_e", "t1_d")),
+    # A top-level comment's page. Reddit leaves `parentid` out for those.
+    _on_page(("t1_c", ""), ("t1_d", "t1_c")),
+    _on_page(("t1_c", "t3_p1"), ("t1_d", "t1_c")),
+    # ?context=2 shows the comments above it as well.
+    _on_page(("t1_a", ""), ("t1_b", "t1_a"), ("t1_c", "t1_b"), ("t1_d", "t1_c")),
+    # Its replies alone, and nothing at all.
+    _on_page(("t1_d", "t1_c"), ("t1_e", "t1_c")),
+    [],
+    # Where these belong is not known: one names no comment, one hangs on a
+    # comment the page does not have, two name each other.
+    _on_page(("t1_c", "t1_b"), ("", ""), (None, "t3_p1")),
+    _on_page(("t1_c", "t1_b"), ("t1_x", "t1_gone")),
+    _on_page(("t1_c", "t1_b"), ("t1_x", "t1_y"), ("t1_y", "t1_x")),
+    _on_page(("t1_c", "t1_c")),
+]
+
+
+@pytest.mark.parametrize("comments", ONE_BRANCH)
+def test_a_page_with_only_what_belongs_to_the_comment_is_one_branch(comments):
+    assert not _shows_whole_thread(comments, "c")
+
+
+@pytest.mark.parametrize("comments", [
+    _on_page(("t1_c", ""), ("t1_x", "")),
+    _on_page(("t1_x", "t3_p1"), ("t1_a", "t3_p1"), ("t1_c", "t1_a")),
+    # One top-level comment, and a second reply beside the one asked for.
+    _on_page(("t1_a", ""), ("t1_c", "t1_a"), ("t1_x", "t1_a")),
+    _on_page(("T1_C", ""), ("t1_x", "")),
+])
+def test_a_page_with_comments_beside_it_is_the_whole_thread(comments):
+    assert _shows_whole_thread(comments, "c")

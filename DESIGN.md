@@ -330,6 +330,14 @@ tool then returns that branch and reports it as a branch. So the missing parts
 can be opened by hand, or fetched one at a time in a later turn if the user
 asks. The model is told not to do that unasked.
 
+The address alone does not settle what came back. For a removed comment Reddit
+showed the whole thread at that comment's address (2026-12-30: 269 comments,
+under a note that called them one branch and left the thread's own count out of
+the comparison). So the page is asked. A comment that stands neither above nor
+below the one in the address means the whole thread was shown. The result is
+then counted and checked as a thread, and a line in the notes tells the reader
+about the address.
+
 Carrying a scrape on across a second call, with the server keeping its
 progress, is the fuller answer and is left for later (section 10).
 
