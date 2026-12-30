@@ -144,6 +144,12 @@ _INLINE_TAGS = {
     "em", "font", "i", "ins", "mark", "q", "s", "small", "span", "strike",
     "strong", "sub", "sup", "time", "u", "var",
 }
+# Words typed in a line of text that Markdown takes for a heading or a rule.
+_TYPED_HEADING_RE = re.compile(r"#{1,6}(?:\s|$)")
+_TYPED_RULE_RE = re.compile(r"-{3,}")
+_HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+# The extractor writes all four as code in the line.
+_INLINE_CODE_TAGS = {"code", "kbd", "samp", "tt"}
 _SPACING_STYLE_RE = re.compile(
     r"(?:^|;)\s*(display|white-space)\s*:\s*([a-z-]+)", re.IGNORECASE
 )
@@ -1727,6 +1733,64 @@ def _collapse_white_space(tree):
         settle(element, "tail")
 
 
+def _escape_typed_lines(tree):
+    """Put a backslash before a heading or a rule that somebody typed as text.
+
+    The result sets its own notes apart with such lines. The extractor escapes
+    a "#" that opens a block of text. It passes over one that follows a <br>,
+    and over a line of dashes, so "---" and "## Retrieval Notes" typed on lines
+    of their own came out as the tool's. A Markdown reader shows the character
+    behind the backslash as typed. The page's real headings, its rules and its
+    code are left alone.
+    """
+    from lxml import etree  # _extract() has already reported it if missing
+
+    # For each open element: whether its text is left alone, and whether the
+    # element runs on in the line.
+    open_elements = [(False, True)]
+    line = []  # the line's pieces of text: element, "text" or "tail", left alone
+    after_break = False
+
+    def end_line(broken=False):
+        nonlocal line, after_break
+        words = "".join(getattr(element, part) for element, part, _alone in line).strip()
+        if _TYPED_RULE_RE.fullmatch(words) or (
+            after_break and _TYPED_HEADING_RE.match(words)
+        ):
+            element, part, alone = next(
+                piece for piece in line if getattr(*piece[:2]).strip()
+            )
+            if not alone:
+                text = getattr(element, part)
+                opens = len(text) - len(text.lstrip())
+                setattr(element, part, text[:opens] + "\\" + text[opens:])
+        line, after_break = [], broken or (after_break and not words)
+
+    def add(element, part):
+        if getattr(element, part):
+            line.append((element, part, open_elements[-1][0]))
+
+    for event, element in etree.iterwalk(
+        tree, events=("start", "end", "comment", "pi")
+    ):
+        if event == "start":
+            is_break = element.tag == "br"
+            runs_on = is_break or (
+                element.tag in _INLINE_TAGS | _INLINE_CODE_TAGS
+                and _spacing_style(element).get("display", "inline") == "inline"
+            )
+            if is_break or not runs_on:
+                end_line(broken=is_break)
+            alone = element.tag in _SPACING_KEPT_TAGS | _HEADING_TAGS | _INLINE_CODE_TAGS
+            open_elements.append((alone or open_elements[-1][0], runs_on))
+            add(element, "text")
+            continue
+        if event == "end" and not open_elements.pop()[1]:
+            end_line()
+        add(element, "tail")
+    end_line()
+
+
 def _drop_archive_panels(tree, archived_url):
     """Leave the page the archive saved, without the archive's own panels.
 
@@ -1810,6 +1874,7 @@ def _prepare_page(tree, archived_url, *, is_ft=False):
     _keep_wordless_galleries(tree)
     _part_exclamation_marks(tree)
     _collapse_white_space(tree)
+    _escape_typed_lines(tree)
     return pictures
 
 

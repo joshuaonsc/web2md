@@ -376,6 +376,16 @@ def render_morechildren(things, parent_name, depth, out, ctx):
         render(sib, depth, out, ctx)
 
 
+def _heading(title):
+    """A thread's title as the words of one heading line.
+
+    After a line break the rest of a title would stand at the margin as a line
+    of the result's own. A "#" that ends a heading is dropped by a Markdown
+    reader unless a backslash stands before it.
+    """
+    return re.sub(r"(^| )(#+)$", r"\1\\\2", " ".join(title.split()))
+
+
 def render(node, depth, out, ctx):
     if node["kind"] == "more":
         d = node["data"]
@@ -508,7 +518,7 @@ def to_md(data, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0):
     posted = _posted(p)
 
     out = [
-        f"# {p['title']}",
+        f"# {_heading(p['title'])}",
         "",
         f"<{url}>",
         "",

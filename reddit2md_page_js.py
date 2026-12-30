@@ -57,6 +57,38 @@ _EXTRACT_JS = r"""
     return pictures.some((img) => !isEmote(img)) ? "image" : null;
   }
 
+  // --- Marks somebody typed, told apart from the marks written here --------
+  // A line typed as "## Coverage Notes", "---" or "- 40 comments captured" is
+  // plain words on Reddit's page. Copied as it stands it is a heading, a rule
+  // or a bullet in the Markdown, and can pass for the tool's own. Once the
+  // text is one string, a typed mark and one that serialize() wrote look the
+  // same. So every character such a mark is made of is tagged where the page's
+  // text is read, and settle() goes by the tags when the lines are final. The
+  // tag is a character Unicode keeps out of text; one found there is dropped.
+  const TYPED = "\uFDD0";
+  function typed(text) {
+    return text.replaceAll(TYPED, "").replace(/[-#*+=_`~]/g, TYPED + "$&");
+  }
+  // A backslash goes before the first typed character of a mark that would
+  // open its line, or make up all of it: a heading, a bullet, a code fence,
+  // which would swallow everything down to the next one, a rule, or the
+  // line of "=" or "-" that turns the words above it into a heading. A Markdown
+  // reader shows the character as typed. The line counts from after the quote
+  // signs, bullets and numbers that stand before it.
+  function settle(text) {
+    return text.split("\n").map((line) => {
+      if (!line.includes(TYPED)) return line;
+      const at = /^(?:[ \t]*(?:>|\*(?= )|\d+[.)](?= )))*[ \t]*/.exec(line)[0].length;
+      const rest = line.slice(at);
+      const words = rest.replaceAll(TYPED, "");
+      const opens = rest.startsWith(TYPED) &&
+                    /^(?:(?:#{1,6}|[-*+])(?:[ \t]|$)|`{3}[^`]*$|~{3})/.test(words);
+      const rule = /^(?:([-*_])[ \t]*(?:\1[ \t]*){2,}|-+|=+)[ \t]*$/.test(words);
+      return line.slice(0, at) +
+             (opens || rule ? rest.replace(TYPED, "\\") : rest).replaceAll(TYPED, "");
+    }).join("\n");
+  }
+
   // --- HTML -> lightweight markdown, preserving paragraphs and links ------
   // `textOnly` leaves media out: used to read the words beside a picture that
   // a link wraps, once the link itself has become the picture's marker.
@@ -86,7 +118,7 @@ _EXTRACT_JS = r"""
         // by six spaces, which a Markdown reader takes for a code block. The
         // line breaks are kept; the spaces and tabs around them are dropped.
         // Code is not touched: a <pre> is copied whole in its own case below.
-        out += child.textContent.replace(/[ \t]*\n[ \t]*/g, "\n");
+        out += typed(child.textContent.replace(/[ \t]*\n[ \t]*/g, "\n"));
         return;
       }
       if (child.nodeType !== Node.ELEMENT_NODE) return;
@@ -145,7 +177,14 @@ _EXTRACT_JS = r"""
           out += `*${inner}*`;
           break;
         case "code":
-          out += "`" + inner + "`";
+          // A backslash would show inside code. A line break in front of a
+          // typed mark becomes the space it is shown as, so the mark cannot
+          // open a line.
+          // Each run of spaces is looked at once: a pattern that looks ahead for
+          // the mark took minutes over a few thousand empty lines.
+          out += "`" + inner.replace(/\s+\uFDD0?/g, (run) =>
+            run.includes("\n") && run.endsWith(TYPED) ? " " : run,
+          ).replaceAll(TYPED, "") + "`";
           break;
         // Three marks Reddit shows and plain words do not. Each is written as
         // it is typed on Reddit. Without them the words came through bare:
@@ -178,9 +217,15 @@ _EXTRACT_JS = r"""
           out += inner.slice(inner.trimEnd().length);
           break;
         }
-        case "pre":
-          out += "\n\n```\n" + child.textContent.replace(/\n+$/, "") + "\n```\n\n";
+        case "pre": {
+          // The fence is longer than any run of backticks in the code, which
+          // would close it.
+          const code = child.textContent.replaceAll(TYPED, "").replace(/\n+$/, "");
+          const runs = (code.match(/`{3,}/g) || []).map((run) => run.length);
+          const fence = "`".repeat(Math.max(2, ...runs) + 1);
+          out += "\n\n" + fence + "\n" + code + "\n" + fence + "\n\n";
           break;
+        }
         case "blockquote":
           out += "\n\n> " + inner.trim().replace(/\n/g, "\n> ") + "\n\n";
           break;
@@ -328,7 +373,7 @@ _EXTRACT_JS = r"""
   // in it: {text, media: {image: n, gif: n, video: n}}.
   function read(node) {
     seen = {};
-    const text = clean(serialize(node));
+    const text = settle(clean(serialize(node)));
     const media = seen;
     seen = null;
     return { text, media };
