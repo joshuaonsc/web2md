@@ -12,6 +12,7 @@ import io
 import json
 import re
 import sys
+import textwrap
 import unicodedata
 import warnings
 from datetime import datetime, timezone
@@ -184,6 +185,109 @@ _COMPARABLE_CHARACTERS = str.maketrans(
     {"‘": "'", "’": "'", "“": '"', "”": '"',
      "–": "-", "—": "-"}
 )
+# What an error page calls itself in its title, with plain quotes and dashes: a
+# name, a status number ("Error 404") or both ("404 - Page Not Found").
+_ERROR_NAMES = (
+    r"(?:(?:the|this|that) )?(?:requested )?page (?:was |is )?"
+    r"(?:not found|unavailable|not available|no longer available)",
+    r"(?:(?:the|this|that) )?(?:requested )?page "
+    r"(?:cannot|can't|could not|couldn't) be found",
+    r"(?:(?:the|this|that) )?(?:requested )?page (?:does not|doesn't|no longer) exists?",
+    r"(?:we )?(?:cannot|can't|could not|couldn't) find (?:the|this|that|your) page",
+    r"(?:file |url |resource )?not found",
+    r"access (?:to this page )?(?:is |has been )?(?:denied|forbidden)",
+    r"(?:service|site|website|server) (?:is )?(?:temporarily )?unavailable",
+    r"(?:internal )?server error", r"bad gateway", r"gateway time-?out",
+    r"request time-?out", r"connection timed out", r"web server is down",
+    r"bad request", r"too many requests", r"forbidden", r"unauthori[sz]ed",
+    r"unavailable (?:for|due to) legal reasons", r"error",
+)
+_STATUS_NUMBER = r"(?:http )?(?:error )?[45]\d\d(?: error)?"
+_ERROR_JOIN = r"(?: ?[-:,.|] ?| )"
+_ERROR_NAME = (
+    rf"(?:(?:{_STATUS_NUMBER}{_ERROR_JOIN})?(?:(?:sorry|oops|error)[,.!:]? )?"
+    rf"(?:{'|'.join(_ERROR_NAMES)})(?:{_ERROR_JOIN}\(?{_STATUS_NUMBER}\)?)?"
+    rf"|{_STATUS_NUMBER}(?:{_ERROR_JOIN}gone)?)"
+)
+# What a page that asks for consent to cookies calls itself.
+_CONSENT_NAME = (
+    r"(?:before you (?:continue|proceed)(?: to [^|]{1,40}?)?"
+    r"|we (?:value|respect|care about) your privacy"
+    r"|(?:manage )?(?:your )?(?:cookies?|consent|privacy)"
+    r" (?:consent|settings|preferences|choices|options))"
+)
+
+
+def _standing_alone(name):
+    """The pattern of a title that is `name`, alone or beside the site's name.
+
+    A dash or a bar parts the two. A colon does not count, because it is how a
+    headline goes on: "Page Not Found: How the Web Forgets".
+    """
+    part, site = r"(?: - | ?[|·•»] ?)", r"(?:(?! - )[^|·•»]){1,60}"
+    return re.compile(
+        rf"(?P<first>{name})[.!]?(?:{part}{site})?|{site}{part}(?P<last>{name})[.!]?",
+        re.IGNORECASE,
+    )
+
+
+_ERROR_TITLE_RE = _standing_alone(_ERROR_NAME)
+_CONSENT_TITLE_RE = _standing_alone(_CONSENT_NAME)
+# What an error page tells its visitor, as _comparable() gives it. No phrase
+# holds another.
+_ERROR_PAGE_PHRASES = (
+    "page you are looking for",
+    "page you're looking for",
+    "page you were looking for",
+    "page you requested",
+    "page you have requested",
+    "requested page",
+    "requested url",
+    "requested resource",
+    "page could not be found",
+    "page couldn't be found",
+    "page cannot be found",
+    "page can't be found",
+    "page does not exist",
+    "page doesn't exist",
+    "page no longer exists",
+    "lost this page",
+    "nothing was found at this location",
+    "you don't have permission",
+    "you do not have permission",
+    "attempting to access this website",
+    "server is temporarily unable",
+    "server encountered an",
+    "origin web server",
+    "press & hold to confirm",
+)
+# The wording of a request for consent, in the same form.
+_CONSENT_PHRASES = (
+    "access information on",
+    "our partners",
+    "we use cookies",
+    "such as cookies",
+    "cookies and similar",
+    "accept all",
+    "reject all",
+    "legitimate interest",
+    "personalised advertising",
+    "personalized advertising",
+    "personalized ads",
+    "personalised ads",
+    "precise geolocation",
+    "withdraw your consent",
+)
+# How a byline opens: "By" and a capital, or "By" alone before a linked name.
+_BYLINE_OPENING_RE = re.compile(r"(?:By|BY)(?::?\s+[^\W\d_a-z]|:?$)")
+# An error page or a consent page says no more than this outside its links.
+_MAX_NOTICE_WORDS = 150
+# A page with no more words than this besides its title's is only its title:
+# a bare server error adds the server's name.
+_MAX_SPARE_WORDS = 5
+# With a longer title the reason would run past the 160 characters of it that
+# server.py writes to the call log.
+_MAX_QUOTED_TITLE_CHARS = 33
 
 
 def _page_signals(tree):
@@ -243,6 +347,17 @@ def _saved_page(tree, archived_url):
     return content
 
 
+def _failure_reason(held, returned, copy, copy_date):
+    """Say where a page that is no article was found: in a copy, or in its place."""
+    if not copy:
+        return returned
+    dated = f" (archive copy date: {copy_date})" if copy_date else ""
+    return (
+        f"the copy saved in archive.is holds {held} in place of the "
+        f"article{dated}"
+    )
+
+
 def _archive_error(title, sample, challenge_markup, copy=False, copy_date=None,
                    *, saved_timeout=False):
     """("human_check" or "error_page", message) when the page is no article.
@@ -263,14 +378,7 @@ def _archive_error(title, sample, challenge_markup, copy=False, copy_date=None,
     server writes its first line to the call log.
     """
     def found(status, held, returned):
-        if not copy:
-            return status, returned
-        dated = f" (archive copy date: {copy_date})" if copy_date else ""
-        return (
-            status,
-            f"the copy saved in archive.is holds {held} in place of the "
-            f"article{dated}",
-        )
+        return status, _failure_reason(held, returned, copy, copy_date)
 
     if copy and saved_timeout:
         return found("error_page", "a capture timeout error page", None)
@@ -306,6 +414,83 @@ def _archive_error(title, sample, challenge_markup, copy=False, copy_date=None,
             f"archive.is returned an error page (title: {title})",
         )
     return None, None
+
+
+def _signed_or_dated(tree):
+    """Whether a byline or a time stands under a headline, as an article's does.
+
+    A looser look than the one that reads the author, because a miss here could
+    refuse an article. "By" has to lead to a capital, since a request for
+    consent can open with "By clicking". The look ends at a heading that is a
+    link: from there on the bylines and times are other stories'.
+    """
+    for headline in tree.iter("h1"):
+        passed = 0
+        for node in headline.xpath(
+            "following::time | following::text()[normalize-space()]"
+            " | following::*[self::h2 or self::h3 or self::h4]"
+            "[ancestor::a or descendant::a[@href]]"
+        ):
+            if not isinstance(node, str):
+                if node.tag == "time":
+                    return True
+                break
+            if _text_holder(node).tag in _UNSHOWN_TEXT_TAGS:
+                continue
+            words = " ".join(node.split())
+            if _BYLINE_OPENING_RE.match(words):
+                return True
+            passed += len(words)
+            if passed > _MAX_BEFORE_BYLINE_CHARS:
+                break
+    return False
+
+
+def _notice_page(tree, title, body, author, published):
+    """An error or consent page's two descriptions for _failure_reason(), or None.
+
+    For a page whose title says what it is with the site's name or a status
+    number beside it. Articles are written about such pages and can carry the
+    same words as their headline, so the title only raises the question. The
+    page has to have no author, no date and few words, and the text taken from
+    it has to speak as such a page does, or add nothing to the title.
+    """
+    plain_title = title.translate(_COMPARABLE_CHARACTERS)
+    error = _ERROR_TITLE_RE.fullmatch(plain_title)
+    if not error and not _CONSENT_TITLE_RE.fullmatch(plain_title):
+        return None
+    if author or published or _signed_or_dated(tree):
+        return None
+    words = _comparable(" ".join(tree.xpath(
+        "//body//text()[not(ancestor::a or ancestor::nav or ancestor::footer "
+        "or ancestor::aside or ancestor::button or ancestor::script "
+        "or ancestor::style or ancestor::noscript)]"
+    ))).split()
+    if len(words) > _MAX_NOTICE_WORDS:
+        return None
+    text = _comparable(_MARKDOWN_LINK_PARTS_RE.sub(r"\1", body))
+    if not error:
+        if sum(phrase in text for phrase in _CONSENT_PHRASES) < 2:
+            return None
+        held = "a page asking for consent to cookies"
+        return held, (
+            f"archive.is returned an error page instead of an article copy: {held}"
+        )
+    only_title = (
+        len(set(words) - set(_comparable(title).split())) <= _MAX_SPARE_WORDS
+        and len(text.split()) <= _MAX_NOTICE_WORDS
+        and not _PICTURE_MARK_RE.search(body)
+    )
+    if not only_title and not any(phrase in text for phrase in _ERROR_PAGE_PHRASES):
+        return None
+    # The site's name stays out of the reason: it can be the site's address.
+    part = "first" if error["first"] else "last"
+    quoted = textwrap.shorten(
+        title[error.start(part):error.end(part)], _MAX_QUOTED_TITLE_CHARS,
+        placeholder="…",
+    )
+    held = f"an error page (title: {quoted})"
+    return held, f"archive.is returned {held}"
 
 
 def _archive_timestamp(archived_url):
@@ -2174,6 +2359,21 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                     article_metadata["author"] = wapo_author
             if nyt_direct:
                 article_metadata["site"] = "The New York Times"
+    # A page read from its publisher had to identify the article already. A page
+    # that gave no text or a likely preview is reported as that.
+    if body and not (is_ft or preview or wsj_direct or wapo_direct or nyt_direct):
+        notice = _notice_page(
+            tree, page_title, body, _plain(getattr(metadata, "author", None)),
+            _article_published_date(tree, evidence_url, requested_url),
+        )
+        if notice:
+            return {
+                "status": "error_page",
+                "error": _failure_reason(*notice, saved is not None, copy_date),
+                "stderr": stderr_capture.getvalue(),
+                "stdout_chars": len(stdout_capture.getvalue()),
+                **details,
+            }
     notes = list(wapo_notes)
     if body:
         notes.extend(_left_out_pictures(body, pictures))
