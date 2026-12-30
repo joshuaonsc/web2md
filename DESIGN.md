@@ -544,8 +544,15 @@ no scheme. Each such link is now given its destination, with `http://` put
 back where the archive left it out.
 
 There is no completeness phrase (5.1). The program that picks the main text out
-of a page cannot say what text it left behind, and the reading model is told
-not to call an article complete.
+of a page does not say what text it left behind, so the sentences of the page's
+`<article>` are looked up in the text it gave. The Retrieval Notes count the
+passages that are missing or cut and give the opening words of up to three. The
+lookup passes over headings, labels, lines of nothing but links, lines that
+are partly hidden from view and whatever the site sets beside or after the
+story, because a warning on a good page would teach the reader to ignore it. A
+page without an `<article>` is not checked, and a Post page read directly has a
+stricter check of its own (5.26). The reading model is still told not to call
+an article complete.
 
 Commits: [`b6e7614`][b6e7614], [`613e2e1`][613e2e1], [`5cbe042`][5cbe042].
 
@@ -1039,10 +1046,12 @@ Live pages are loaded sparingly and one at a time.
   are checked, and only when requested (5.24). A failure to find readable text
   tells us about those copies alone. A check page
   is known by its wording, and one in other words comes back as a few words
-  that the Retrieval Notes call very short. What text was left out of an article is not known (5.18), and a
-  picture that stands apart from the text is named only when it has a caption
-  (5.20). What a site sets after its article is recognised by its shape, and a
-  shape no trial has shown stays in the text (5.19).
+  that the Retrieval Notes call very short. Text left out of an article is noted
+  when it reads as a sentence. A lost heading, label or list of links is not, and
+  neither is anything on a page without an `<article>` (5.18). A picture that
+  stands apart from the text is named only when it has a caption (5.20). What a
+  site sets after its article is recognised by its shape, and a shape no trial
+  has shown stays in the text (5.19).
 
 ## 9. What I would change
 

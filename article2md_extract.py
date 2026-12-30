@@ -211,11 +211,18 @@ _BESIDE_TEXT_ATTRIBUTES = (
     "id", "class", "aria-label", "aria-labelledby", "data-component", "data-testid",
 )
 _BESIDE_TEXT_NAME_RE = re.compile(
-    r"(?<![a-z0-9])(?:ads?|advert\w*|author|bio|byline|comments|newsletters?|"
-    r"promos?|recirc\w*|recommended|related|shar(?:e|ing)|signup|social|"
-    r"sponsor\w*|subscribe|trending)(?![a-z0-9])"
+    r"(?<![a-z0-9])(?:ads?|advert\w*|author|banner|bio|byline|comments|consent|"
+    r"cookies?|footer|gateway|newsletters?|paywall|promos?|recirc\w*|recommended|"
+    r"related|shar(?:e|ing)|signup|social|sponsor\w*|subscribe|trending|"
+    r"truncator)(?![a-z0-9])"
 )
 _NAME_JOINT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+# How a page marks words that only a screen reader gives out, or nobody sees.
+_UNSEEN_RE = re.compile(
+    r"(?:^|\s)(?:d-none|hidden|hide|is-hidden)(?=[\s;])|visually-?hidden|sr-only|"
+    r"screen-?reader|clip(?:-path)?\s*:|visibility\s*:\s*hidden|"
+    r"(?:^|;)\s*(?:height|width)\s*:\s*1px", re.IGNORECASE,
+)
 # The end of a sentence, or of the words that lead into a quotation or a list.
 _SENTENCE_END_RE = re.compile(r"[.!?…:][\"'”’)\]]*$")
 # What stands between the names in a row of links or a byline.
@@ -232,9 +239,10 @@ _ABOUT_THE_SITE_RE = re.compile(
 )
 # The label over links that a site sets beside its articles.
 _SITE_LIST_LABEL_RE = re.compile(
-    r"(?:follow us|more (?:from|in|on|stories)|most (?:popular|read|viewed)|"
-    r"newsletters?|(?:from )?our partners|promoted|read (?:more|next)|"
-    r"recommended|related|share (?:on|this)|sponsored|subscribe|topics|trending|"
+    r"(?:about the authors?|(?:[\d,]+ )?comments?$|editors['’] picks|follow us|"
+    r"more (?:from|in|on|stories)|most (?:popular|read|viewed)|newsletters?|"
+    r"(?:from )?our partners|promoted|recommended|related|share (?:on|this)|"
+    r"sponsored|subscribe|topics|trending|(?:what to )?read (?:more|next)|"
     r"you (?:may|might))\b", re.IGNORECASE,
 )
 # Links to these are how a page offers to share a story, to follow the site or
@@ -246,6 +254,19 @@ _SHARING_HOSTS = {
     "t.me", "threads.com", "threads.net", "tiktok.com", "twitter.com", "wa.me",
     "whatsapp.com", "x.com", "youtube.com",
 }
+# Lines that end in a full stop and are no sentences: a date and time, and a
+# line on copyright.
+_DATE_LINE_RE = re.compile(
+    r"(?:(?:first |last )?(?:posted|published|updated)|(?:jan|feb|mar|apr|may|jun|"
+    r"jul|aug|sep|oct|nov|dec)[a-z]*\.? \d)\b.{0,60}\b[ap]\.m\.", re.IGNORECASE,
+)
+_COPYRIGHT_RE = re.compile(r"©|\bcopyright 20|\ball rights reserved\b", re.IGNORECASE)
+# A passage shorter than this is a label with a full stop.
+_MIN_PASSAGE_WORDS = 4
+# Of the passages missing from the text the Retrieval Notes quote this many,
+# and this many words of each.
+_MAX_MISSING_QUOTED = 3
+_MISSING_OPENING_WORDS = 8
 # The page of one of the site's authors.
 _AUTHOR_PAGE_RE = re.compile(
     r"/(?:authors?|by|contributors?|people|profiles?|staff)/", re.IGNORECASE
@@ -1742,12 +1763,22 @@ def _article_element(tree):
     return outer[0] if len(outer) == 1 else None
 
 
+def _is_unseen(element):
+    """Whether a page keeps an element's words from sight, or from screen readers."""
+    return (
+        element.get("hidden") is not None
+        or element.get("aria-hidden") == "true"
+        or bool(_UNSEEN_RE.search(f"{element.get('class')};{element.get('style')}"))
+    )
+
+
 def _beside_the_text(article):
     """The elements in an article that hold something other than its text.
 
-    They are known by their tag or by the name the publisher gave them. A name
-    counts only on an element with less than half of the article's words: a
-    larger one is a wrapper around the text, whatever it is called.
+    They are known by their tag, by the name the publisher gave them, or by
+    being out of sight. A name counts only on an element with less than half of
+    the article's words: a larger one is a wrapper around the text, whatever it
+    is called.
     """
     found, half = set(), len(article.text_content()) / 2
     for element in article.iterdescendants():
@@ -1756,7 +1787,7 @@ def _beside_the_text(article):
         names = " ".join(
             element.get(name) or "" for name in _BESIDE_TEXT_ATTRIBUTES
         )
-        if element.tag in _BESIDE_TEXT_TAGS or (
+        if element.tag in _BESIDE_TEXT_TAGS or _is_unseen(element) or (
             _BESIDE_TEXT_NAME_RE.search(_NAME_JOINT_RE.sub(" ", names).lower())
             and len(element.text_content()) < half
         ):
@@ -1988,6 +2019,101 @@ def _restore_links(body, signs, addresses):
         rf"{opening}(\d+):(\s*)([^\n{opening}{closing}]*?\S)(\s*){closing}", link, body
     )
     return re.sub(rf"{opening}\d+:|[{opening}{closing}]", "", body)
+
+
+def _is_passage(line, names, site):
+    """Whether a line is a passage of the article that its text should hold.
+
+    It is prose that says something of the story. A heading, a note about one
+    of the authors, a date and a line on copyright are passed over.
+    """
+    return bool(
+        _is_prose(line)
+        and len(line.words.split()) >= _MIN_PASSAGE_WORDS
+        and not re.fullmatch(r"h[1-6]", line.block.tag)
+        and not _is_author_note(line, names, site)
+        and _plain_byline(line.words) is None
+        and not _DATE_LINE_RE.fullmatch(line.words)
+        and not _COPYRIGHT_RE.search(line.words)
+    )
+
+
+def _is_author_note(line, names, site):
+    """Whether a line opens with one of the article's authors, or a link to one."""
+    words = _comparable(line.words)
+    return _opens_with_an_author(line, site) or any(
+        words.startswith(f"{name} ") for name in names
+    )
+
+
+def _partly_unseen(article):
+    """The elements whose lines have words out of sight among the others."""
+    found = set()
+    for element in article.iterdescendants(*_INLINE_TAGS):
+        if _is_unseen(element) and element.text_content().strip():
+            while element.tag in _INLINE_TAGS:
+                element = element.getparent()
+                found.add(element)
+    return found
+
+
+def _missing_passages(article, extracted, body, author, site):
+    """The passages of an article that its text does not hold as the page has them.
+
+    They are looked for in the extractor's own text, so that what the rules here
+    take out of it afterwards is not called missing. The finished text shows
+    where the article ends: after its last passage, a label such as "Most Read"
+    or a note about the author opens what the site sets there, and nothing from
+    there on counts. A line that is partly out of sight does not count either,
+    because the extractor may rightly cut those words.
+    """
+    def comparison(text):
+        return _wapo_plain_comparison(re.sub(r"(?<!\\)</?(?:su[bp]|u)>", "", text))
+
+    names = [
+        _comparable(name) for name in re.split(r"\s*[;,]\s*|\s+and\s+", author or "")
+        if " " in name.strip()
+    ]
+    whole, finished = comparison(extracted), comparison(body)
+    lines, partly_unseen = _article_lines(article), _partly_unseen(article)
+    passages = {
+        index: _wapo_plain_comparison(_unescape_html(line.words))
+        for index, line in enumerate(lines)
+        if _is_passage(line, names, site) and line.block not in partly_unseen
+    }
+    last = max((i for i, words in passages.items() if words in finished), default=None)
+    end = len(lines) if last is None else next(
+        (index for index in range(last + 1, len(lines))
+         if _is_author_note(lines[index], names, site)
+         or len(lines[index].words) <= _MAX_LABEL_CHARS
+         and _SITE_LIST_LABEL_RE.match(lines[index].words)),
+        len(lines),
+    )
+    return [
+        lines[index].words for index, words in passages.items()
+        if index < end and words not in whole
+    ]
+
+
+def _missing_text_note(passages):
+    """A line for the Retrieval Notes that counts the missing passages, or None."""
+    if not passages:
+        return None
+    openings = []
+    for passage in passages[:_MAX_MISSING_QUOTED]:
+        words = passage.split()
+        opening = _shortened(" ".join(words[:_MISSING_OPENING_WORDS])).rstrip(" .,:;…")
+        openings.append(
+            f'"{opening}{"…" if len(words) > _MISSING_OPENING_WORDS else ""}"'
+        )
+    more = len(passages) - len(openings)
+    if more:
+        openings.append(f"and {more} more")
+    return (
+        f"Missing from the text, whole or in part: {len(passages)} "
+        f"passage{'s' if len(passages) > 1 else ''} of the article. "
+        f"Opening words: {'; '.join(openings)}."
+    )
 
 
 def _left_out_pictures(body, pictures):
@@ -2584,7 +2710,7 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                 article_metadata["site"] = "The New York Times"
     notes = list(wapo_notes)
     if body:
-        body = _restore_links(body, signs, addresses)
+        body = extracted = _restore_links(body, signs, addresses)
         notes.extend(_left_out_pictures(body, pictures))
         if preview:
             if _host(requested_url) == "nytimes.com" and _nyt_truncation_marker(tree):
@@ -2608,6 +2734,15 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         )
         if closing:
             notes.append(closing)
+        article = _article_element(tree)
+        # The Post's text is held against its source below, and fails if it lacks any.
+        if article is not None and not wapo_direct:
+            missing = _missing_text_note(_missing_passages(
+                article, extracted, body,
+                article_metadata["author"], _host(requested_url),
+            ))
+            if missing:
+                notes.append(missing)
         short = _short_text_note(body, is_ft=is_ft)
         if short:
             notes.append(short)
