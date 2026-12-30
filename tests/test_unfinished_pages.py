@@ -436,6 +436,43 @@ def test_the_comments_own_page_is_tried_when_its_loader_fails_beside_the_thread(
     assert THREAD_THERE in md and "body of c1" in md and COMPLETE in md
 
 
+# --- replies that Reddit only keeps a place for -------------------------------- #
+
+def stand_in(depth):
+    """What Reddit sends for some removed replies: no parent, one name for all."""
+    return (f'<shreddit-comment thingid="t1_deleted" depth="{depth}" author="[deleted]" '
+            'is-comment-deleted><div slot="comment"><div class="md"><p>Comment has been '
+            "removed</p></div></div></shreddit-comment>")
+
+
+def test_a_stand_in_keeps_its_place_under_the_comment_it_answers():
+    thread = page(lone("a", "t3_p1", 0, stand_in(1), lone("a1", "t1_a", 1, stand_in(2))),
+                  lone("b", "t3_p1", 0, stand_in(1)))
+    md, log, requested = scrape({TITLE: thread})
+    place = "- **u/[deleted]** (0): Comment has been removed"
+    assert [line[:len(line) - len(line.lstrip())] for line in md.splitlines()
+            if line.lstrip() == place] == ["  ", "    ", "  "]
+    assert "6 comments captured of 12 reported" in notes_of(md)
+
+
+def test_a_stand_in_does_not_make_a_branch_the_whole_thread():
+    pages = {OWN: page(lone("c", "t3_p1", 0, stand_in(1), lone("c1", "t1_c", 1, stand_in(2))),
+                       count=400)}
+    md, log, requested = scrape(pages, start=AT_C)
+    assert "4 comments captured from one branch of the thread" in notes_of(md)
+    assert THREAD_THERE not in md
+
+
+def test_a_stand_in_is_no_reply_that_a_page_brought():
+    # Reddit shows the whole thread at the address of c, which was removed.
+    thread = removed(page(comment("c", "t3_p1", 0, stand_in(1), replies_link="cutoff"),
+                          lone("d", "t3_p1")), "c")
+    md, log, requested = scrape({TITLE: thread, OWN: thread})
+    assert requested == [TITLE, OWN]
+    assert GONE in notes_of(md) and COMPLETE in md
+    assert md.count("Comment has been removed") == 1
+
+
 # --- a comment's own page is one branch, whatever a click brings --------------- #
 
 @pytest.mark.parametrize("deep, wide", [(True, True), (True, False), (False, False)])

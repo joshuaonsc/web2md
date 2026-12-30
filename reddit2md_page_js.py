@@ -451,9 +451,23 @@ _EXTRACT_JS = r"""
   // still anchor real reply subthreads, so dropping them would orphan or lose
   // their children. querySelectorAll returns each element once; the tree is
   // rebuilt Python-side from each comment's `parentid`.
+  //
+  // For some replies that were removed Reddit sends a stand-in. It names no
+  // parent, stands inside the comment it answers, and is called "t1_deleted"
+  // like every other one. It is named after the comment around it here, so that
+  // it keeps its place and is the same one on another page of the thread.
   const comments = [];
+  const around = (el) => el.parentElement && el.parentElement.closest("shreddit-comment");
+  const nameOf = (el) => {
+    const id = el.getAttribute("thingid") || "";
+    const outer = id === "t1_deleted" ? around(el) : null;
+    return outer ? "t1_deleted-" + nameOf(outer) : id;
+  };
+  const parentOf = (el) => {
+    const outer = el.getAttribute("parentid") ? null : around(el);
+    return outer ? nameOf(outer) : el.getAttribute("parentid") || "";
+  };
   document.querySelectorAll("shreddit-comment").forEach((el) => {
-    const thingid = el.getAttribute("thingid") || "";
     const timeEl = el.querySelector("time");
     const author = el.getAttribute("author") || "[unknown]";
     // Reddit's own flag for a comment that is gone. A deleted or removed
@@ -470,8 +484,8 @@ _EXTRACT_JS = r"""
       body = deleted ? "[deleted]" : "[no text captured]";
     }
     comments.push({
-      name: thingid,
-      parent_id: el.getAttribute("parentid") || "",
+      name: nameOf(el),
+      parent_id: parentOf(el),
       author: author,
       score: parseInt(el.getAttribute("score") || "0", 10) || 0,
       depth: parseInt(el.getAttribute("depth") || "0", 10) || 0,

@@ -338,6 +338,11 @@ comment that stands neither above nor below the one in the address means the
 whole thread was shown. The result is then counted and checked as a thread, and
 a line in the notes tells the reader about the address.
 
+Where a comment stands is read from the parent it names. For some removed
+replies Reddit sends a stand-in that names none, so its place is taken from the
+comment it is written inside. Otherwise it would count as a comment beside every
+branch, and the listing would show it as an answer to the post.
+
 Otherwise the result is that branch and holds nothing else. A click can bring
 other parts of the thread into the page, and so can the page of a removed
 comment further down. Those comments are left out, and the links under them are

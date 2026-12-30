@@ -94,10 +94,16 @@ def _is_gone(name, comments):
 
 
 def _came_without_replies(found, focus):
-    """Whether a page shows the whole thread and no reply to the comment it is for."""
+    """Whether a page shows the whole thread and no reply to the comment it is for.
+
+    A reply that Reddit only keeps a place for ("t1_deleted-…", see _EXTRACT_JS)
+    is none.
+    """
     focus = focus.lower()
     return bool(_around(found, focus[len("t1_"):])[1]) and not any(
-        (c.get("parent_id") or "").lower() == focus for c in found
+        (c.get("parent_id") or "").lower() == focus
+        and not (c.get("name") or "").startswith("t1_deleted-")
+        for c in found
     )
 
 
