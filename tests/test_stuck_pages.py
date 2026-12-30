@@ -296,6 +296,25 @@ def test_a_browser_that_does_not_start_is_given_up_on(monkeypatch):
     asyncio.run(asyncio.wait_for(run(), 5))
 
 
+def test_a_call_that_waited_in_line_does_not_wait_past_its_end_for_the_browser():
+    async def run():
+        fetcher = PlaywrightFetcher()
+
+        async def never():
+            await asyncio.sleep(600)
+
+        fetcher._ensure_context = never
+        await fetcher._lock.acquire()
+        asyncio.get_running_loop().call_later(0.8, fetcher._lock.release)
+        began = time.monotonic()
+        with pytest.raises(reddit2md.Reddit2MdError, match="the browser did not start"):
+            await fetcher.fetch(MAIN, True, True, 0, 0, max_runtime=2)
+        # Two seconds of budget and one more to answer in, the wait included.
+        assert time.monotonic() - began < 3.5
+
+    asyncio.run(asyncio.wait_for(run(), 10))
+
+
 # --- a call that is withdrawn -------------------------------------------------- #
 
 @pytest.mark.parametrize("after", [0, 0.01, 0.3, 1.5])
@@ -329,6 +348,44 @@ def test_a_withdrawn_call_leaves_nothing_behind(after):
                 MAIN, True, True, 0, 0, max_runtime=30, nav_delay=0)
             assert "all expansion controls exhausted" in " ".join(notes)
             assert not fetcher._context.pages  # nor a tab of the first call's
+        finally:
+            await fetcher.close()
+
+    with contextlib.redirect_stderr(io.StringIO()):
+        asyncio.run(asyncio.wait_for(run(), 60))
+
+
+def test_a_call_the_client_cancels_closes_its_tab():
+    """MCP cancels a call through a cancel scope, which cancels again at each wait."""
+    anyio = pytest.importorskip("anyio")
+    pages = wide_site()
+
+    async def run():
+        fetcher = PlaywrightFetcher()
+
+        async def answer(route):
+            path = urlparse(route.request.url).path
+            with contextlib.suppress(Exception):
+                await route.fulfill(status=200 if path in pages else 404,
+                                    content_type="text/html", body=pages.get(path, ""))
+        try:
+            try:
+                await fetcher._ensure_context()
+            except Exception as e:  # noqa: BLE001
+                if "Executable doesn't exist" in str(e) or "playwright install" in str(e):
+                    pytest.skip("Playwright's Chromium is not installed")
+                raise
+            await fetcher._context.route("**/*", answer)
+            for after in (0.1, 0.4, 0.8):
+                with anyio.move_on_after(after) as scope:
+                    await fetcher.fetch(MAIN, True, True, 0, 0, max_runtime=30, nav_delay=5)
+                assert scope.cancelled_caught
+                assert not fetcher._lock.locked()
+                for _ in range(40):
+                    if not fetcher._context.pages:
+                        break
+                    await asyncio.sleep(0.05)
+                assert not fetcher._context.pages
         finally:
             await fetcher.close()
 

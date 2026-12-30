@@ -131,6 +131,10 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         One scrape runs at a time, in one tab, so any other tab was left behind
         by a call that was withdrawn while its tab was being opened or closed.
         Those are closed as well.
+
+        A withdrawn call is cancelled again at each wait. The shield keeps that
+        from the closing, which would otherwise end before it had begun and
+        leave the page's scripts running.
         """
         page, self._page = self._page, None
         if page is None:
@@ -138,7 +142,10 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         others = [other for other in self._context.pages if other is not page]
         try:
             await asyncio.wait_for(
-                asyncio.gather(*(tab.close() for tab in (page, *others))),
+                asyncio.shield(asyncio.gather(
+                    *(tab.close() for tab in (page, *others)),
+                    return_exceptions=True,
+                )),
                 settings.CLOSE_LIMIT_S,
             )
         except asyncio.TimeoutError:
@@ -305,18 +312,27 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                 pass
         self._context = self._browser = self._pw = None
 
-    async def _open_browser(self):
-        """The tab for a scrape, in the warm browser or in one started for it."""
+    async def _open_browser(self, answer_by=None):
+        """The tab for a scrape, in the warm browser or in one started for it.
+
+        A browser that does not start is given up on after START_LIMIT_S, or
+        when the call has to have answered (`answer_by`) if that is sooner: a
+        call that waited in line has less time left than that.
+        """
+        limit = settings.START_LIMIT_S
+        if answer_by is not None:
+            limit = min(limit, max(0.05, answer_by - time.monotonic()))
+
         async def start():
             await self._ensure_context()
             return await self._new_page()
 
         try:
-            return await asyncio.wait_for(start(), settings.START_LIMIT_S)
+            return await asyncio.wait_for(start(), limit)
         except asyncio.TimeoutError:
             await self.close()  # the next call starts from nothing
             raise Reddit2MdError(
-                f"the browser did not start within {settings.START_LIMIT_S:.0f}s",
+                f"the browser did not start within {limit:.0f}s",
                 kind="internal",
             ) from None
 
@@ -378,7 +394,10 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                     # Too little left to load the thread at all: say so now
                     # rather than answer after the caller has stopped listening.
                     raise _server_busy(waited, max_runtime)
-            page = await self._open_browser()
+            page = await self._open_browser(
+                arrived + max_runtime + settings.HARD_STOP_AFTER_BUDGET_S
+                if max_runtime else None
+            )
             try:
                 return await self._fetch_on_page(
                     page, url, expand_deep, expand_wide, delay, buffer, notes,
