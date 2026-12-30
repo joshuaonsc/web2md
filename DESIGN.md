@@ -4,8 +4,8 @@ These notes describe version 2.0 and the changes since its release.
 
 web2md turns web pages into Markdown for a language model to read. Its Reddit
 converter, `reddit2md`, turns a thread into one Markdown document. Its article
-converter, `article2md`, reads a saved copy or a Financial Times web app
-article. Both are MCP tools. Decisions 5.17–5.21 and 5.23–5.25 cover articles.
+converter, `article2md`, reads saved copies and direct publisher pages. Both
+are MCP tools. Decisions 5.17–5.21 and 5.23–5.27 cover articles.
 The README says how to use the tools.
 
 ## 1. What it is for
@@ -525,6 +525,18 @@ holds the headline. A byline in plain words has no link to show where a name
 ends. It is read only where it is a line of its own just under the headline,
 made of "By" and names and nothing more.
 
+In a synthetic article, the extractor changed the publisher's `A. Writer` to
+`A Writer`. When the article's metadata is verified, a single agreeing author
+value in the page's head can restore punctuation. Some pages, including the
+reader's saved Times article, give the byline in structured article data; that
+data must identify the requested article before it can supply a spelling.
+Conflicting, unsafe or unrelated values cannot override the extracted author.
+The same identity check applies to a Times publication date from structured
+data; a related story's date cannot fill in the requested article's date.
+An unverified page still has no author details. Commits:
+[`df243f6`](https://github.com/joshuaonsc/web2md/commit/df243f60ea9e283fdb002001e79e7a8d761931b1),
+[`d81864c`](https://github.com/joshuaonsc/web2md/commit/d81864c7f62b784cfec4ed350494accd531b7cb1).
+
 The copy's links lead through the archive's own redirect,
 `https://archive.is/o/<code>/<destination>`. The archive writes `https://` in
 that address and leaves `http://` out, so in trial 12 one link came back with
@@ -768,7 +780,16 @@ a warning, since a paid brief can be short too. A single-copy request
 keeps the text and flags it. A recovery request skips that copy. Length
 alone never sends the reader to another save.
 
-Commit: [`cefa64d`][cefa64d].
+The reader's saved Times page marks its article as paid in structured data,
+even though it holds 37 body paragraphs. For a Times article, that marker is
+considered only when the structured data identifies the requested page. It
+can support the same possible-preview warning when the article body has at
+most two paragraphs and 100 words; the paid marker alone does not imply that
+content is missing. Conflicting access markers or source addresses do not
+trigger this check. The heuristic can still flag a genuinely short paid brief
+or miss a longer preview.
+
+Commits: [`cefa64d`][cefa64d], [`ec0eb53`](https://github.com/joshuaonsc/web2md/commit/ec0eb53771b4a3dbf2f5fac01cd593e60f18976c).
 
 ### 5.25 A WSJ article can be read with a news-aggregator referrer
 
@@ -878,6 +899,37 @@ Commits: [`524f4fe`][524f4fe],
 [`79990f3`](https://github.com/joshuaonsc/web2md/commit/79990f38945709c7b7aef8ba361bf77365eb814d),
 [`4588137`](https://github.com/joshuaonsc/web2md/commit/458813715708041c8a928cbe1d3428fbbd6e5770),
 [`6552b83`](https://github.com/joshuaonsc/web2md/commit/6552b83b908d651bdf221745035a8c94be92cc46).
+
+### 5.27 A New York Times BPC path can render the publisher page
+
+BPC's NYT rule uses a Googlebot user agent, allows cookies and blocks the
+publisher's metering scripts. The source applies those browser settings in a
+fresh headless Chromium context. It does not load the extension or the
+reader's browser profile. Browser requests stay on NYT first-party hosts; the
+metering requests in BPC's rule are blocked. The source is selected as
+`nyt_bpc` and does not switch to the archive on failure.
+
+Two saved pages supplied by the reader identify the same article, headline,
+author and publication date. The BPC-rendered page has 37 article-body
+paragraphs, 1,334 words, two images and two captions. The raw preview has
+12 paragraphs, 348 words, no article-body images or captions, and the truncation
+marker. Both pages carry the same paid marker, and neither structured article
+node supplies a word count or body. Conflicting dates across matching NYT
+JSON-LD nodes are ignored.
+The preview has NYT `optimistic-truncator-*` elements inside the article body;
+the BPC-rendered page does not. That marker is now treated as a possible
+preview even when the opening is longer than two paragraphs. The existing
+short-paid-page check remains for cases without the marker.
+
+This establishes a useful distinction for one article. Shared extraction
+verified the headline, author and date and retained the article-body image
+links and both captions. It does not establish that a fresh automated
+Chromium session can reproduce the BPC-rendered page or that every full page
+lacks this marker. The current environment could not resolve NYT for a live
+render attempt; an earlier direct request encountered a bot check. Keep the
+pull request in draft until a live browser returns the full example and rejects
+the preview. Offline tests use invented article text with the observed NYT
+markup.
 
 ## 6. Testing
 
@@ -998,6 +1050,11 @@ Live pages are loaded sparingly and one at a time.
 ## 11. Not yet decided
 
 - What to do with a result larger than the client's limit (5.14).
+- Reproduce the reader's BPC-rendered NYT page in fresh headless Chromium and
+  verify it against the full-page and preview examples (5.27). The source is
+  implemented as `nyt_bpc`, but live source validation remains open; the pull
+  request stays a draft until the browser returns the full example and rejects
+  the preview.
 
 [archive.is]: https://archive.is/
 [8743c8a]: https://github.com/joshuaonsc/web2md/commit/8743c8a80e9ecc75feaee8a8ec1e992bfa49ccd3

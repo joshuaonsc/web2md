@@ -438,14 +438,19 @@ async def article_to_markdown(
             www.ft.com or app.ft.com. The latter reads the FT web app in a
             fresh signed-out browser. `wsj_referrer` renders a WSJ article
             directly in fresh headless Chromium with a news-aggregator
-            referrer. A publisher check may still block it. Sources do not
-            switch automatically.
+            referrer. `nyt_bpc` renders a New York Times article in fresh
+            headless Chromium using BPC's Googlebot user agent and NYT
+            metering-script blocks. A publisher check or possible preview may
+            still stop it. Sources do not switch automatically.
         snapshot: For archive.is, use newest (default), latest_readable to
             check up to three copies newest first, or an exact 14-digit UTC
             timestamp (YYYYMMDDhhmmss). Omit for direct publisher sources.
 
     `wapo_crawler` reads a Washington Post article directly with the crawler
     headers identified by BPC. A publisher check may still block it.
+
+    `nyt_bpc` applies BPC's NYT browser settings in an isolated Chromium
+    session. It does not use a browser profile or installed extension.
 
     The tool returns Markdown with article metadata, retrieval notes, a
     processing log, and the total result size. Article calls are serialized.

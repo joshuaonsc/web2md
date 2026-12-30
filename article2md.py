@@ -26,7 +26,9 @@ import article2md_limits as _limits
 # a tool that cannot work yet never appears in anyone's tool list.
 IMPLEMENTED = True
 DEFAULT_VAULT = "archive.is"
-SUPPORTED_VAULTS = (DEFAULT_VAULT, "ft_app", "wsj_referrer", "wapo_crawler")
+SUPPORTED_VAULTS = (
+    DEFAULT_VAULT, "ft_app", "wsj_referrer", "wapo_crawler", "nyt_bpc",
+)
 DEFAULT_SNAPSHOT = "newest"
 _MAX_SNAPSHOTS = 3
 
@@ -44,6 +46,7 @@ _FT_TRACKING_PREFIXES = ("syn-", "utm_")
 _FT_TRACKING_NAMES = {"fbclid", "gclid", "campaign_id", "ad_id"}
 _WSJ_HOSTS = {"wsj.com", "www.wsj.com"}
 _WSJ_REFERRER = "https://www.drudgereport.com/"
+_NYT_HOSTS = {"nytimes.com", "www.nytimes.com"}
 _REDIRECT_CODES = {301, 302, 303, 307, 308}
 _MAX_REDIRECTS = _limits.MAX_REDIRECTS
 _MAX_FETCH_SECONDS = _limits.MAX_FETCH_SECONDS
@@ -497,6 +500,7 @@ def _run_worker(filename, request, html, seconds, stage, cancel_event):
 def _extract_content(
     html, source_url, requested_url, cancel_event=None, *, content_type=None,
     ft_metadata=None, inspect_snapshot=False, wsj_direct=False, wapo_direct=False,
+    nyt_direct=False,
 ):
     """Convert one archive page or a verified FT article fragment to Markdown."""
     request = {
@@ -511,6 +515,8 @@ def _extract_content(
         request["wsj_direct"] = True
     if wapo_direct:
         request["wapo_direct"] = True
+    if nyt_direct:
+        request["nyt_direct"] = True
     result = _run_worker(
         "article2md_extract.py", request, html, _MAX_EXTRACTION_SECONDS,
         "article extraction", cancel_event,
@@ -651,6 +657,49 @@ def _wsj_url(url):
     )
 
 
+_NYT_ARTICLE = re.compile(
+    r"/20[0-9]{2}/(?:0[1-9]|1[0-2])/(?:0[1-9]|[12][0-9]|3[01])/"
+    r"(?:[A-Za-z0-9._~%-]+/)*[A-Za-z0-9._~%-]+\.html"
+)
+
+
+def _nyt_url(url):
+    """Accept a dated NYT article URL and normalize it to HTTPS/www."""
+    try:
+        parts = urlsplit(url.strip())
+    except (AttributeError, ValueError):
+        parts = None
+    valid_path = bool(parts and _NYT_ARTICLE.fullmatch(parts.path))
+    if valid_path:
+        segments = parts.path.strip("/").split("/")
+        valid_path = all(
+            decoded not in {".", ".."}
+            and not any(char in decoded for char in "/\\%")
+            and not any(ord(char) < 32 or ord(char) == 127 for char in decoded)
+            for decoded in (unquote(segment) for segment in segments)
+        )
+    if (parts and parts.scheme in {"http", "https"}
+            and parts.netloc.lower() in _NYT_HOSTS and valid_path
+            and not re.search(r"%(?![0-9a-fA-F]{2})", parts.path)
+            and not any(ord(char) < 32 or ord(char) == 127 for char in url)):
+        return urlunsplit(("https", "www.nytimes.com", parts.path, parts.query, ""))
+    raise Article2MdError(
+        "nyt_bpc requires a dated article URL on nytimes.com or www.nytimes.com"
+    )
+
+
+def _same_nyt_page(first, second):
+    """Identify one NYT article across www and tracking-query variants."""
+    try:
+        first, second = urlsplit(_nyt_url(first)), urlsplit(_nyt_url(second))
+    except (Article2MdError, TypeError, ValueError):
+        return False
+    return (
+        first.path.rstrip("/") == second.path.rstrip("/")
+        and (first.query == second.query or not first.query or not second.query)
+    )
+
+
 def _same_wsj_page(first, second):
     """Identify the same WSJ article across its section and /articles/ URLs."""
     first, second = urlsplit(first), urlsplit(second)
@@ -704,6 +753,46 @@ def _read_wsj(url, cancel_event):
         *_extraction_notes(result),
     ]
     return body, result["metadata"], source_url, notes
+
+
+def _read_nyt(url, cancel_event):
+    print("[article2md] nyt_bpc using headless Chromium", file=sys.stderr, flush=True)
+    rendered = _run_worker(
+        "article2md_nyt.py", {"url": _nyt_url(url)}, b"",
+        _MAX_FETCH_SECONDS, "NYT browser rendering", cancel_event,
+    )
+    if rendered.get("status") != "ok":
+        raise Article2MdError(
+            rendered.get("error") or "NYT browser could not render the article"
+        )
+    source_url = rendered.get("url")
+    content = rendered.get("html")
+    if (not _same_nyt_page(source_url, url)
+            or not isinstance(content, str) or not content):
+        raise Article2MdError("NYT browser returned an invalid article result")
+    html = content.encode("utf-8")
+    if len(html) > _MAX_RESPONSE_BYTES:
+        raise Article2MdError("NYT browser returned an article that is too large to read")
+    result = _extract_content(
+        html, source_url, _nyt_url(url), cancel_event,
+        content_type="text/html; charset=utf-8", nyt_direct=True,
+    )
+    if not result.get("metadata_verified"):
+        raise Article2MdError("the New York Times page did not verify the requested article")
+    if result.get("possible_preview"):
+        raise Article2MdError("the New York Times returned only a possible article preview")
+    body = (result.get("body") or "").strip()
+    if not body:
+        raise Article2MdError("the New York Times returned no readable article text")
+    return body, result["metadata"], source_url, [
+        "Vault used: nyt_bpc.",
+        f"Original article URL: {url}",
+        f"Read directly from The New York Times at {source_url}",
+        "The page was rendered in a fresh headless Chromium session using the "
+        "Googlebot user agent and NYT metering-script blocks identified by BPC.",
+        "Link and image URLs are extracted from the publisher's HTML.",
+        *_extraction_notes(rendered), *_extraction_notes(result),
+    ]
 
 
 def _read_ft_app(url, app_url, cancel_event):
@@ -979,8 +1068,10 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
     app_url = _ft_app_url(url) if vault == "ft_app" else None
     wsj_url = _wsj_url(url) if vault == "wsj_referrer" else None
     wapo_url = _wapo_url(url) if vault == "wapo_crawler" else None
-    validate_url(app_url or wsj_url or wapo_url or url,
-                 allow_local=allow_local and not (app_url or wsj_url or wapo_url))
+    nyt_url = _nyt_url(url) if vault == "nyt_bpc" else None
+    direct_url = app_url or wsj_url or wapo_url or nyt_url
+    validate_url(direct_url or url,
+                 allow_local=allow_local and not direct_url)
     if not _acquire_article_lock(cancel_event):
         raise Article2MdError(
             "another article request is running; this request could not acquire the article service"
@@ -993,6 +1084,8 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
             body, metadata, source_url, notes = _read_wsj(url, cancel_event)
         elif wapo_url:
             body, metadata, source_url, notes = _read_wapo(url, cancel_event)
+        elif nyt_url:
+            body, metadata, source_url, notes = _read_nyt(url, cancel_event)
         else:
             body, metadata, source_url, notes = _read_archive(url, cancel_event, snapshot)
         if len(body) > _MAX_BODY_CHARS:
@@ -1058,7 +1151,7 @@ def build_markdown(url, allow_local=False, vault=DEFAULT_VAULT, *,
         _check_cancelled(cancel_event)
         vault = _normalise_vault(vault)
         _validate_snapshot(snapshot, vault)
-        if vault not in {"ft_app", "wsj_referrer", "wapo_crawler"}:
+        if vault not in {"ft_app", "wsj_referrer", "wapo_crawler", "nyt_bpc"}:
             validate_url(url, allow_local=allow_local)
         article = fetch_article(url, vault, allow_local=allow_local, snapshot=snapshot)
         return to_md(article, requested_url=url)
