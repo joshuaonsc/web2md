@@ -546,10 +546,12 @@ back where the archive left it out.
 There is no completeness phrase (5.1). The program that picks the main text out
 of a page does not say what text it left behind, so the sentences of the page's
 `<article>` are looked up in the text it gave. The Retrieval Notes count the
-passages that are missing or cut and give the opening words of up to three. The
-lookup passes over headings, labels, lines of nothing but links, lines that
-are partly hidden from view and whatever the site sets beside or after the
-story, because a warning on a good page would teach the reader to ignore it.
+passages that are missing or cut and give the opening words of up to three. A
+list of links that a line of the text still leads into is named in a note of its
+own (5.19). The lookup of sentences passes over headings, labels, lines of
+nothing but links, lines that are partly hidden from view and whatever the site
+sets beside or after the story, because a warning on a good page would teach the
+reader to ignore it.
 After the last passage that came through, it stops where the page leaves the
 box that holds the story; a second column built like the first still belongs to
 it. A page without an `<article>` is not checked, nor is one whose `<article>`
@@ -614,9 +616,26 @@ back into a link before the rules for the end of the text run. The tags stay as
 they are, because `<div>`s made into paragraphs would cost the page its
 pictures (5.20). Bylines, rows of links, share buttons, offers to sign up and
 lists of the site's own stories are given no marks, and Trafilatura still drops
-them. It also drops a list of links to the site's own pages that belongs to the
-article, which can leave a heading in the middle of the text with nothing under
-it.
+them.
+
+A list of the site's own pages can belong to the article all the same: the
+documents a story rests on, or a reporter's earlier pieces. Trafilatura dropped
+most of those lists too, and left the line above with nothing under it. That
+line now decides. A sentence that ends in a colon or points at a list ("Here are
+the letters.") keeps the list after it, if the sentence is set as the story's
+paragraphs are. A heading can as well be the label of a box, so it is asked for
+more. The story has to stand before it and go on after its list. The two may not
+share a box of their own, unless other parts of the story have boxes like it,
+and the links have to read as titles. A list with no such line above it still
+goes, and so does one under the wording a site uses for its other stories, one
+with pictures or summaries in it, and a row of links to sections, authors or
+parts of the page.
+
+The rule for the end of the text would take a short sentence there along with
+its list. The list alone is given up in that place, so the sentence stays.
+Where the text keeps a heading or a sentence whose list is gone, the Retrieval
+Notes name the list. They stay silent about a list under a label of the site's
+own.
 
 A review of this step found that the marks could do what they were there to
 prevent. A long link in a sentence can be all that keeps Trafilatura from taking
@@ -1058,8 +1077,12 @@ Live pages are loaded sparingly and one at a time.
   tells us about those copies alone. A check page
   is known by its wording, and one in other words comes back as a few words
   that the Retrieval Notes call very short. Text left out of an article is noted
-  when it reads as a sentence. A lost heading, label or list of links is not, and
-  neither is anything on a page without an `<article>` (5.18). A picture that
+  when it reads as a sentence, and a list of links when the line that leads into
+  it is still in the text. A lost heading or label is not noted, and neither is
+  anything on a page without an `<article>` (5.18). A heading whose list closes
+  the article goes with it, and nothing says so. A list of the site's other
+  stories stays where the site sets it in the run of the story under a heading
+  that sounds like the author's (5.19). A picture that
   stands apart from the text is named only when it has a caption (5.20). What a
   site sets after its article is recognised by its shape, and a shape no trial
   has shown stays in the text (5.19).
