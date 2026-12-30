@@ -325,21 +325,22 @@ def _append_completeness(notes, post, comments, state, expand_deep):
     gone = state.get("branches_gone", 0)
     if gone:
         notes.append(
-            f"{_plural(gone, "'continue this thread' page")} had nothing on "
-            f"{'it' if gone == 1 else 'them'}: the comment was deleted or removed, "
-            "and Reddit no longer shows any replies there."
+            f"{_plural(gone, "'continue this thread' page")} brought no "
+            "replies: the comment was deleted or removed, and Reddit no longer "
+            "shows any there."
         )
 
     asked_for = state.get("whole_thread")
     if asked_for:
-        removed = any(
-            (c.get("name") or "").lower() == f"t1_{asked_for}" and _is_placeholder(c)
-            for c in comments
-        )
+        itself = [
+            c for c in comments if (c.get("name") or "").lower() == f"t1_{asked_for}"
+        ]
+        about = "" if itself else " That comment is not among those captured."
+        if any(map(_is_placeholder, itself)):
+            about = " That comment was deleted or removed."
         notes.append(
-            "The address is one comment's own page, and Reddit showed the whole "
-            "thread there, so this result is the whole thread."
-            + (" That comment was deleted or removed." if removed else "")
+            "The address is one comment's own page, but Reddit showed the thread "
+            f"there, so the count is the thread's.{about}"
         )
 
     media = _media_note(post, comments)

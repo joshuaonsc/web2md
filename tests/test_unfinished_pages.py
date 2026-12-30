@@ -10,11 +10,13 @@ import reddit2md
 import reddit2md_continuation as continuation
 import reddit2md_settings as settings
 from reddit2md_playwright import _append_coverage_note, _failure_kind
-from test_fake_reddit import BASE, comment, page, scrape, site
+from test_fake_reddit import BASE, comment, loader, page, scrape, site
 
 COMPLETE = "all expansion controls exhausted"
 TITLE = f"{BASE}/title/"
 FEED = "/svc/shreddit/more-comments/test/t3_p1"
+GONE = ("1 'continue this thread' page brought no replies: the comment was deleted "
+        "or removed, and Reddit no longer shows any there.")
 
 # A loader the way Reddit's own works: it asks for its comments, and stays where
 # it is if they are not sent.
@@ -253,9 +255,7 @@ def test_the_empty_page_of_a_removed_comment_leaves_the_result_complete(short_wa
     pages[f"{BASE}/comment/c/"] = page(feed_of("c"))
     md, log, requested = scrape(pages)
     assert COMPLETE in md and "Pages not loaded" not in md
-    assert ("1 'continue this thread' page had nothing on it: the comment was "
-            "deleted or removed, and Reddit no longer shows any replies there."
-            ) in notes_of(md)
+    assert GONE in notes_of(md)
     assert "is empty, for a deleted or removed comment" in log
 
 
@@ -283,8 +283,9 @@ def test_the_address_of_a_removed_comment_says_that_nothing_is_shown_there(short
 
 
 def test_an_address_whose_comment_is_gone_fails_instead_of_giving_others():
+    # What is on the page hangs on a comment that is not, so it cannot be placed.
     with pytest.raises(reddit2md.Reddit2MdError) as failure:
-        scrape({f"{BASE}/comment/zzz/": page(comment("q", "t3_p1", 0, replies_link=None))},
+        scrape({f"{BASE}/comment/zzz/": page(comment("q", "t1_zz", 0, replies_link=None))},
                start=f"https://www.reddit.com{BASE}/comment/zzz/")
     assert "the page does not show the comment it is for (it shows 1 other comment(s))" in str(
         failure.value)
@@ -315,18 +316,32 @@ def test_every_new_reason_still_gives_exactly_one_marker():
 
 # --- a comment's own page that shows the whole thread -------------------------- #
 
-REMOVED = f"{BASE}/comment/c/"
+OWN = f"{BASE}/comment/c/"
+AT_C = f"https://www.reddit.com{OWN}"
+THREAD_THERE = ("- The address is one comment's own page, but Reddit showed the thread "
+                "there, so the count is the thread's.")
 
 
-def gone(html, cid="c"):
-    return html.replace(f"<p>body of {cid}</p>", "<p>Comment removed by moderator</p>")
+def removed(html, *names):
+    for name in names:
+        assert f"<p>body of {name}</p>" in html
+        html = html.replace(f"<p>body of {name}</p>", "<p>Comment removed by moderator</p>")
+    return html
+
+
+def lone(name, parent, depth=0, *inside):
+    return comment(name, parent, depth, *inside, replies_link=None)
+
+
+def dead_loader():
+    return ('<div><faceplate-partial loading="action" data-dead '
+            f'src="{FEED}"><button>3 more replies</button></faceplate-partial></div>')
 
 
 @pytest.fixture(scope="module")
 def whole_thread_run():
-    pages = site()
-    pages[REMOVED] = gone(pages[TITLE])  # Reddit shows the thread there
-    return scrape(pages, start=f"https://www.reddit.com{REMOVED}")
+    # Reddit shows the whole thread at the address of a removed comment.
+    return scrape({OWN: removed(site()[TITLE], "c")}, start=AT_C)
 
 
 def test_a_whole_thread_at_a_comments_address_is_not_called_a_branch(whole_thread_run):
@@ -334,42 +349,106 @@ def test_a_whole_thread_at_a_comments_address_is_not_called_a_branch(whole_threa
     for body in ("body of a", "body of b", "body of d", "loaded e1", "body of f"):
         assert body in md
     assert "one branch of the thread" not in md and "this branch only" not in md
-    assert ("- The address is one comment's own page, and Reddit showed the whole "
-            "thread there, so this result is the whole thread. That comment was "
-            "deleted or removed.\n") in notes_of(md)
+    assert f"{THREAD_THERE} That comment was deleted or removed.\n" in notes_of(md)
 
 
 def test_a_whole_thread_at_a_comments_address_is_counted_as_a_thread(whole_thread_run):
     md, log, requested = whole_thread_run
-    assert f"{md.count('- **u/')} comments captured of 12 reported" in notes_of(md)
-    # A thread that comes back with a third of its comments has a gap to tell.
-    pages = {REMOVED: gone(site()[TITLE].replace('comment-count="12"', 'comment-count="60"'))}
-    md, log, requested = scrape(pages, start=f"https://www.reddit.com{REMOVED}")
-    assert "of 60 reported" in notes_of(md) and "-comment gap" in notes_of(md)
+    assert "8 comments captured of 12 reported" in notes_of(md)
+    assert "4-comment gap" in notes_of(md)
+
+
+def test_the_link_under_the_removed_comment_itself_is_tried(whole_thread_run):
+    # It leads to the address that is open, which showed the thread and not
+    # the replies the link promises.
+    md, log, requested = whole_thread_run
+    assert requested == [OWN, OWN]
+    assert GONE in notes_of(md) and COMPLETE in md
 
 
 def test_a_comment_that_is_still_there_is_not_called_removed():
-    pages = site()
-    pages[REMOVED] = pages[TITLE]
-    md, log, requested = scrape(pages, start=f"https://www.reddit.com{REMOVED}")
-    assert "so this result is the whole thread.\n" in notes_of(md)
-    assert "That comment was" not in md
+    pages = {OWN: removed(site()[TITLE], "d")}
+    md, log, requested = scrape(pages, start=AT_C)
+    assert f"{THREAD_THERE}\n" in notes_of(md)
+    assert "That comment" not in md
+
+
+def test_a_thread_without_the_comment_asked_for_is_still_the_thread():
+    address = f"{BASE}/comment/zzz/"
+    md, log, requested = scrape({address: page(lone("q", "t3_p1"), count=1)},
+                                start=f"https://www.reddit.com{address}")
+    assert f"{THREAD_THERE} That comment is not among those captured.\n" in notes_of(md)
+    assert "1 comments captured of 1 reported" in notes_of(md) and "body of q" in md
 
 
 @pytest.mark.parametrize("wide", [True, False])
 def test_a_dead_loader_counts_when_the_page_shows_the_whole_thread(wide):
     # On a page that is one branch the same loader is no part of what was asked.
-    pages = {REMOVED: gone(site()[TITLE]).replace("</body>", feed_loader() + "</body>")}
-    md, log, requested = scrape(pages, status={FEED: 503}, wide=wide,
-                                start=f"https://www.reddit.com{REMOVED}")
+    pages = {OWN: removed(site()[TITLE], "c").replace("</body>", feed_loader() + "</body>")}
+    md, log, requested = scrape(pages, status={FEED: 503}, wide=wide, start=AT_C)
     assert "expansion incomplete (" in md and COMPLETE not in md
     assert ("1 control(s) that load more comments never loaded them" if wide else
             "1 'load more comments' control(s) left unclicked") in md
 
 
-def test_a_page_with_the_comments_above_it_is_still_a_branch():
-    pages = {REMOVED: page(comment("a", "t3_p1", 0, comment("b", "t1_a", 1, comment(
-        "c", "t1_b", 2, comment("c1", "t1_c", 3, replies_link=None)))))}
-    md, log, requested = scrape(pages, start=f"https://www.reddit.com{REMOVED}?context=3")
+def test_the_comments_own_page_is_tried_when_its_loader_fails_beside_the_thread():
+    behind_title = f"{TITLE}c/"
+    pages = {behind_title: page(lone("c", "t3_p1", 0, dead_loader()), lone("d", "t3_p1"),
+                                count=3),
+             OWN: page(lone("c", "t3_p1", 0, lone("c1", "t1_c", 1)), count=3)}
+    md, log, requested = scrape(pages, start=f"https://www.reddit.com{behind_title}")
+    assert requested == [behind_title, OWN]
+    assert THREAD_THERE in md and "body of c1" in md and COMPLETE in md
+
+
+# --- a comment's own page is one branch, whatever a click brings --------------- #
+
+@pytest.mark.parametrize("deep, wide", [(True, True), (True, False), (False, False)])
+def test_a_page_with_the_comments_above_it_is_still_a_branch(deep, wide):
+    # The loader under `a` brings replies beside the one asked for.
+    chain = lone("b", "t1_a", 1, lone("c", "t1_b", 2, lone("c1", "t1_c", 3)))
+    pages = {OWN: page(lone("a", "t3_p1", 0, chain, loader("s1,s2")), count=994)}
+    md, log, requested = scrape(pages, start=f"{AT_C}?context=3", deep=deep, wide=wide)
+    assert requested == [OWN]
     assert "4 comments captured from one branch of the thread" in notes_of(md)
-    assert "the whole thread." not in notes_of(md)
+    assert "loaded s1" not in md and THREAD_THERE not in md
+
+
+def test_a_link_under_a_comment_above_is_not_followed():
+    # It would bring every reply to that comment.
+    chain = lone("b", "t1_a", 1, lone("c", "t1_b", 2, comment(
+        "c1", "t1_c", 3, replies_link="cutoff")))
+    pages = {OWN: page(lone("a", "t3_p1", 0, chain, dead_loader())),
+             f"{BASE}/comment/c1/": page(lone("c1", "t1_c", 0, lone("c2", "t1_c1", 1)))}
+    md, log, requested = scrape(pages, start=f"{AT_C}?context=3")
+    assert requested == [OWN, f"{BASE}/comment/c1/"]
+    assert "5 comments captured from one branch" in notes_of(md) and COMPLETE in md
+
+
+def test_the_rest_of_the_thread_is_left_out_of_a_branch():
+    pages = {OWN: page(lone("c", "t1_b", 0, lone("c1", "t1_c", 1))).replace(
+        "</body>", feed_loader() + "</body>"), FEED: "ok"}
+    md, log, requested = scrape(pages, start=AT_C)
+    assert "2 comments captured from one branch of the thread" in notes_of(md)
+    assert "came with the feed" not in md and "this branch only" in md
+
+
+@pytest.mark.parametrize("reply", [None, "g1"])
+def test_a_removed_comments_page_does_not_bring_the_thread_into_a_branch(reply):
+    # The scrape is of c. Under it is g, which was removed, and whose own page
+    # shows the whole thread: r above c, others beside it, and cut-offs there.
+    under_g = [lone(reply, "t1_g", 3)] if reply else []
+    thread = page(
+        lone("r", "t3_p1", 0, lone("c", "t1_r", 1, lone("g", "t1_c", 2, *under_g))),
+        comment("o", "t3_p1", 0, replies_link="cutoff"), count=300)
+    pages = {
+        OWN: removed(page(lone("c", "t1_r", 0, comment(
+            "g", "t1_c", 1, replies_link="cutoff")), count=300), "g"),
+        f"{BASE}/comment/g/": removed(thread, "g"),
+    }
+    md, log, requested = scrape(pages, start=AT_C)
+    assert requested == [OWN, f"{BASE}/comment/g/"]
+    captured = 3 if reply else 2
+    assert f"{captured} comments captured from one branch of the thread" in notes_of(md)
+    assert "body of o" not in md and "body of r" not in md
+    assert (GONE in md) == (not reply) and ("body of g1" in md) == bool(reply)

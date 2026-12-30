@@ -23,6 +23,7 @@ from reddit2md_coverage import (
     _log,
     _report,
 )
+from reddit2md_listing import _around, _comment_in, _without
 from reddit2md_page_js import _DEEPLINKS_JS
 
 
@@ -80,6 +81,25 @@ def _anon_key(c):
     )
 
 
+def _inside(links, state):
+    """The links a scrape of one branch has a use for; all of them otherwise."""
+    outside = state.get("outside") or ()
+    return [link for link in links if f"t1_{_comment_in(link)}" not in outside]
+
+
+def _is_gone(name, comments):
+    """Whether the comment was captured as one that was deleted or removed."""
+    return any(c.get("name") == name and _is_placeholder(c) for c in comments)
+
+
+def _came_without_replies(found, focus):
+    """Whether a page shows the whole thread and no reply to the comment it is for."""
+    focus = focus.lower()
+    return bool(_around(found, focus[len("t1_"):])[1]) and not any(
+        (c.get("parent_id") or "").lower() == focus for c in found
+    )
+
+
 class ContinuationWalk:
     """The part of PlaywrightFetcher that follows continuation pages.
 
@@ -115,10 +135,13 @@ class ContinuationWalk:
         # comments, so a later page adds only the copies beyond what an earlier
         # page already supplied.
         anon_seen = Counter(_anon_key(c) for c in comments if not c.get("name"))
-        visited = {urlparse(main_url).path}
+        # The page already open is not asked for again. If it was one comment's
+        # and showed the whole thread, the link under that comment is still to
+        # be tried: it can lead to the comment's page after all.
+        visited = set() if state.get("whole_thread") else {urlparse(main_url).path}
         # Two queues, cutoffs first: see _DEEPLINKS_JS for why they differ.
         cutoffs, shown, skipped = await _continuation_links(page, state)
-        first, later = list(cutoffs), list(shown)
+        first, later = _inside(cutoffs, state), _inside(shown, state)
         _log(
             f"[deeplink] main page: {len(first)} cutoff page(s) and "
             f"{len(later)} partly shown thread(s) to load"
@@ -195,10 +218,7 @@ class ContinuationWalk:
                 # pass unrecorded either: why it failed is what tells a slow
                 # page from Reddit refusing to serve this address.
                 kind = _failure_kind(str(e))
-                if kind == _NOTHING_SHOWN and any(
-                    c.get("name") == scope["focus"] and _is_placeholder(c)
-                    for c in comments
-                ):
+                if kind == _NOTHING_SHOWN and _is_gone(scope["focus"], comments):
                     # The comment is gone and so is everything under it. There
                     # is nothing left to load, now or in a re-run. The same
                     # page for a comment that still has its words is a failure.
@@ -232,7 +252,16 @@ class ContinuationWalk:
                 state.pop("expand_scope", None)
             had = len(comments)
             page_anon = Counter()
-            for c in scraped.get("comments", []):
+            found = scraped.get("comments", [])
+            if _is_gone(scope["focus"], comments) and _came_without_replies(
+                found, scope["focus"]
+            ):
+                state["branches_gone"] = state.get("branches_gone", 0) + 1
+            if state.get("branch"):
+                above, beside = _around(found, state["branch"])
+                found = _without(found, above | beside)
+                state["outside"] = state.get("outside", set()) | above | beside
+            for c in found:
                 tid = c.get("name")
                 if tid:
                     if tid in seen:
@@ -249,8 +278,8 @@ class ContinuationWalk:
             more_cutoffs, more_shown, _ = await _continuation_links(page, state, scope)
             queued = {urlparse(q).path for q in first + later}
             added = 0
-            for found, queue in ((more_cutoffs, first), (more_shown, later)):
-                for nxt in found:
+            for links, queue in ((more_cutoffs, first), (more_shown, later)):
+                for nxt in _inside(links, state):
                     nxt_path = urlparse(nxt).path
                     if nxt_path not in visited and nxt_path not in queued:
                         queue.append(nxt)

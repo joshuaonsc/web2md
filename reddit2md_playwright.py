@@ -41,10 +41,11 @@ from reddit2md_continuation import ContinuationWalk, _continuation_links
 from reddit2md_coverage import _add_reason, _append_coverage_note, _log, _report
 from reddit2md_expand import ExpansionPasses
 from reddit2md_listing import (
+    _around,
     _build_listing,
     _comment_in,
-    _shows_whole_thread,
     _thread_id,
+    _without,
 )
 from reddit2md_page_js import _EXTRACT_JS
 
@@ -284,16 +285,20 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             )
         # An address that is one comment's own page gives that comment and the
         # replies under it: one branch, to be reported as one, not as a thread
-        # that came back nearly empty. Unless the page shows the whole thread,
+        # that came back nearly empty. Unless the page showed the whole thread,
         # which is then what the result has to be called and counted against.
         branch = _comment_in(resolved_url)
-        if branch and _shows_whole_thread(comments, branch):
-            state["whole_thread"] = branch
+        if branch and state.get("whole_thread"):
             _log("[main] the address is one comment's own page, and it shows "
                  "the whole thread")
         elif branch:
             state["branch"] = branch
             post["branch"] = branch
+            # A click there can bring other parts of the thread as well. They
+            # were not asked for, and nor are the pages their links lead to.
+            above, beside = _around(comments, branch)
+            comments = _without(comments, beside)
+            state["outside"] = above | beside
 
         # 2. Follow "continue this thread" deep-links (depth expansion). Once a
         # reply chain passes Reddit's depth cutoff, the rest of the subtree lives
@@ -414,14 +419,26 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         # A comment's own page has to show that comment. If it does not, the
         # comments on it are some others, and taking them for the replies asked
         # for would be a wrong result that reads as a complete one.
-        names = [(c.get("name") or "").lower() for c in scraped.get("comments") or []]
+        shown = scraped.get("comments") or []
+        names = [(c.get("name") or "").lower() for c in shown]
         wanted = _comment_in(url if light else state.get("landed_on") or url)
+        if wanted and not light:
+            # Reddit shows the whole thread at the address of a removed comment
+            # (seen 2026-12-30). Told by a comment beside the one asked for that
+            # was there before anything was clicked.
+            beside = _around(shown, wanted)[1]
+            first = state.get("shown_at_first")
+            if beside and (not first or beside & first):
+                state["whole_thread"] = wanted
         # Replies to it are what a continuation page is opened for, and enough.
         replies = light and any(
             (c.get("parent_id") or "").lower() == f"t1_{wanted}"
-            for c in scraped.get("comments") or []
+            for c in shown
         )
-        if wanted and "t1_" + wanted not in names and "" not in names and not replies:
+        others = not light and state.get("whole_thread")
+        if wanted and "t1_" + wanted not in names and "" not in names and not (
+            replies or others
+        ):
             if not names and "t1_" + wanted in (scraped.get("feeds") or []):
                 # Not a page that fell short: its feed came, and it is empty.
                 raise Reddit2MdError(

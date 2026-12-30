@@ -3,7 +3,7 @@ which is what makes the deep-link subtree merge correct."""
 
 import pytest
 
-from reddit2md_playwright import _build_listing, _shows_whole_thread
+from reddit2md_playwright import _around, _build_listing, _without
 
 URL = "https://www.reddit.com/r/python/comments/abc/slug/"
 POST = {"id": "abc", "subreddit": "python", "title": "T", "author": "op",
@@ -103,20 +103,39 @@ ONE_BRANCH = [
     _on_page(("t1_c", "t1_b"), ("t1_x", "t1_gone")),
     _on_page(("t1_c", "t1_b"), ("t1_x", "t1_y"), ("t1_y", "t1_x")),
     _on_page(("t1_c", "t1_c")),
+    # The comment itself came without its id, on a page with those above it.
+    _on_page(("t1_a", ""), ("t1_b", "t1_a"), ("", "t1_b"), ("t1_d", "t1_c")),
 ]
 
 
 @pytest.mark.parametrize("comments", ONE_BRANCH)
 def test_a_page_with_only_what_belongs_to_the_comment_is_one_branch(comments):
-    assert not _shows_whole_thread(comments, "c")
+    assert _around(comments, "c")[1] == set()
+    assert _without(comments, _around(comments, "c")[1]) == comments
 
 
-@pytest.mark.parametrize("comments", [
-    _on_page(("t1_c", ""), ("t1_x", "")),
-    _on_page(("t1_x", "t3_p1"), ("t1_a", "t3_p1"), ("t1_c", "t1_a")),
+@pytest.mark.parametrize("comments, above, beside", [
+    (_on_page(("t1_c", ""), ("t1_x", ""), ("t1_y", "t1_x")), set(), {"t1_x", "t1_y"}),
+    (_on_page(("t1_x", "t3_p1"), ("t1_a", "t3_p1"), ("t1_c", "t1_a"), ("t1_d", "t1_c")),
+     {"t1_a"}, {"t1_x"}),
     # One top-level comment, and a second reply beside the one asked for.
-    _on_page(("t1_a", ""), ("t1_c", "t1_a"), ("t1_x", "t1_a")),
-    _on_page(("T1_C", ""), ("t1_x", "")),
+    (_on_page(("t1_a", ""), ("t1_c", "t1_a"), ("t1_x", "t1_a")), {"t1_a"}, {"t1_x"}),
+    (_on_page(("T1_C", ""), ("t1_x", "")), set(), {"t1_x"}),
+    # The comment is not there at all.
+    (_on_page(("t1_x", ""), ("t1_y", "t1_x")), set(), {"t1_x", "t1_y"}),
 ])
-def test_a_page_with_comments_beside_it_is_the_whole_thread(comments):
-    assert _shows_whole_thread(comments, "c")
+def test_the_comments_beside_a_branch_are_told_apart(comments, above, beside):
+    assert _around(comments, "c") == (above, beside)
+    kept = {c["name"].lower() for c in _without(comments, beside)}
+    assert kept == {c["name"].lower() for c in comments} - beside
+
+
+def test_a_reply_without_an_id_goes_with_the_comment_it_hangs_under():
+    comments = _on_page(("t1_c", ""), ("", "t1_c"), ("t1_x", ""), (None, "t1_x"))
+    assert _without(comments, {"t1_x"}) == comments[:2]
+
+
+def test_long_chains_and_loops_are_followed_once():
+    chain = _on_page(*((f"t1_{i}", f"t1_{i - 1}" if i else "") for i in range(20000)))
+    assert _around(chain, "19999") == ({f"t1_{i}" for i in range(19999)}, set())
+    assert _around(_on_page(("t1_c", "t1_b"), ("t1_b", "t1_c")), "c")[1] == set()
