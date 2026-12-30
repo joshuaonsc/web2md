@@ -1,5 +1,7 @@
 import asyncio
+import concurrent.futures
 import contextvars
+import functools
 import hmac
 import io
 import os
@@ -414,6 +416,10 @@ async def reddit_to_markdown(
 
 _ARTICLE_TITLE = "Article to Markdown"
 _ARTICLE_MAX_RESULT_CHARS = article2md._MAX_TOOL_RESULT_CHARS
+# A call holds its thread while it waits in line. In the pool that the rest of
+# the server shares (12 threads on an 8-core machine) the waiting calls could
+# take every one, and the next call's 100 seconds would not have begun.
+_ARTICLE_THREADS = concurrent.futures.ThreadPoolExecutor(64, "article")
 _ARTICLE_VAULT = Literal[article2md.SUPPORTED_VAULTS]
 
 
@@ -457,8 +463,8 @@ async def article_to_markdown(
     All copies share a 90-second network budget. Archive requests have 5-second
     connect and 15-second read timeouts. One blocking read may extend the
     budget by that read timeout. Extraction of at most 8 MiB runs in an isolated
-    worker capped at 15 seconds. The lock wait is capped at 10 seconds, for
-    about 130 seconds plus result delivery. The complete response is capped at
+    worker capped at 15 seconds. The lock wait is capped at 100 seconds, for
+    about 220 seconds plus result delivery. The complete response is capped at
     145,000 characters.
     """
     began = time.monotonic()
@@ -470,12 +476,17 @@ async def article_to_markdown(
     try:
         with _capture_log(stderr_capture):
             # Article retrieval is blocking; keep it off the event loop.
-            _, md = await asyncio.to_thread(
-                article2md.build_markdown,
-                url,
-                vault=vault,
-                snapshot=snapshot,
-                cancel_event=cancel_event,
+            # The copied context carries the call's own log along.
+            _, md = await asyncio.get_running_loop().run_in_executor(
+                _ARTICLE_THREADS,
+                functools.partial(
+                    contextvars.copy_context().run,
+                    article2md.build_markdown,
+                    url,
+                    vault=vault,
+                    snapshot=snapshot,
+                    cancel_event=cancel_event,
+                ),
             )
         result, size = _with_log(md, stderr_capture.getvalue())
         for _ in range(3):

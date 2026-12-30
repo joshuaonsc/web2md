@@ -59,6 +59,9 @@ _MAX_RESPONSE_BYTES = _limits.MAX_ARCHIVE_HTML_BYTES
 _MAX_BODY_CHARS = _limits.MAX_BODY_CHARS
 _MAX_TOOL_RESULT_CHARS = _limits.MAX_TOOL_RESULT_CHARS
 _ARTICLE_LOCK = threading.Lock()
+# The calls waiting for that lock, in the order they came.
+_WAITING_CALLS = []
+_WAITING_LOCK = threading.Lock()
 _CANCEL_EVENT = contextvars.ContextVar("article2md_cancel_event", default=None)
 _EXTRACTOR_LOCK = threading.Lock()
 _ACTIVE_EXTRACTORS = set()
@@ -377,14 +380,35 @@ def _check_cancelled(cancel_event):
 
 
 def _acquire_article_lock(cancel_event):
+    """Wait in line for the article lock. False when the wait runs out.
+
+    A lock wakes the threads waiting for it in no set order, so each call takes
+    a place in line and only the first in line tries the lock. A call that is
+    cancelled or has waited long enough gives its place up on the way out.
+    """
+    place = object()
     deadline = time.monotonic() + _LOCK_WAIT_SECONDS
-    while True:
-        _check_cancelled(cancel_event)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        if _ARTICLE_LOCK.acquire(timeout=min(0.1, remaining)):
-            return True
+    with _WAITING_LOCK:
+        _WAITING_CALLS.append(place)
+    try:
+        while True:
+            _check_cancelled(cancel_event)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            pause = min(0.1, remaining)
+            with _WAITING_LOCK:
+                first = _WAITING_CALLS[0] is place
+            if first:
+                if _ARTICLE_LOCK.acquire(timeout=pause):
+                    return True
+            elif cancel_event is None:
+                time.sleep(pause)
+            else:
+                cancel_event.wait(pause)
+    finally:
+        with _WAITING_LOCK:
+            _WAITING_CALLS.remove(place)
 
 
 def _terminate_extractor(process):
@@ -1074,7 +1098,9 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
                  allow_local=allow_local and not direct_url)
     if not _acquire_article_lock(cancel_event):
         raise Article2MdError(
-            "another article request is running; this request could not acquire the article service"
+            "another article request is running and this one waited "
+            f"{_LOCK_WAIT_SECONDS:g} seconds for its turn. Nothing was fetched. "
+            "Repeat the call once the other one has finished"
         )
     try:
         _check_cancelled(cancel_event)
