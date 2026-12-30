@@ -642,6 +642,9 @@ def test_failure_kinds(message, kind):
       "deeplink_failures": {"HTTP 429": 1}}, "do not re-run right away"),
     ({"reasons": [], "deeplink_failed": 1,
       "deeplink_failures": {"bot-detection block": 1}}, "do not re-run right away"),
+    # The hard stop cut off the last page of the walk.
+    ({"reasons": [], "deeplink_failed": 1, "deeplink_failures": {"ran out of time": 1}},
+     "A re-run starts from the beginning"),
     ({"reasons": ["hit the 210s time budget"], "deeplink_unvisited": 4},
      "hit the 210s time budget; 4 'continue this thread' page(s) left unvisited"),
 ])

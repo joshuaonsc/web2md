@@ -330,10 +330,10 @@ def _append_completeness(notes, post, comments, state, expand_deep):
 
     gone = state.get("branches_gone", 0)
     if gone:
+        pages = _plural(gone, "'continue this thread' page")
         notes.append(
-            f"{_plural(gone, "'continue this thread' page")} brought no "
-            "replies: the comment was deleted or removed, and Reddit no longer "
-            "shows any there."
+            f"{pages} brought no replies: the comment was deleted or removed, "
+            "and Reddit no longer shows any there."
         )
 
     asked_for = state.get("whole_thread")
@@ -418,7 +418,9 @@ def _append_completeness(notes, post, comments, state, expand_deep):
         # Reddit refused pages to is how a temporary block becomes a longer one.
         kinds = state.get("deeplink_failures") or {}
         refused = _loader_refusal(state) or any(k in _REFUSALS for k in kinds)
-        out_of_time = any("time budget" in r for r in reasons)
+        # The last page of the walk can be cut off by the hard stop without
+        # any reason naming the budget.
+        out_of_time = "ran out of time" in kinds or any("time budget" in r for r in reasons)
         if refused:
             advice = ("Reddit refused some pages, so do not re-run right away; "
                       "that can lengthen a block.")

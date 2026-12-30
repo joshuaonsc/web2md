@@ -95,7 +95,7 @@ def test_a_call_that_waits_has_the_wait_counted_from_its_arrival(quick):
 
     called_at, _ = _fetch_behind_another_scrape(
         _fetcher(seen), 0.05, max_runtime=210, on_progress=on_progress)
-    assert seen["waited"] >= 0.05
+    assert seen["waited"] >= 0.04  # the two clocks do not start together
     # The clock handed on is the arrival time, not the time the browser came free.
     assert abs(seen["arrived"] - called_at) < 0.02
     assert progress == ["waiting for another scrape to finish"]
@@ -133,7 +133,7 @@ def test_a_call_with_enough_left_goes_ahead(quick):
 def test_a_wait_never_fails_a_call_that_has_no_time_budget(quick):
     seen = {}
     _fetch_behind_another_scrape(_fetcher(seen), 0.2, max_runtime=None)
-    assert seen["max_runtime"] is None and seen["waited"] >= 0.2
+    assert seen["max_runtime"] is None and seen["waited"] >= 0.19
 
 
 def test_a_small_budget_alone_is_not_mistaken_for_a_busy_server(quick):
