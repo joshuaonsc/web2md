@@ -988,6 +988,33 @@ def test_a_date_after_the_quote_of_a_check_page_is_a_sign_too(words, kind):
 
 
 @EVERY_LANGUAGE
+@pytest.mark.parametrize("kind", ["check", "block"])
+@pytest.mark.parametrize("sign", ["byline", "date", "time"])
+def test_a_sign_above_the_headline_spares_a_story_that_quotes_a_check_page(words, kind, sign):
+    page = _page(
+        f"{words['goes_on']} | {SITE}",
+        f"{_signs(words)[sign]}<h1>{words['goes_on']}</h1><p>„{words[kind][1]}“</p>",
+    )
+
+    assert _outcome(page) == ("ok", None)
+    assert _outcome(page.replace(_signs(words)[sign].encode(), b""))[0] != "ok"
+
+
+@pytest.mark.parametrize("title, text", [
+    ("Fehler 404 | Web-Glossar", "Der Fehler 404 ist ein Statuscode. Er sagt, dass der Server die "
+     "angeforderte Seite nicht kennt."),
+    ("Erreur HTTP 403 — L’Encyclopédie d’exemple", "HTTP 403 est un code d’erreur qui signifie que "
+     "l’accès à la ressource demandée est refusé par le serveur."),
+    ("404エラー | 用語集", "404エラーとは、指定されたページがサーバーにないことを示すコードです。"),
+    ("404错误 | 网络词典", "404错误表示服务器找不到您请求的页面。常见原因是链接过期。"),
+], ids=["german", "french", "japanese", "chinese"])
+def test_a_glossary_s_entry_on_an_error_comes_through(title, text):
+    headline = re.split(r" [|—] ", title)[0]
+
+    assert _outcome(_page(title, f"<h1>{headline}</h1><p>{text}</p>")) == ("ok", None)
+
+
+@EVERY_LANGUAGE
 def test_a_headline_that_goes_on_is_never_a_notice_s_title(words):
     page = _page(words["goes_on"], f"<h1>404</h1><p>{words['error']}</p>")
 

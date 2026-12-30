@@ -474,14 +474,15 @@ about such checks can carry the wording in its headline, and the word
 "challenge" in a form or in a link's address, and a made-up page of that kind
 failed as a check page. The rules now apply to short pages only, and a link's
 address no longer counts as a check's markup. A page with more than 300 words
-outside its links is an article too, whatever it quotes. A shorter English
-story that quotes two of the phrases still fails. A byline or a date does not
-spare it, because a check page can name the company that runs the check, or
-stand under the site's name and the day's date. A check page in wording the
-tool does not know still comes back as a few words. A text under 300
-characters gets a line in the Retrieval Notes that calls it very short.
-Section 5.24 says which other languages the tool knows such wording in, and
-how the rules differ there.
+outside its links is an article too, whatever it quotes. A check page with the
+whole text of a consent dialog in its markup would come through by that rule.
+No trial has met one. A shorter English story that quotes two of the phrases
+still fails. A byline or a date does not spare it, because a check page can
+name the company that runs the check, or stand under the site's name and the
+day's date. A check page in wording the tool does not know still comes back as
+a few words. A text under 300 characters gets a line in the Retrieval Notes
+that calls it very short. Section 5.24 says which other languages the tool
+knows such wording in, and how the rules differ there.
 
 Both check pages stood inside a copy: the archive had saved what the site
 showed it. The failure read "archive.is returned a human-check page", and the
@@ -819,18 +820,25 @@ English pages are read by this second set too when the first finds nothing.
 The second set spares a page for the signs an article has in any of the
 languages, closely below its headline. The tool looks for "Von" or "Par" before
 a name, for a reporter's title in Korean, for an agency's name in a dateline,
-and for a date in words or numbers. A date does not count with a time in UTC,
-below a heading that only gives the site's name, or after a line that speaks as
-an error or consent page does. Servers, mastheads and lists of other stories show dates as
-well. The rules for English do not ask for these signs. A masthead's date would
-let an English error page through, and so would a topic's link such as "Di
-Maria", which reads as an Italian byline.
+and for a date in words or numbers. On an error page or a request for consent a
+date does not count with a time in UTC, below a heading that only gives the
+site's name, or after a line that speaks as such a page does. Servers,
+mastheads and lists of other stories show dates as well. A story about a false
+check page quotes the very phrases of one, and some papers print the date above
+the headline. For a check page or a block page the tool therefore looks from
+the top of the page too, and any date or byline there spares it. The rules for
+English do not ask for these signs. A masthead's date would let an English
+error page through, and so would a topic's link such as "Di Maria", which reads
+as an Italian byline.
 
 A saved copy keeps the language a page declares. The tool does not use it,
-because the phrases are counted within one language and show by themselves which
-one it is. A page still comes through as an article when the tool does not know
-its wording or its language. A short story without a byline or a date can fail
-if its headline is an error page's title and it quotes one of the phrases.
+because the phrases are counted within one language and show by themselves
+which one it is. A page still comes through as an article when the tool does
+not know its wording or its language. A short story without a byline or a date
+can fail if its headline is an error page's title and it quotes one of the
+phrases, or if it quotes two phrases of a check page or a block page. A
+glossary's entry on an error is spared, because its sentences go on after the
+error's number: "Der Fehler 404 ist ein Statuscode".
 
 A publisher page saved in a browser held two paragraphs of prose yet
 produced 986 characters of Markdown. Counting the whole result missed

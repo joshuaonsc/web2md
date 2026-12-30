@@ -639,7 +639,7 @@ def _check_or_block_elsewhere(page, title):
         and "cloudflare" in page.text_content().lower()
     )
     block_page = _most_said(said, tables.block_text) >= 2
-    if (check_page or block_page) and _signed_or_dated_elsewhere(page):
+    if (check_page or block_page) and _signed_or_dated_elsewhere(page, from_top=True):
         return False, False
     return check_page, block_page
 
@@ -698,7 +698,7 @@ def _headlines(page, site):
     return besides_the_site("h1")[:_MAX_HEADLINES] or besides_the_site("h2")[:1]
 
 
-def _signed_or_dated_elsewhere(page, site=""):
+def _signed_or_dated_elsewhere(page, site="", *, from_top=False):
     """Whether a page shows the signs an article has in any known language.
 
     Besides those of _signed_or_dated(), a byline in another language counts,
@@ -707,12 +707,15 @@ def _signed_or_dated_elsewhere(page, site=""):
     a consent page does: a list of other stories can follow, or the time of the
     visit. An English notice is not asked for these signs, because a topic's
     link such as "Di Maria" reads as an Italian byline.
+
+    With `from_top` the signs may also stand above the headline, where some papers
+    print the date. A masthead's date counts too then.
     """
     tables = _notice_tables()
     # A page without a heading for it has its headline somewhere in its opening.
-    openings = [list(_below(headline)) for headline in _headlines(page, site)] or [
-        list(_below(next(page.iter("body"), page), "descendant"))
-    ]
+    openings = [list(_below(headline)) for headline in _headlines(page, site)]
+    if from_top or not openings:
+        openings.append(list(_below(next(page.iter("body"), page), "descendant")))
     for below in openings:
         spoken = False
         for node, following in zip(below, [*below[1:], ""]):
@@ -854,6 +857,15 @@ def _notice_page_elsewhere(tree, title, body):
         needed = 2 if lengths < 2 else _LONG_CONSENT_PHRASES
         return _consent_reason() if _most_said(text, tables.consent_text) >= needed else None
     if lengths > 1:
+        return None
+    # A sentence that goes on after the error's number is about the error, as in
+    # a glossary: "Der Fehler 404 ist ein Statuscode".
+    number = re.search(r"[45]\d\d", plain_name)
+    if number and any(
+        re.search(rf"(?<!\d){number[0]} ?[^\W\d_]", line)
+        and not tables.error_title.fullmatch(line)
+        for line in map(_plain_line, body.split("\n"))
+    ):
         return None
     spare = set(_plain_line(" ".join(texts)).split()) - set(_plain_line(title).split())
     only_title = (
