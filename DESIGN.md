@@ -456,9 +456,18 @@ When the tool changes a link, the Retrieval Notes give the submitted address,
 the names it removed and the address it looked up.
 
 An archive lookup contacts only the archive's own hosts. Each redirect is checked
-against them before it is followed. One article is fetched at a time. An error
-or human check from the archive itself ends the call. A check saved inside a
-copy can lead to an earlier copy when the caller asks for it (5.24).
+against them before it is followed. An error or human check from the archive
+itself ends the call. A check saved inside a copy can lead to an earlier copy
+when the caller asks for it (5.24).
+
+One article is fetched at a time, whatever its source. A call that finds
+another one running waits in line, and calls are served in the order they
+came. The wait used to end after 10 seconds, so of four calls sent together
+most failed. The longest read takes 120 seconds of the 240 Claude allows, and
+20 are kept for delivery, which leaves 100 for the wait. A call still in line
+after that fails with nothing fetched, and says it can be repeated. A
+cancelled call leaves the line.
+
 In trial 10 the archive's copy was Cloudflare's "One more step" check page,
 and the tool passed it on as the article. A check page is now also known by
 its wording alone, two of its phrases on a short page, because a saved copy

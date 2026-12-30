@@ -457,8 +457,8 @@ async def article_to_markdown(
     All copies share a 90-second network budget. Archive requests have 5-second
     connect and 15-second read timeouts. One blocking read may extend the
     budget by that read timeout. Extraction of at most 8 MiB runs in an isolated
-    worker capped at 15 seconds. The lock wait is capped at 10 seconds, for
-    about 130 seconds plus result delivery. The complete response is capped at
+    worker capped at 15 seconds. The lock wait is capped at 100 seconds, for
+    about 220 seconds plus result delivery. The complete response is capped at
     145,000 characters.
     """
     began = time.monotonic()
