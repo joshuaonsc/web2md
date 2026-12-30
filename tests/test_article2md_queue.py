@@ -5,6 +5,7 @@ waits are cut to fractions of a second.
 """
 
 import asyncio
+import concurrent.futures
 import re
 import socket
 import threading
@@ -220,6 +221,33 @@ def test_a_call_the_client_withdraws_leaves_the_line(served):
 
     assert "The council met." in result
     assert len(served) == 1
+
+
+def test_waiting_calls_leave_the_server_s_own_threads_free(served):
+    import server
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(1))
+        waiting = [
+            asyncio.ensure_future(server.article_to_markdown(_url(number)))
+            for number in range(20)
+        ]
+        while len(article2md._WAITING_CALLS) < 20:  # each has its thread already
+            await asyncio.sleep(0.002)
+        assert await asyncio.to_thread(lambda: "free") == "free"
+        article2md._ARTICLE_LOCK.release()
+        return await asyncio.gather(*waiting)
+
+    assert article2md._ARTICLE_LOCK.acquire(blocking=False)
+    try:
+        results = asyncio.run(asyncio.wait_for(run(), PATIENCE))
+    finally:
+        if article2md._ARTICLE_LOCK.locked():
+            article2md._ARTICLE_LOCK.release()
+
+    assert len(served) == 20
+    assert all("The council met." in result for result in results)
 
 
 def test_a_call_that_waits_too_long_says_what_to_do_and_leaves_the_line(

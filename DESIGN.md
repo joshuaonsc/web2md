@@ -466,7 +466,9 @@ came. The wait used to end after 10 seconds, so of four calls sent together
 most failed. The longest read takes 120 seconds of the 240 Claude allows, and
 20 are kept for delivery, which leaves 100 for the wait. A call still in line
 after that fails with nothing fetched, and says it can be repeated. A
-cancelled call leaves the line.
+cancelled call leaves the line. One whose connection drops without a cancel
+message keeps its place and is read all the same. The waiting calls have threads
+of their own, so that they cannot hold up a call to the other tool.
 
 In trial 10 the archive's copy was Cloudflare's "One more step" check page,
 and the tool passed it on as the article. A check page is now also known by
