@@ -116,22 +116,25 @@ def _loader_refusal(state):
 def _loader_reasons(state):
     """Why comments may be missing although no page and no click failed.
 
-    `loaders_stuck` counts the loaders that never brought their comments and
-    have no page to fall back on, `loaders_vanished` the failed requests after
-    which no loader was left to show for it (see _continuation_links).
+    `loaders_stuck` counts the loaders that were clicked, never brought their
+    comments and have no page to fall back on, `loaders_left` those that were
+    not clicked, and `loaders_vanished` tells of failed requests after which no
+    loader was left to show for it (see _judge_loaders).
     """
     reasons = []
     answers = state.get("loader_failures") or {}
     listed = ", ".join(f"HTTP {status} ×{n}" for status, n in sorted(answers.items()))
     if _loader_refusal(state):
         reasons.append(f"Reddit refused requests for more comments: {listed}")
-    stuck = state.get("loaders_stuck", 0)
-    if stuck and state.get("expand_wide") is False:
+    stuck, left = state.get("loaders_stuck", 0), state.get("loaders_left", 0)
+    if left and state.get("expand_wide") is False:
         reasons.append(
-            f"{stuck} 'load more comments' control(s) left unclicked, because "
+            f"{left} 'load more comments' control(s) left unclicked, because "
             "expand_wide was not requested"
         )
-    elif stuck:
+    else:  # nothing on them told the scraper what they are
+        stuck += left
+    if stuck:
         reasons.append(
             f"{stuck} control(s) that load more comments never loaded them"
             + (f": {listed}" if listed and not _loader_refusal(state) else "")

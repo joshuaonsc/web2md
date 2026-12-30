@@ -37,7 +37,7 @@ from urllib.parse import urlparse
 
 import reddit2md_settings as settings
 from reddit2md import Reddit2MdError, validate_url
-from reddit2md_continuation import ContinuationWalk
+from reddit2md_continuation import ContinuationWalk, _continuation_links
 from reddit2md_coverage import _add_reason, _append_coverage_note, _log, _report
 from reddit2md_expand import ExpansionPasses
 from reddit2md_listing import _build_listing, _comment_in, _thread_id
@@ -296,6 +296,11 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                 page, resolved_url, comments, expand_deep, expand_wide,
                 delay, buffer, state, nav_delay,
             )
+        elif expand_wide:
+            # No link is followed, but a loader that was clicked and brought
+            # nothing still has to be told. Those for replies were left alone.
+            await _continuation_links(page, state)
+            state["loaders_left"] = 0
 
         # 3. Report coverage in terms the caller can trust without recounting.
         _append_coverage_note(notes, post, comments, state, expand_deep)
@@ -401,7 +406,12 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         # for would be a wrong result that reads as a complete one.
         names = [(c.get("name") or "").lower() for c in scraped.get("comments") or []]
         wanted = _comment_in(url if light else state.get("landed_on") or url)
-        if wanted and "t1_" + wanted not in names and "" not in names:
+        # Replies to it are what a continuation page is opened for, and enough.
+        replies = light and any(
+            (c.get("parent_id") or "").lower() == f"t1_{wanted}"
+            for c in scraped.get("comments") or []
+        )
+        if wanted and "t1_" + wanted not in names and "" not in names and not replies:
             if not names and "t1_" + wanted in (scraped.get("feeds") or []):
                 # Not a page that fell short: its feed came, and it is empty.
                 raise Reddit2MdError(

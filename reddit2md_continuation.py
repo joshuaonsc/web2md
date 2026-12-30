@@ -42,14 +42,25 @@ async def _continuation_links(page, state, scope=None):
     if not isinstance(found, dict):
         state["links_unread"] = state.get("links_unread", 0) + 1
         return [], [], 0
-    state["loaders_stuck"] = state.get("loaders_stuck", 0) + int(found.get("stuck") or 0)
-    if state.get("loader_failures") and not found.get("loaders"):
-        state["loaders_vanished"] = True
+    _judge_loaders(found, state)
     return (
         list(found.get("cutoffs") or []),
         list(found.get("shown") or []),
         int(found.get("skipped") or 0),
     )
+
+
+def _judge_loaders(found, state):
+    """Keep what a page says about loaders that did not bring their comments."""
+    for kind in ("stuck", "left"):
+        key = f"loaders_{kind}"
+        state[key] = state.get(key, 0) + int(found.get(kind) or 0)
+    # A request that failed on an earlier page was judged there: its loader was
+    # still to be seen, and its comments may have come from a page of their own.
+    failed = sum((state.get("loader_failures") or {}).values())
+    if failed > state.get("failures_judged", 0) and not found.get("loaders"):
+        state["loaders_vanished"] = True
+    state["failures_judged"] = failed
 
 
 def _anon_key(c):

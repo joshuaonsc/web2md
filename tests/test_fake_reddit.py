@@ -128,12 +128,13 @@ def site(dead_loader=False):
     }
 
 
-def scrape(pages, status=None, never_answered=(), start=MAIN, wide=True):
+def scrape(pages, status=None, never_answered=(), start=MAIN, wide=True, deep=True):
     """Run the real fetch against `pages`; returns (markdown, log, requested paths).
 
     A request for a path in `never_answered` is left hanging, the way a stalled
     connection leaves one. `start` is the address handed to the scraper, and
-    `wide` whether it may use the "more comments" controls."""
+    `wide` whether it may use the "more comments" controls, `deep` whether it
+    may use the "more replies" ones and follow links."""
     status = status or {}
     requested = []
 
@@ -161,7 +162,7 @@ def scrape(pages, status=None, never_answered=(), start=MAIN, wide=True):
                     pytest.skip("Playwright's Chromium is not installed")
                 raise
             await fetcher._context.route("**/*", answer)
-            return await fetcher.fetch(start, True, wide, 0, 0, nav_delay=0)
+            return await fetcher.fetch(start, deep, wide, 0, 0, nav_delay=0)
         finally:
             await fetcher.close()
 

@@ -591,13 +591,16 @@ _COUNT_JS = "() => document.querySelectorAll('shreddit-comment').length"
 # top-level comments, which hangs under no comment; on a comment's own page it
 # is one for that comment's replies, whose page is the page already open. If
 # such a loader is still there, comments are missing that nothing else will
-# bring, so they are counted as `stuck` and the result cannot be called
-# complete. A finished thread page keeps none (a live thread of 231 comments,
+# bring, and the result cannot be called complete. They are counted as `stuck`
+# if they were clicked and as `left` if they were not. The page the walk opened
+# is told by `scope.focus`, since a page can change its own address. An address
+# with the comment behind the title, /comments/<post>/<title>/<comment>/, has
+# the comment's own page to fall back on. A finished thread page keeps none (a live thread of 231 comments,
 # 2026-12-30: 51 loaders used, none left). A loader for top-level comments on a
 # comment's own page would bring the rest of the thread, which is not part of
 # that branch, and is left out of the count.
 #
-# Returns {cutoffs: [...], shown: [...], skipped: n, stuck: n, loaders: n};
+# Returns {cutoffs: [...], shown: [...], skipped: n, stuck: n, left: n, loaders: n};
 # `skipped` counts the hidden links left out, `loaders` every loader still on
 # the page that was not left alone on purpose.
 _DEEPLINKS_JS = r"""
@@ -633,22 +636,25 @@ _DEEPLINKS_JS = r"""
     add(href, replies ? shown : cutoffs);
   });
   const base = /^\/r\/[^/]+\/comments\/[^/]+/.exec(location.pathname);
-  const own = (/\/comments\/[^/]+\/[^/]+\/([a-z0-9]+)\/?$/i.exec(location.pathname)
-               || [])[1];
+  const own = scope && scope.focus ? scope.focus.replace(/^t1_/, "")
+    : (/\/comments\/[^/]+\/[^/]+\/([a-z0-9]+)\/?$/i.exec(location.pathname) || [])[1];
+  const here = !!scope || /\/comments\/[^/]+\/comment\//i.test(location.pathname);
   let loaders = 0;
   let stuck = 0;
+  let left = 0;
   document.querySelectorAll('faceplate-partial[src*="more-comments"]').forEach((p) => {
     if (p.dataset.r2mdSkipped) return;  // left alone on purpose, see _EXPAND_JS
     const owner = p.closest("shreddit-comment");
     const id = owner ? (owner.getAttribute("thingid") || "").replace(/^t1_/, "") : "";
     loaders += 1;
-    if (own ? id.toLowerCase() === own.toLowerCase() : !id) { stuck += 1; return; }
-    if (!id) return;
-    if (base) add(base[0] + "/comment/" + id + "/", cutoffs);
-    else stuck += 1;
+    if (!id && own) return;
+    const isOwn = own && id.toLowerCase() === own.toLowerCase();
+    if (id && base && !(isOwn && here)) add(base[0] + "/comment/" + id + "/", cutoffs);
+    else if (p.dataset.r2mdClicked) stuck += 1;
+    else left += 1;
   });
   cutoffs.concat(shown).forEach((abs) => hidden.delete(
     (hrefRe.exec(new URL(abs).pathname) || [])[1]));
-  return { cutoffs, shown, skipped: hidden.size, stuck, loaders };
+  return { cutoffs, shown, skipped: hidden.size, stuck, left, loaders };
 }
 """

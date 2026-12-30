@@ -120,6 +120,68 @@ def test_controls_left_alone_on_request_are_not_called_exhausted():
     assert COMPLETE not in md
 
 
+def test_only_controls_nobody_clicked_are_called_unclicked():
+    # "more replies" is depth, which was asked for: it was clicked and failed.
+    dead = ('<div><faceplate-partial loading="action" data-dead '
+            f'src="{FEED}"><button>3 more replies</button></faceplate-partial></div>')
+    path = f"{BASE}/comment/c2/"
+    md, log, requested = scrape(
+        {path: page(comment("c2", "t1_c1", 0, dead))}, wide=False,
+        start=f"https://www.reddit.com{path}")
+    assert "1 control(s) that load more comments never loaded them" in md
+    assert "left unclicked" not in md
+
+
+def test_a_dead_loader_is_told_without_the_deep_walk_too():
+    md, log, requested = scrape(with_feed(site()), status={FEED: 503}, deep=False)
+    assert requested == [TITLE]
+    assert ("expansion incomplete (1 control(s) that load more comments never "
+            "loaded them: HTTP 503 ×1)") in md
+    md, log, requested = scrape({**with_feed(site()), FEED: "ok"}, deep=False)
+    assert "depth expansion not requested" in md and "expansion incomplete" not in md
+
+
+def test_a_failed_request_is_made_good_by_the_page_that_has_the_replies():
+    # The loader under c fails, and c's own page then delivers everything.
+    asks = ('<div><faceplate-partial loading="action" data-asks="stays" '
+            f'src="{FEED}"><button>2 more replies</button></faceplate-partial></div>')
+    pages = {
+        TITLE: page(comment("c", "t3_p1", 0, asks, replies_link=None), ASKS, count=2),
+        f"{BASE}/comment/c/": page(comment("c", "t3_p1", 0, comment(
+            "c1", "t1_c", 1, replies_link=None), replies_link=None), count=2),
+    }
+    md, log, requested = scrape(pages, status={FEED: 503})
+    assert "body of c1" in md and "[load] 1 request(s) for more comments failed" in log
+    assert COMPLETE in md and "expansion incomplete" not in md
+
+
+def test_a_comment_addressed_behind_the_title_has_its_own_page_to_fall_back_on():
+    dead = ('<div><faceplate-partial loading="action" data-dead '
+            f'src="{FEED}"><button>1 more reply</button></faceplate-partial></div>')
+    own = f"{BASE}/comment/c/"
+    pages = {
+        f"{TITLE}c/": page(comment("c", "t3_p1", 0, dead, replies_link=None)),
+        own: page(comment("c", "t3_p1", 0, comment("c1", "t1_c", 1, replies_link=None),
+                          replies_link=None)),
+    }
+    md, log, requested = scrape(pages, start=f"https://www.reddit.com{TITLE}c/")
+    assert requested == [f"{TITLE}c/", own]
+    assert "body of c1" in md and COMPLETE in md
+
+
+def test_a_page_that_changes_its_own_address_is_still_judged_as_the_one_opened():
+    renamed = f'<script>history.replaceState(null, "", "{TITLE}")</script>'
+    dead = ('<div><faceplate-partial loading="action" data-dead '
+            f'src="{FEED}"><button>3 more replies</button></faceplate-partial></div>')
+    pages = site()
+    path = f"{BASE}/comment/c2/"
+    pages[path] = page(comment("c2", "t1_c1", 0, dead), renamed)
+    assert COMPLETE not in scrape(pages)[0]
+    # A loader for the rest of the thread is still not part of the branch.
+    pages[path] = page(comment("c2", "t1_c1", 0, replies_link=None), renamed, feed_loader())
+    assert "never loaded them" not in scrape(pages, status={FEED: 503})[0]
+
+
 def test_links_that_cannot_be_read_are_not_taken_for_no_links(monkeypatch):
     monkeypatch.setattr(continuation, "_DEEPLINKS_JS", "() => { throw new Error('gone') }")
     md, log, requested = scrape(site())
@@ -162,6 +224,13 @@ def test_a_continuation_page_without_its_own_comment_counts_as_not_loaded(short_
     assert (f"  - https://www.reddit.com{BASE}/comment/c/ (failed to load: its "
             "comment was not on the page)") in notes_of(md)
     assert COMPLETE not in md
+
+
+def test_a_page_with_the_replies_but_not_the_comment_is_a_good_one(short_waits):
+    pages = site()
+    pages[f"{BASE}/comment/c/"] = page(comment("c1", "t1_c", 1, replies_link=None))
+    md, log, requested = scrape(pages)
+    assert "body of c1" in md and COMPLETE in md
 
 
 def feed_of(cid):
@@ -231,7 +300,8 @@ def test_a_page_in_markup_the_scraper_cannot_read_is_not_complete(short_waits):
 
 
 def test_every_new_reason_still_gives_exactly_one_marker():
-    state = {"reasons": [], "loaders_stuck": 2, "links_unread": 1, "expand_wide": True,
+    state = {"reasons": [], "loaders_stuck": 1, "loaders_left": 1, "links_unread": 1,
+             "expand_wide": True,
              "loader_failures": {503: 2}}
     notes = []
     _append_coverage_note(notes, {"num_comments": 9}, [], state, True)

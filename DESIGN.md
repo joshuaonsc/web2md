@@ -222,9 +222,11 @@ made-up pages a "View more comments" control that never answered gave 20 of 400
 comments under the complete phrase, and a thread that rendered none of its 500
 gave the same. Four things are now checked on every page: that no loader is
 left whose comments nothing else can bring, that none of the loaders' own
-requests failed, that the links to further pages could be read, and that a
-comment's own page shows that comment. A thread that shows no comment although
-Reddit reports some is incomplete too.
+requests failed and left no loader behind to show for it, that the links to
+further pages could be read, and that a comment's own page shows that comment or
+the replies to it. A loader that failed is made good by its comment's own page,
+where there is one. A thread that shows no comment although Reddit reports some
+is incomplete too.
 
 The thread of 267 comments was read again with these checks (2026-12-30). None
 of its 51 loaders was left over, and the capture was the same 267. One page
