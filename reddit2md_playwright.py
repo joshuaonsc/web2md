@@ -395,10 +395,15 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         if _is_login_address(current):
             raise Reddit2MdError(f"redirected to a login wall: {current}")
         try:
-            if await page.query_selector(settings.POST_SELECTOR):
+            # Playwright puts a limit on the second of these and none on the
+            # first, which a page with a hung script would never answer.
+            if await asyncio.wait_for(
+                page.query_selector(settings.POST_SELECTOR),
+                settings.EXPANSION_CLICK_TIMEOUT_MS / 1000,
+            ):
                 return
             text = (await page.inner_text("body")).lower()
-        except PWError:
+        except (PWError, asyncio.TimeoutError):
             text = ""
         for signal in settings.BLOCK_SIGNALS:
             if signal in text:

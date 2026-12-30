@@ -2,11 +2,13 @@
 looked for only where no post is shown, and a login wall is known by its
 address: in a thread, either can be something a person wrote."""
 
+import asyncio
+
 import pytest
 
 import reddit2md
 import reddit2md_settings as settings
-from reddit2md_playwright import _is_login_address
+from reddit2md_playwright import PlaywrightFetcher, _is_login_address
 from test_fake_reddit import BASE, comment, page, scrape
 
 TITLE = f"{BASE}/title/"
@@ -38,6 +40,19 @@ def test_a_block_page_is_still_recognised(phrase):
     blocked = f"<!doctype html><html><body><h1>{phrase.capitalize()}</h1></body></html>"
     with pytest.raises(reddit2md.Reddit2MdError, match="bot-detection / block interstitial"):
         scrape({TITLE: blocked})
+
+
+def test_a_page_that_does_not_answer_is_not_waited_for(monkeypatch):
+    monkeypatch.setattr(settings, "EXPANSION_CLICK_TIMEOUT_MS", 100)
+
+    class HungPage:
+        url = f"https://www.reddit.com{TITLE}"
+
+        async def query_selector(self, selector):
+            await asyncio.sleep(60)
+
+    asyncio.run(asyncio.wait_for(
+        PlaywrightFetcher()._assert_not_blocked(HungPage(), 200, HungPage.url), 5))
 
 
 def test_a_login_wall_is_still_recognised():
