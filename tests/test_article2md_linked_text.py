@@ -457,3 +457,9 @@ def test_links_that_are_no_part_of_the_text_are_treated_as_before(
     )
 
     assert body == _body(furniture, layout, after)
+
+
+def test_an_address_that_cannot_be_read_costs_no_article():
+    broken = f"{_link('Mr. Doe', 'http://[bad')} and {_link('Ms. Roe')} said no."
+
+    assert all(words in _body(_paragraph(broken), _paragraph) for words in PROSE)
