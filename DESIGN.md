@@ -821,7 +821,7 @@ languages, closely below its headline. The tool looks for "Von" or "Par" before
 a name, for a reporter's title in Korean, for an agency's name in a dateline,
 and for a date in words or numbers. A date does not count with a time in UTC,
 below a heading that only gives the site's name, or after a line that speaks as
-such a page does. Servers, mastheads and lists of other stories show dates as
+an error or consent page does. Servers, mastheads and lists of other stories show dates as
 well. The rules for English do not ask for these signs. A masthead's date would
 let an English error page through, and so would a topic's link such as "Di
 Maria", which reads as an Italian byline.

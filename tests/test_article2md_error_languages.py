@@ -976,6 +976,18 @@ def test_one_sign_of_an_article_is_enough_whatever_it_quotes(words, sign):
 
 
 @EVERY_LANGUAGE
+@pytest.mark.parametrize("kind", ["check", "block"])
+def test_a_date_after_the_quote_of_a_check_page_is_a_sign_too(words, kind):
+    page = _page(
+        f"{words['goes_on']} | {SITE}",
+        f"<article><h1>{words['goes_on']}</h1><p>{words[kind][1]}</p><p>{words['date']}</p>"
+        f"<p>{words['story']}</p></article>",
+    )
+
+    assert _outcome(page) == ("ok", None)
+
+
+@EVERY_LANGUAGE
 def test_a_headline_that_goes_on_is_never_a_notice_s_title(words):
     page = _page(words["goes_on"], f"<h1>404</h1><p>{words['error']}</p>")
 

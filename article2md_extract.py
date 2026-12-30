@@ -703,10 +703,10 @@ def _signed_or_dated_elsewhere(page, site=""):
 
     Besides those of _signed_or_dated(), a byline in another language counts,
     and so does a date in plain words or numbers near the start of a line, as in
-    "BERLIN, 20. August -". Such a date counts until a line speaks as a notice
-    does: a list of other stories can follow, or the time of the visit. An
-    English notice is not asked for these signs, because a topic's link such as
-    "Di Maria" reads as an Italian byline.
+    "BERLIN, 20. August -". Such a date counts until a line speaks as an error or
+    a consent page does: a list of other stories can follow, or the time of the
+    visit. An English notice is not asked for these signs, because a topic's
+    link such as "Di Maria" reads as an Italian byline.
     """
     tables = _notice_tables()
     # A page without a heading for it has its headline somewhere in its opening.
@@ -724,9 +724,8 @@ def _signed_or_dated_elsewhere(page, site=""):
                 return True
             plain = _folded(words)
             spoken = spoken or any(
-                _most_said(plain, wording) for wording in (
-                    tables.error_text, tables.consent_text, tables.check_text, tables.block_text,
-                )
+                _most_said(plain, wording)
+                for wording in (tables.error_text, tables.consent_text)
             )
             if (
                 not spoken and tables.date.search(plain[:_LINE_OPENING_CHARS])
