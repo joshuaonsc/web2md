@@ -316,6 +316,32 @@ def test_a_call_that_waited_in_line_does_not_wait_past_its_end_for_the_browser()
     asyncio.run(asyncio.wait_for(run(), 10))
 
 
+@pytest.mark.parametrize("words, news_after", [
+    ("Navigation failed because page crashed!", None),
+    ("net::ERR_ABORTED; maybe frame was detached?", 0),
+    ("net::ERR_ABORTED; maybe frame was detached?", 0.05),
+], ids=["in-other-words", "after-the-news", "before-the-news"])
+def test_a_crash_while_a_page_loads_is_known_however_playwright_words_it(words, news_after):
+    from playwright.async_api import Error as PWError
+
+    async def run():
+        fetcher = PlaywrightFetcher()
+
+        class Crashing:
+            async def goto(self, url, **kwargs):
+                if news_after is not None:
+                    asyncio.get_running_loop().call_later(news_after, fetcher._crashed.set)
+                    await asyncio.sleep(news_after and 0.01)
+                raise PWError(f"Page.goto: {words}")
+
+        with pytest.raises(reddit2md.Reddit2MdError, match="the browser tab crashed") as told:
+            await fetcher._open_and_scrape(
+                Crashing(), f"https://www.reddit.com{TITLE}", True, True, 0, 0, [], {})
+        assert told.value.kind == "timeout" and fetcher._page_broken
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
 def test_an_address_that_holds_the_word_crashed_is_no_crash():
     from playwright.async_api import Error as PWError
 

@@ -96,10 +96,11 @@ def kind_of_http_status(status):
 def tab_crashed(message):
     """Whether a browser error says that the tab crashed.
 
-    In Playwright's own two words: the message also quotes the page's address,
-    and a headline or a thread's title can hold "crashed".
+    By two words of Playwright's own, "Page crashed" or "Target crashed" in any
+    case: the message also quotes the page's address, and a headline or a
+    thread's title can hold "crashed".
     """
-    return "Page crashed" in message or "Target crashed" in message
+    return bool(re.search(r"\b(?:page|target) crashed\b", message, re.IGNORECASE))
 
 
 def kind_of_browser_error(message):

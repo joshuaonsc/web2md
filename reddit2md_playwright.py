@@ -31,6 +31,7 @@ imported from here. The settings are the exception: they are read from
 """
 
 import asyncio
+import contextlib
 import sys
 import time
 from collections import Counter
@@ -154,6 +155,18 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             await self.close()  # the next call starts a new one
         except Exception:  # noqa: BLE001 - it is gone either way
             pass
+
+    async def _tab_has_crashed(self, error):
+        """Whether a failed page load was the tab crashing.
+
+        How Playwright words that depends on its version and on the system, and
+        the news of the crash can come just after the error.
+        """
+        if tab_crashed(str(error)):
+            return True
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._crashed.wait(), 0.25)
+        return self._crashed.is_set()
 
     async def _unless_it_crashes(self, work, limit):
         """The result of `work` on the tab, given up on after `limit` seconds.
@@ -545,7 +558,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             raise PageStuck(f"{e}: {url}", kind=e.kind) from e
         except PWError as e:
             self._page_broken = True
-            what = ("the browser tab crashed" if tab_crashed(str(e))
+            what = ("the browser tab crashed"
+                    if self._crashed.is_set() or tab_crashed(str(e))
                     else "browser error on the page")
             raise Reddit2MdError(f"{what}: {_first_line(e)} ({url})", kind="timeout") from e
         except Reddit2MdError as e:
@@ -584,7 +598,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             raise Reddit2MdError(f"page load timed out after "
                                  f"{load_ms // 1000}s: {url}", kind="timeout") from e
         except PWError as e:
-            if tab_crashed(str(e)):
+            if await self._tab_has_crashed(e):
                 raise
             raise Reddit2MdError(f"page navigation failed: {e} ({url})",
                                  kind=kind_of_browser_error(str(e))) from e
@@ -639,7 +653,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         try:
             scraped = await _ask(page, state, _EXTRACT_JS)
         except PWError as e:
-            if tab_crashed(str(e)) or "has been closed" in str(e):
+            if "has been closed" in str(e) or await self._tab_has_crashed(e):
                 raise
             raise Reddit2MdError(f"DOM extraction failed: {e} ({url})", kind="unreadable") from e
 

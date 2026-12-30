@@ -494,6 +494,7 @@ def test_a_status_about_the_request_is_no_refusal(status):
     ("Page.goto: Target page, context or browser has been closed", "timeout"),
     ("Page.goto: Page crashed", "timeout"),
     ("Page.goto: Target crashed", "timeout"),
+    ("Page.goto: Navigation failed because page crashed!", "timeout"),
     ("Page.goto: net::ERR_CONNECTION_REFUSED at https://www.example.com/", "unreachable"),
     ("Page.goto: net::ERR_INTERNET_DISCONNECTED at https://www.example.com/why-it-crashed",
      "unreachable"),
