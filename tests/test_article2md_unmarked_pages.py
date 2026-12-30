@@ -7,6 +7,7 @@ Every page here is made up.
 """
 
 import socket
+import time
 
 import pytest
 
@@ -192,17 +193,108 @@ def test_a_list_of_outside_sources_stays():
                for number in range(4))
 
 
+def test_most_sentences_of_a_short_story_can_be_lost_for_their_links():
+    story = "".join(
+        _wrapped(words) + _wrapped(LINKED.replace("said no", f"said no to plan {number}"))
+        for number, words in enumerate(PROSE[:4])
+    )
+    result = _result(_page(story))
+
+    assert all(f"said no to plan {number}." in result["body"] for number in range(4))
+    assert _missing(result) == []
+
+
+SENTENCES = [_lost(1), LINKED, "She left the town that night."]
+
+
+def test_a_list_of_sentences_is_counted_whole():
+    items = "".join(f"<li>{words}</li>" for words in SENTENCES)
+    result = _result(_page(_around_it(f"<ul>{items}</ul>")))
+
+    # A second reading would bring the list back without the word it cuts.
+    assert "She left" not in result["body"]
+    assert "Harbour vote" not in result["body"]
+    assert _missing(result)[0].startswith(f"{MISSING}3 passages of the article.")
+
+
+def test_a_story_with_a_table_in_it_is_still_a_story():
+    table = "<table>" + "".join(
+        f"<tr><td>Pier {n}</td><td>{n} boats</td><td>{words}</td></tr>"
+        for n, words in enumerate(REMARKS[:4])
+    ) + "</table>"
+
+    assert len(_missing(_result(_page(_around_it(table + _paragraph(TIMED)))))) == 1
+
+
+ROW = '<ul class="tools"><li><a href="#">Print</a></li><li><a href="#">Share</a></li></ul>'
+
+
+@pytest.mark.parametrize(("above", "below"), [
+    (ROW, ROW),
+    ('<div class="date">Dec. 1, 2026</div>', '<div class="date">Dec. 2, 2026</div>'),
+], ids=["buttons", "dates"])
+def test_the_same_line_over_and_under_a_story_does_not_hide_a_loss(above, below):
+    result = _result(_page(above + _around_it(_paragraph(TIMED)) + below))
+
+    assert len(_missing(result)) == 1
+
+
+@pytest.mark.parametrize("line", [
+    '<div class="slot">Advertisement</div>', "<p>* * *</p>", "<h3>The Harbour</h3>", "<p>“No.”</p>",
+    "<figure><img src='/a.jpg'><figcaption>The pier, Dec. 3, 2026</figcaption></figure>",
+], ids=["advertisement", "stars", "heading", "answer", "picture"])
+def test_lines_that_come_back_in_one_story_do_not_hide_a_loss(line):
+    story = TITLE + line.join(map(_paragraph, [*PROSE[:4], TIMED, PROSE[4]]))
+
+    assert len(_missing(_result(f"<main>{story}</main>"))) == 1
+    assert _left_alone(f"<main>{story}</main>".replace(line, "<p>Hans</p>"))
+
+
+@pytest.mark.parametrize("part", [
+    "<div class='box'><h4>Related</h4><p><a href='/a'>A Harbour Tale</a></p></div>",
+    "<p>Comments were few.</p>",
+    "<div class='box'><h3><a href='/a'>A Harbour Tale</a></h3></div>",
+    f"<h2><a href='{URL}#two'>The Harbour</a></h2>",
+    "<h2>The Harbour <a href='/map'>(map)</a></h2>",
+], ids=["related", "comments", "card", "linked-section", "section-with-a-link"])
+def test_a_line_inside_a_story_does_not_end_it(part):
+    assert len(_missing(_result(_page(_around_it(part + _paragraph(TIMED)))))) == 1
+
+
+@pytest.mark.parametrize("opening", ["<h2>The Harbour</h2>", "<p><b>And then?</b></p>"])
+def test_the_sections_of_a_story_do_not_hide_a_loss(opening):
+    sections = "".join(
+        f"<section>{opening}{_paragraph(words)}{_paragraph(_lost(n))}{_paragraph(REMARKS[n])}"
+        "</section>" for n, words in enumerate(PROSE[:3])
+    )
+
+    assert len(_missing(_result(_page(sections)))) == 1
+
+
 @pytest.mark.parametrize("name", ["post-content", "entry-content", "article-body"])
 def test_the_second_half_of_a_split_story_is_counted(name):
     half = '<div class="{}">{}</div>'.format
+    first = TITLE + half(name, "".join(map(_paragraph, PROSE[:3])))
     result = _result(
-        "<main>" + TITLE + half(name, "".join(map(_paragraph, PROSE[:3])))
-        + '<div class="ad">Advertisement</div>'
+        f'<main>{first}<div class="ad">Advertisement</div>'
         + half(name, "".join(map(_paragraph, PROSE[3:]))) + "</main>"
     )
 
     assert PROSE[3] not in result["body"]
     assert _missing(result)[0].startswith(f"{MISSING}3 passages of the article.")
+
+
+def test_a_second_half_can_open_with_a_picture_and_has_the_name_of_the_first():
+    half = '<div class="{}">{}</div>'.format
+    first = TITLE + half("post-content", "".join(map(_paragraph, PROSE)))
+    second = (
+        "<figure><img src='/a.jpg'><figcaption>The pier</figcaption></figure>"
+        + _paragraph(_lost(1)) + _paragraph(REMARKS[1])
+    )
+    result = _result(f"<main>{first}{half('post-content', second)}</main>")
+
+    assert _missing(result)[0].startswith(f"{MISSING}2 passages of the article.")
+    assert _left_alone(f"<main>{first}{half('next-story-text', second)}</main>")
 
 
 def test_columns_of_one_kind_are_one_story():
@@ -230,6 +322,60 @@ def test_a_passage_from_elsewhere_does_not_widen_the_story(stray):
     assert _missing(cut)[0].startswith(f"{MISSING}1 passage of the article.")
 
 
+def test_a_notice_under_a_story_in_a_table_does_not_hide_a_loss():
+    menu = "<td><a href='/'>Home</a><br><a href='/boats'>Boats</a></td>"
+    story = TITLE + _around_it(_paragraph(TIMED))
+    result = _result(f"<table><tr>{menu}<td>{story}</td></tr></table>{_paragraph(REMARKS[0])}")
+
+    assert REMARKS[0] in result["body"]
+    assert _missing(result)[0].startswith(f"{MISSING}1 passage of the article.")
+
+
+def test_a_paragraph_with_another_style_counts_where_one_like_it_came_through():
+    # In a copy from the archive, as over a picture.
+    wide = '<div style="margin:0 0 {}em"><div style="font-size:18px">{}</div></div>'.format
+    parts = [*(wide(1, words) for words in PROSE[:4]), wide(3, TIMED), wide(1, PROSE[4])]
+
+    assert _left_alone(_page("".join(parts)))
+    assert not _left_alone(_page("".join([parts[0], wide(3, PROSE[5]), *parts[1:]])))
+
+
+def test_a_sentence_above_the_first_section_is_counted():
+    page = f"<main>{TITLE}{_paragraph(TIMED)}<h2>The Harbour</h2>{_around_it('')}</main>"
+
+    assert len(_missing(_result(page))) == 1
+
+
+def test_notices_beside_the_story_do_not_widen_it():
+    notices = "".join(map(_paragraph, [REMARKS[0], _lost(1), REMARKS[1]]))
+
+    assert _left_alone(notices + _page(_around_it("")))
+    assert _left_alone(f"<main>{notices}{TITLE}{_around_it('')}</main>")
+    lost = _result(f"<main>{notices}{TITLE}{_around_it(_paragraph(TIMED))}</main>")
+    assert REMARKS[0] in lost["body"]
+    assert _missing(lost)[0].startswith(f"{MISSING}1 passage of the article.")
+
+
+@pytest.mark.parametrize("others", [3, 4, 6])
+@pytest.mark.parametrize(("mark", "holder"), [
+    ('itemprop="articleBody"', "<main>{}</main>"),
+    ('role="article"', "<main>{}</main>"),
+    ('itemprop="articleBody"', '<div role="article">{}</div>'),
+], ids=["itemprop", "role", "both"])
+def test_an_element_marked_as_the_story_settles_where_it_is(mark, holder, others):
+    story = f"<div {mark}>{''.join(map(_paragraph, PROSE[:4]))}</div>"
+    other = "".join(map(_paragraph, [*REMARKS[:others - 1], TIMED, LINKED, REMARKS[5]]))
+
+    assert _left_alone(holder.format(f"{TITLE}{story}<div>{other}</div>"))
+
+
+def test_a_story_that_stands_twice_on_its_page_is_left_alone():
+    copy = '<div class="{}">{}</div>'.format
+    story = TITLE + _around_it(_paragraph(TIMED))
+
+    assert _left_alone(copy("screen", story) + copy("print", story))
+
+
 # What stands on a page beside its story, each part with a sentence that the
 # extractor cuts or drops.
 COMMENT = "<b>fan{0}</b> <span>{0} days ago</span><p>{1}</p><p>{2}</p>"
@@ -254,6 +400,7 @@ BESIDE = {
     "form": f'<form action="/s"><p>{_lost(1)}</p><input name="m"><button>Go</button></form>',
     "aside": f"<aside><p>{_lost(1)}</p></aside>",
     "after-a-rule": f"<hr><p>{_lost(1)}</p>",
+    "a-plain-box": f"<div>{_lost(1)}</div>",
     "a-named-note": f'<p class="bio">{_lost(1)}</p>',
     "a-table": "<table>" + "".join(
         f"<tr><td>{n}</td><td>{_lost(n)}</td></tr>" for n in range(4)
@@ -261,6 +408,26 @@ BESIDE = {
 }
 AMONG = {
     "a-named-box": f'<div class="promo"><p>{_lost(1)}</p></div>',
+    "a-named-box-that-came": '<div class="inset">' + "".join(
+        map(_paragraph, [REMARKS[0], _lost(1), REMARKS[1]])
+    ) + "</div>",
+    "a-named-list-of-links-away": '<div class="hotels"><ul>' + "".join(
+        f"<li>{_link(f'Harbour hotel {n}', f'https://hotel{n}.example.org/')}</li>"
+        for n in range(4)
+    ) + "</ul></div>",
+    "a-named-paragraph": f'<p class="story-inset">{_lost(1)}</p>',
+    "named-paragraphs-of-which-one-came": "".join(
+        f'<p class="story-inset">{words}</p>' for words in [REMARKS[0], _lost(1)]
+    ),
+    "a-line-on-a-picture": _paragraph(
+        "Photograph by Jo Poe, taken on <time>Tuesday</time> at the pier."
+    ),
+    "a-half-hidden-sentence": _paragraph(
+        'The ferry stops <span class="sr-only">on <time>Tuesday</time></span> for the winter.'
+    ),
+    "a-list-with-a-label": f"<ul><li>The Harbour Letter</li><li>{_lost(1)}</li></ul>",
+    "a-list-of-offers": "<ul><li>Quiz | <a href='/q'>How well do you know the harbour of "
+                        f"Lowmere?</a></li><li>{_lost(1)}</li></ul>",
     "a-styled-box": f'<div style="border:1px solid"><p>{_lost(1)}</p></div>',
     "a-box-with-a-button": f"<div><p>{_lost(1)}</p><button>Sign up</button></div>",
     "a-picture": f'<figure><img src="/p.jpg"><figcaption>{_lost(1)}</figcaption></figure>',
@@ -281,6 +448,58 @@ def test_what_stands_after_a_story_is_no_part_of_it(holder, beside, layout):
 @pytest.mark.parametrize("layout", [_paragraph, _wrapped], ids=["paragraph", "wrapped"])
 def test_what_a_site_sets_among_the_paragraphs_is_no_part_of_the_story(holder, among, layout):
     assert _left_alone(_page(_around_it(among, layout), holder))
+
+
+@pytest.mark.parametrize("line", [
+    _lost(1), 'Quiz | <a href="/q">How well do you know the harbour of Lowmere?</a>',
+], ids=["cut", "linked"])
+def test_one_line_of_a_box_with_a_style_does_not_make_it_the_story_s(line):
+    def styled(words):
+        return f'<div style="display:block"><div style="font-size:18px">{words}</div></div>'
+
+    small = '<div style="font-size:14px">{}</div>'.format
+    box = (
+        '<div style="border:1px solid"><div style="font-size:20px"><b>The Harbour Letter</b></div>'
+        + small("Get the harbour letter in your inbox each morning, free of charge.")
+        + small(line) + "</div>"
+    )
+
+    assert _left_alone(_page(_around_it(box, styled)))
+
+
+@pytest.mark.parametrize("line", [
+    'To read on, <a href="/in">sign in</a> or <a href="/join">subscribe</a>.',
+    'Not a member? <a href="#">Join</a> or <a href="#">log in</a>.',
+    'Have a tip? <a href="https://tips.news.example.com/">Tell us</a> or <a href="/call">call</a>.',
+    'In <a href="/boats">Boats</a>, <a href="/piers">Piers</a>, <a href="/town">Town</a>.',
+], ids=["read-on", "not-a-member", "a-tip", "sections"])
+@pytest.mark.parametrize("layout", [_paragraph, _wrapped], ids=["paragraph", "wrapped"])
+def test_a_closing_line_with_links_to_the_site_alone_is_no_part_of_the_story(layout, line):
+    assert _left_alone(_page(_around_it("", layout) + layout(line)))
+
+
+@pytest.mark.parametrize("words", [TIMED, f"<i>{TIMED}</i>"], ids=["loose", "italic"])
+def test_loose_words_under_a_rule_are_no_part_of_the_story(words):
+    cell = "<table><tr><td><a href='/'>Home</a></td><td>{}</td></tr></table>".format
+    story = TITLE + "<br><br>".join(PROSE)
+
+    assert _left_alone(cell(f"{story}<br><hr>{words}"))
+    assert not _left_alone(cell(f"{story}<br><br>{words}"))
+
+
+def test_a_list_after_the_story_is_its_sources_only_where_its_label_says_so():
+    links = "".join(
+        f"<li>{_link(f'Harbour paper {n}', f'https://harbour{n}.example.org/')}</li>"
+        for n in range(4)
+    )
+    page = _page(_around_it("") + f"<h3>{{}}</h3><ul>{links}</ul>")
+
+    assert _left_alone(page.format("Friends"))
+    assert _left_alone(page.replace("h3>", "p>").format("Friends"))
+    assert _left_alone(f"<main>{TITLE}<ul>{links}</ul>{_around_it('')}</main>")
+    sourced = _result(page.format("Further reading"))["body"]
+    assert "### Further reading\n\n- [Harbour paper 0](https://harbour0.example.org/)\n" in sourced
+    assert sourced.endswith("[Harbour paper 3](https://harbour3.example.org/)")
 
 
 def test_a_sentence_is_kept_while_the_comments_stay_as_they_were():
@@ -328,6 +547,35 @@ OTHER_PAGES = {
     "table": "<table>" + _each("<tr><td>Town {n}</td><td>{prose}</td><td>{lost}</td></tr>")
              + "</table>",
     "short-page": f"<p>{PROSE[0]}</p><p>{TIMED}</p>",
+    "notes-on-links": _each("<p><a href='https://www.example.org/{n}'>Harbour paper {n}</a> "
+                            "{prose}</p>") + _paragraph(TIMED) + _paragraph(PROSE[0] + " More."),
+    "cards-with-a-picture": _each("<div><a href='/{n}'><img src='/{n}.jpg' alt=''></a>"
+                                  "<p>{prose}</p><p>{lost}</p></div>"),
+    "posts-with-a-portrait": _each("<div><img src='/{n}.png' alt='Fan {n}'><div><p>{prose}</p>"
+                                   "<p>{lost}</p></div></div>"),
+    "whole-posts-of-a-blog": "".join(
+        f"<h2><a href='/{n}'>Harbour post {n}</a></h2>"
+        + "".join(_paragraph(f"Post {n}. {words}") for words in PROSE[:4])
+        + _paragraph(_lost(n)) + _paragraph(f"Post {n}. {PROSE[4]}") for n in range(3)
+    ),
+    "three-posts": "".join(
+        f"<div><div>Hans {n}</div><p>{PROSE[n]}</p><p>{_lost(n)}</p><p>{REMARKS[n]}</p></div>"
+        for n in range(3)
+    ),
+    **{
+        f"three-posts-{name}": "".join(
+            f"<div><p>{PROSE[n]}</p><p>{_lost(n)}</p><p>{REMARKS[n]}</p>{end}</div>"
+            for n in range(3)
+        )
+        for name, end in {
+            "dated": "<div>Dec. 3, 2026</div>", "dated-in-german": "<time>3. Dezember</time>",
+            "with-a-button": '<a href="/reply">Reply</a>',
+        }.items()
+    },
+    "three-signed-reviews": "".join(
+        f'<div class="review"><p>{PROSE[n]}</p><p>{_lost(n)}</p><p>Hans {n}, Lowmere</p></div>'
+        for n in range(3)
+    ),
 }
 
 
@@ -384,7 +632,12 @@ def test_a_page_of_whole_text_is_read_once(monkeypatch):
         trafilatura, "extract", lambda *args, **kwargs: read.append(1) or extract(*args, **kwargs)
     )
 
-    assert _missing(_result(_page(_around_it("", _wrapped)))) == []
+    sources = "<ul>" + "".join(
+        f"<li>{_link(f'Harbour paper {n}', f'{AWAY}/{n}')}: {PROSE[n]}</li>" for n in range(3)
+    ) + "</ul>"
+    result = _result(_page(_around_it(sources, _wrapped)))
+    assert "Harbour paper 2" in result["body"]
+    assert _missing(result) == []
     assert len(read) == 1
     assert _missing(_result(_page(_around_it(_wrapped(TIMED), _wrapped)))) != []
     assert len(read) == 2
@@ -458,13 +711,39 @@ def test_the_app_and_the_post_have_their_own_ways(monkeypatch):
     assert result["status"] == "ok"
 
 
-def test_a_very_large_page_is_left_alone(monkeypatch):
+@pytest.mark.parametrize("limit", ["ELEMENTS", "BOXES", "CHARS"])
+def test_a_very_large_page_is_left_alone(monkeypatch, limit):
     story = _page(_around_it(_paragraph(TIMED)))
-    monkeypatch.setattr(article2md_extract, "_MAX_STORY_LINES", 5)
+    assert not _left_alone(story)
+
+    monkeypatch.setattr(article2md_extract, f"_MAX_STORY_{limit}", 10)
     assert _left_alone(story)
-    monkeypatch.setattr(article2md_extract, "_MAX_STORY_LINES", 10_000)
-    monkeypatch.setattr(article2md_extract, "_MAX_STORY_CHARS", 100)
-    assert _left_alone(story)
+
+
+LONG = {
+    "a-plain-box": "<div>" + "".join(
+        f"<div>Boat number {n} left on the tide.</div>" for n in range(800)
+    ) + "</div>",
+    "times-in-one-block": "".join(
+        f"Boat {n} left at <time>{n} p.m.</time><br><time>Pier {n}</time><br>" for n in range(800)
+    ),
+    "elements-like-the-holder": '</div><div class="story"><b>x</b></div>' * 3000,
+}
+
+
+@pytest.mark.parametrize("part", LONG.values(), ids=LONG)
+def test_no_page_takes_many_times_longer_than_without_the_step(part, monkeypatch):
+    prose = "".join(_paragraph(f"Number {n}. {PROSE[n % 6]}") for n in range(300))
+    page = _html(f'<main>{TITLE}<div class="story">{prose}{part}{prose}</div></main>')
+
+    def seconds():
+        started = time.process_time()
+        article2md_extract._extract(page, COPY, URL, "text/html; charset=utf-8")
+        return time.process_time() - started
+
+    longer = seconds()
+    monkeypatch.setattr(article2md_extract, "_find_story", lambda *args: None)
+    assert longer < 4 * seconds()
 
 
 @pytest.mark.parametrize("tag", ["article", "main"])
