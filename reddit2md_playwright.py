@@ -46,7 +46,7 @@ from reddit2md_coverage import (
     _log,
     _report,
 )
-from reddit2md_expand import ExpansionPasses
+from reddit2md_expand import ExpansionPasses, _progress
 from reddit2md_listing import _build_listing, _comment_in, _thread_id
 from reddit2md_page_js import _EXTRACT_JS
 from reddit2md_time import PageStuck, _ask, _cap_ms, _hard_left, _soft_ms
@@ -542,6 +542,10 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                 f"post content never rendered within "
                 f"{post_ms // 1000}s (possible bot wall or removed thread): {url}"
             )
+        if not light and (await _progress(page, state)).get("reported") == 0:
+            # The thread says it has none. Waiting the full minute for one
+            # used to be most of the time such a call took.
+            comment_ms = min(comment_ms, settings.NO_COMMENTS_WAIT_MS)
         try:
             await page.wait_for_selector(
                 settings.COMMENT_SELECTOR, timeout=_soft_ms(state, comment_ms)

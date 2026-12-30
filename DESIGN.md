@@ -282,6 +282,13 @@ every pass waited ten seconds for nothing: one scrape took 79 seconds instead
 of 39. After the first time-out on a page, the scraper stops waiting for the
 network there.
 
+A pass also pauses for the call's `delay` and `buffer`, three seconds by
+default, so that comments asked for can arrive. While nothing has been clicked
+on the page, no loader is left and every comment Reddit reports is there, none
+are due, and the pause is 0.3 seconds. The passes themselves stay: there are
+still two that have to add nothing. A thread that reports no comments is given
+three seconds to show one, where it used to get a minute.
+
 Commits: [`3302d88`][3302d88].
 
 ### 5.6 One call per turn, and a partial result that lists what it lacks

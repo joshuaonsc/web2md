@@ -8,6 +8,9 @@ changes one here changes it for all of them.
 
 INITIAL_LOAD_TIMEOUT_MS = 60_000      # global page-load deadline (req. §5)
 COMMENT_WAIT_TIMEOUT_MS = 60_000      # wait for the comment section to render
+# The same wait on a thread that says it has no comments. Not zero: the count
+# can lag behind a first comment made a moment ago.
+NO_COMMENTS_WAIT_MS = 3_000
 EXPANSION_CLICK_TIMEOUT_MS = 10_000   # per-expansion-click deadline (req. §5)
 MAX_EXPANSION_CYCLES = 50             # infinite-loop guard on mega-threads
 MAX_DEEPLINK_FETCHES = 150            # cap on "continue this thread" pages visited
@@ -16,7 +19,8 @@ MAX_DEEPLINK_FETCHES = 150            # cap on "continue this thread" pages visi
 # not need the heavy main-feed settle waits. These keep deep-link-heavy threads
 # (30+ pages) from blowing past a request timeout.
 LIGHT_IDLE_TIMEOUT_MS = 2_500         # network-idle wait on focused pages
-LIGHT_SETTLE_MS = 300                 # render settle on focused pages
+LIGHT_SETTLE_MS = 300                 # render settle on focused pages, and on a
+                                      # thread page with nothing left to load
 # A focused page is one of many, so one that stalls must not eat the budget the
 # way the main page is allowed to: it gets this long to load, and this long for
 # its comments to appear, before the walk moves on.

@@ -555,6 +555,21 @@ async () => {
 
 _COUNT_JS = "() => document.querySelectorAll('shreddit-comment').length"
 
+# What the page itself says about how far it has got: the comments Reddit
+# reports for the thread (null if it does not say), those on the page, and the
+# loaders still there.
+_PROGRESS_JS = r"""
+() => {
+  const post = document.querySelector("shreddit-post");
+  const reported = parseInt((post && post.getAttribute("comment-count")) || "", 10);
+  return {
+    reported: Number.isNaN(reported) ? null : reported,
+    shown: document.querySelectorAll("shreddit-comment").length,
+    loaders: document.querySelectorAll('faceplate-partial[src*="more-comments"]').length,
+  };
+}
+"""
+
 # Collect the "continue this thread" continuation links worth a page load. Once
 # a reply chain passes Reddit's depth cutoff, shreddit stops rendering inline
 # "load more" buttons and instead links to a focused permalink page
