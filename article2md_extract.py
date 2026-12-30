@@ -14,6 +14,7 @@ import re
 import sys
 import unicodedata
 import warnings
+from collections import Counter
 from datetime import datetime, timezone
 from email.message import Message
 from html import escape as _escape_html, unescape as _unescape_html
@@ -290,6 +291,71 @@ _MISSING_OPENING_WORDS = 8
 # The page of one of the site's authors.
 _AUTHOR_PAGE_RE = re.compile(
     r"/(?:authors?|by|contributors?|people|profiles?|staff)/", re.IGNORECASE
+)
+# A page without a marked article is looked over for lost text only if this many
+# passages came through and this share of them stands in one element.
+_MIN_STORY_PASSAGES = 3
+_STORY_SHARE = 2 / 3
+# A page beyond these is left alone, for the time it would take. No single story
+# comes near them.
+_MAX_STORY_LINES = 10_000
+_MAX_STORY_CHARS = 500_000
+# Tags of the parts of a page that hold no story, and of lists, which are rows of
+# links or comments when they hold all that came through.
+_OUTSIDE_STORY_TAGS = {"aside", "dialog", "figure", "footer", "header", "nav"}
+_LIST_TAGS = {"dl", "ol", "ul"}
+# A publisher's names for the element that holds a story's text, for one that
+# holds what readers wrote or other stories, and for one post of several.
+_TEXT_NAME_RE = re.compile(
+    r"(?:article|blog|entry|news|post|story)[-_]*(?:body|content|copy|text)|"
+    r"\b(?:body|full|main)[-_]?text|field-body", re.IGNORECASE,
+)
+_READERS_PART_RE = re.compile(
+    r"(?:^|\s)(?:comments?(?!-(?:closed|open))|disqus|recommended|related|replies|"
+    r"trending)(?![a-z0-9])", re.IGNORECASE,
+)
+_POST_NAME_RE = re.compile(
+    r"(?:^|\s)(answer|card|comment|entry|item|message|msg|post|reply|response|result|"
+    r"review|story|teaser|thread|topic)[-_]?\d*(?=\s|$)", re.IGNORECASE,
+)
+_POST_KIND_RE = re.compile(r"/(?:Answer|Comment|Question|Review|\w*Article|\w*Posting)$")
+_FORUM_DATA_RE = re.compile(
+    r'"@type"\s*:\s*(?:\[[^\]]*)?"(?:CollectionPage|DiscussionForumPosting|QAPage|'
+    r'SearchResultsPage)"'
+)
+# What stands with every post or story in a row: its date or its age, a name, or
+# a button. It is looked for in short lines.
+_STAMP_LINE_RE = re.compile(
+    r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d|"
+    r"\b\d{1,2}(?:st|nd|rd|th)? (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|"
+    r"\b\d{4}-\d\d-\d\d\b|\b\d{1,2}([/.])\d{1,2}\1\d{2,4}\b|\b\d{1,2}:\d\d\b|"
+    r"\b(?:\d+|an?) ?(?:s|sec|seconds?|m|min|minutes?|h|hrs?|hours?|d|days?|w|weeks?|"
+    r"months?|y|years?) ago\b|\b(?:today|yesterday)\b|"
+    r"^(?:by|posted|written) |\b(?:said|says|writes|wrote):?$|"
+    r"^(?:comments?|continue reading|like|permalink|quote|read more|reply|report|share)\b|"
+    r"\b\d+ (?:comments?|likes?|points?|posts?|replies|votes?)\b", re.IGNORECASE,
+)
+# A label that opens what readers wrote, or closes the story.
+_READERS_LABEL_RE = re.compile(
+    r"(?:(?:\d[\d,]*|no) )?(?:comments?|replies|responses?|thoughts? on|"
+    r"comentários?|comentarios?|commentaires?|commenti|kommentare?|reacties)\b|"
+    r"(?:filed under|join the (?:conversation|discussion)|keep reading|share|tag(?:s|ged)?|"
+    r"up next|what do you think)\b|(?:add|leave|post|write) (?:a|your) (?:comment|reply)\b",
+    re.IGNORECASE,
+)
+# The opening of a short line about a picture or about the post itself.
+_ABOUT_THE_POST_RE = re.compile(
+    r"(?:categor(?:y|ies)|credits?|filed|illustrations?|images?|photo(?:graph)?(?:s|y)?|"
+    r"pictures?|posted|published|sources?|tag(?:s|ged)|updated|videos?|written)"
+    r"(?::| (?:as|by|courtesy|from|in|on|under)\b).{0,100}$", re.IGNORECASE,
+)
+# A label over the outside sources that close a story.
+_SOURCES_LABEL_RE = re.compile(
+    r"(?:documents|further reading|(?:foot|end)?notes|references|sources)\b", re.IGNORECASE
+)
+_ADVERTISEMENT_RE = re.compile(
+    r"(?:(?:story|article) continues below (?:this )?)?ad(?:vertisement|vertising)?\W*",
+    re.IGNORECASE,
 )
 _COMPARABLE_CHARACTERS = str.maketrans(
     {"‘": "'", "’": "'", "“": '"', "”": '"',
@@ -1810,7 +1876,11 @@ def _is_heading_s_id(element, name):
     )
 
 
-def _beside_the_text(article, is_read=lambda element: False):
+def _all_of_its_text(element):
+    return len(element.text_content())
+
+
+def _beside_the_text(article, is_read=lambda element: False, size=_all_of_its_text):
     """The elements in an article that hold something other than its text.
 
     `is_read` tells of an <article> inside this one whether its words are in
@@ -1820,7 +1890,7 @@ def _beside_the_text(article, is_read=lambda element: False):
     the article's words: a larger one is a wrapper around the text, whatever it
     is called.
     """
-    found, half = set(), len(article.text_content()) / 2
+    found, half = set(), size(article) / 2
     for element in article.iterdescendants():
         if not isinstance(element.tag, str):
             continue
@@ -1834,7 +1904,7 @@ def _beside_the_text(article, is_read=lambda element: False):
             and not (element.tag == "article" and is_read(element))
         ) or _is_unseen(element) or (
             _BESIDE_TEXT_NAME_RE.search(_NAME_JOINT_RE.sub(" ", names).lower())
-            and len(element.text_content()) < half
+            and size(element) < half
         ):
             found.add(element)
     return found
@@ -1899,8 +1969,8 @@ def _leads_away(link, site):
     )
 
 
-def _source_links(article, lines, site):
-    """The links in the article's lists of outside sources.
+def _source_lists(article, lines, site):
+    """The article's lists of outside sources, each with the places of its lines.
 
     Most of such a list's links lead to other sites, and none of its links
     holds a picture or a heading, as a story card's does. A list under a label
@@ -1917,7 +1987,7 @@ def _source_links(article, lines, site):
         if outermost is not None:
             lists.setdefault(outermost, []).append(index)
     found = []
-    for indexes in lists.values():
+    for outermost, indexes in lists.items():
         links = [link for index in indexes for link in lines[index].links]
         label = lines[indexes[0] - 1].words if indexes[0] else ""
         if (
@@ -1927,8 +1997,25 @@ def _source_links(article, lines, site):
                 len(label) <= _MAX_LABEL_CHARS and _SITE_LIST_LABEL_RE.match(label)
             )
         ):
-            found += links
+            found.append((outermost, indexes))
     return found
+
+
+def _links_in_sentences(article, lines, site, has_paragraphs):
+    """The links that stand in sentences, where the extractor reads the words."""
+    return [
+        link for line in lines
+        if _is_prose(line) and not _opens_with_an_author(line, site)
+        and _is_read(line.block, article, has_paragraphs)
+        and line.links and not _follows_a_block(line)
+        for link in line.links
+    ]
+
+
+def _free_signs(tree):
+    """The first pair of signs for a link's mark that the page does not use, or None."""
+    used = set(_unescape_html("".join(tree.itertext())))
+    return next((pair for pair in _LINK_SIGNS if not used & set(pair)), None)
 
 
 def _is_plain_link(link):
@@ -2104,22 +2191,21 @@ def _hide_links(tree, archived_url, site):
     addresses by number. The page itself is left alone: its details are read
     from it afterwards.
     """
-    used = set(_unescape_html("".join(tree.itertext())))
-    signs = next((pair for pair in _LINK_SIGNS if not used & set(pair)), None)
+    signs = _free_signs(tree)
     if signs is None or _article_element(tree) is None:
         return tree, "", []
     hidden = copy.deepcopy(tree)
     article = _article_element(hidden)
-    lines, has_paragraphs = _article_lines(article), _has_paragraphs(hidden)
-    links = [
-        link for line in lines
-        if _is_prose(line) and not _opens_with_an_author(line, site)
-        and _is_read(line.block, article, has_paragraphs)
-        and line.links and not _follows_a_block(line)
-        for link in line.links
-    ]
-    links += _source_links(article, lines, site)
-    base = _base_address(tree, archived_url)
+    lines = _article_lines(article)
+    links = _links_in_sentences(article, lines, site, _has_paragraphs(hidden))
+    for _list, indexes in _source_lists(article, lines, site):
+        links += [link for index in indexes for link in lines[index].links]
+    return _write_marks(tree, hidden, links, signs, archived_url)
+
+
+def _write_marks(tree, hidden, links, signs, archived_url):
+    """Write these links of `hidden`, a copy of the page, as marks (see _hide_links)."""
+    base, has_paragraphs = _base_address(tree, archived_url), _has_paragraphs(hidden)
     addresses = {}
     for link in links:
         address = _link_target(link, base)
@@ -2254,6 +2340,28 @@ def _outside_the_text(article, came):
     return outside
 
 
+def _read_words(text):
+    """The extractor's text as a line of the page is looked up in it."""
+    # An address with a bracket in it is written between < and >.
+    text = re.sub(r"\]\(<(?:\\.|[^<>\\\n])*>\)", "]", text)
+    return _wapo_plain_comparison(re.sub(r"(?<!\\)</?(?:su[bp]|u)>", "", text))
+
+
+def _line_words(words):
+    """A line of the page as it is looked up in the extractor's text."""
+    return _wapo_plain_comparison(re.sub(
+        r"&#?\w+;", lambda reference: _unescape_html(reference[0]), words
+    ))
+
+
+def _author_names(author):
+    """The full names among a page's authors, for telling a note about one of them."""
+    return [
+        _comparable(name) for name in re.split(r"\s*[;,]\s*|\s+and\s+", author or "")
+        if " " in name.strip()
+    ]
+
+
 def _missing_passages(article, extracted, body, author, site):
     """The passages of an article that its text does not hold as the page has them.
 
@@ -2264,30 +2372,17 @@ def _missing_passages(article, extracted, body, author, site):
     there on counts. A line that is partly out of sight does not count either,
     because the extractor may rightly cut those words.
     """
-    def comparison(text):
-        # An address with a bracket in it is written between < and >.
-        text = re.sub(r"\]\(<(?:\\.|[^<>\\\n])*>\)", "]", text)
-        return _wapo_plain_comparison(re.sub(r"(?<!\\)</?(?:su[bp]|u)>", "", text))
-
-    def plain(words):
-        return _wapo_plain_comparison(re.sub(
-            r"&#?\w+;", lambda reference: _unescape_html(reference[0]), words
-        ))
-
     def is_read(element):
         return any(
-            plain(line.words) in whole for line in _text_lines(element)
+            _line_words(line.words) in whole for line in _text_lines(element)
             if len(line.words.split()) >= _MIN_PASSAGE_WORDS and _is_prose(line)
         )
 
-    names = [
-        _comparable(name) for name in re.split(r"\s*[;,]\s*|\s+and\s+", author or "")
-        if " " in name.strip()
-    ]
-    whole, finished = comparison(extracted), comparison(body)
+    names = _author_names(author)
+    whole, finished = _read_words(extracted), _read_words(body)
     lines, partly_unseen = _article_lines(article, is_read), _partly_unseen(article)
     passages = {
-        index: plain(line.words)
+        index: _line_words(line.words)
         for index, line in enumerate(lines)
         if _is_passage(line, names, site) and line.block not in partly_unseen
     }
@@ -2308,6 +2403,606 @@ def _missing_passages(article, extracted, body, author, site):
         lines[index].words for index, words in passages.items()
         if index < end and words not in whole
     ]
+
+
+class _Story(NamedTuple):
+    """Where the story stands on a page that marks no article.
+
+    `lines` are the lines of the whole page, and the other fields hold places
+    among them.
+    """
+
+    holder: object  # the element that holds the story
+    boxes: set  # that element and those in it that passages in the text stand in
+    lines: list
+    text: list  # the story's lines, without what stands beside them
+    passages: dict  # the passages of the page, and the words to look each up by
+    read: list  # the story's passages that are in the text
+
+
+def _around(line):
+    """The element a line stands in and all above it."""
+    return (line.block, *line.block.iterancestors())
+
+
+def _build(element):
+    """An element's tag, class and style. Blocks of one kind are built alike.
+
+    A copy from the archive has no classes left and a style on nearly every
+    element. Numbers in a class mostly count the blocks.
+    """
+    names = " ".join(sorted((element.get("class") or "").split()))
+    return element.tag, re.sub(r"\d+", "#", names), element.get("style") or ""
+
+
+def _path(block, holder):
+    """How the elements from a holder down to a block are built."""
+    path = []
+    while block is not holder:
+        path.append(_build(block))
+        block = block.getparent()
+    return tuple(reversed(path))
+
+
+def _without_styles(path):
+    return tuple((tag, names) for tag, names, _style in path)
+
+
+def _names(element):
+    return f"{element.get('id') or ''} {element.get('class') or ''}"
+
+
+def _is_named_as_text(element):
+    """Whether a publisher's name for an element says that it holds a story's text."""
+    return "articleBody" in (element.get("itemprop") or "").split() or bool(
+        _TEXT_NAME_RE.search(_names(element))
+    )
+
+
+def _kind(line, holder):
+    """The boxes a passage stands in below a holder, by their build.
+
+    For one in a list or a quotation they are those around it.
+    """
+    kind = []
+    for build in _path(line.block, holder):
+        if build[0] in _LIST_TAGS | {"blockquote"}:
+            break
+        if build[0] in {"div", "section"}:
+            kind.append(build)
+    return tuple(kind)
+
+
+def _main_kind(read, holder):
+    """The kind that most of these passages are of, as the holder sees them."""
+    return Counter(_kind(line, holder) for line, _words in read).most_common(1)[0][0]
+
+
+def _smallest_with_most(element, read):
+    """The smallest element in this one that holds most of these passages.
+
+    None when they stand there twice, as on a page with a copy to print.
+    """
+    held, total = {}, len({words for _line, words in read})
+    for line, words in read:
+        for above in _around(line):
+            held.setdefault(above, set()).add(words)
+    inner = [element]
+    while len(inner) == 1:
+        element = inner[0]
+        inner = [
+            child for child in element if len(held.get(child, ())) >= total * _STORY_SHARE
+        ]
+    return None if inner else element
+
+
+def _story_holder(page, read):
+    """The element that holds the story, by where the passages in the text stand.
+
+    `read` pairs each of those passages' lines with its words. The holder is the
+    smallest element with most of them in it, and then with most of those that
+    stand there in boxes of one kind, so that neither one from a header nor the
+    comments under the story widen it. An element that the publisher marks as
+    the text of the story is taken in its place. None when the holder is a part
+    of the page kept for other things.
+    """
+    read = [
+        (line, words) for line, words in read
+        if not any(above.tag in _OUTSIDE_STORY_TAGS for above in _around(line))
+    ]
+    holder, main = None, read
+    while main:
+        found = _smallest_with_most(page if holder is None else holder, main)
+        if found is None:
+            return None
+        if found is holder:
+            break
+        holder = found
+        main = [(line, words) for line, words in read if holder in _around(line)]
+        kind = _main_kind(main, holder)
+        main = [(line, words) for line, words in main if _kind(line, holder) == kind]
+    if holder is None:
+        return None
+    if holder is not page and holder.get("class") and any(
+        other is not holder and _build(other) == _build(holder)
+        and any(other in _around(line) for line, _words in read)
+        for other in holder.getparent()
+    ):
+        holder = holder.getparent()  # the story stands in columns
+    marked = [
+        element for element in page.iter()
+        if "articleBody" in (element.get("itemprop") or "").split()
+        or element.get("role") == "article"
+    ]
+    if len(marked) == 1 and (
+        sum(marked[0] in _around(line) for line, _words in read) * 2 > len(read)
+    ):
+        holder = marked[0]
+    apart = holder.tag in _LIST_TAGS or any(
+        above.tag not in {"body", "html"} and _READERS_PART_RE.search(_names(above))
+        for above in (holder, *holder.iterancestors())
+    )
+    return None if apart else holder
+
+
+def _standing_alike(places, lines, holder):
+    """Those of the passages in the text that are the story's, by how they stand.
+
+    One that stands like no other may have strayed in, and so may those in boxes
+    of another kind. A list or a quotation is the story's where it stands in the
+    same boxes.
+    """
+    if not places:
+        return []
+    main = _main_kind([(lines[place], None) for place in places], holder)
+    paths = {place: _path(lines[place].block, holder) for place in places}
+    built = Counter(paths.values())
+
+    def is_of_the_kind(place):
+        kind = _kind(lines[place], holder)
+        return kind == main or kind == main[:len(kind)] and any(
+            tag in _LIST_TAGS | {"blockquote"} for tag, _names, _style in paths[place]
+        )
+
+    return [place for place in places if built[paths[place]] > 1 and is_of_the_kind(place)]
+
+
+def _find_story(tree, body, author, requested_url):
+    """The story on a page that marks no article, or None when it cannot be told.
+
+    Nothing on such a page says which element holds the story. It is worked out
+    from the passages that came through, and any sign that they are several
+    stories, a thread or a list of links leaves the page alone.
+    """
+    page = next(tree.iter("body"), tree)
+    lines = _text_lines(page)
+    if len(lines) > _MAX_STORY_LINES or len(body) > _MAX_STORY_CHARS or any(
+        _FORUM_DATA_RE.search(script.text or "") for script in tree.iter("script")
+    ):
+        return None
+    names, site, finished = _author_names(author), _host(requested_url), _read_words(body)
+    passages = {
+        place: _line_words(line.words) for place, line in enumerate(lines)
+        if _is_passage(line, names, site) and not _ABOUT_THE_POST_RE.match(line.words)
+    }
+    came = [place for place, words in passages.items() if words in finished]
+    # A story follows its headline.
+    start = next((place for place, line in enumerate(lines) if line.block.tag == "h1"), -1)
+    holder = _story_holder(
+        page, [(lines[place], passages[place]) for place in came if place > start]
+    )
+    if holder is None:
+        return None
+
+    within, sizes = set(holder.iter()), Counter()
+    inside = [place for place, line in enumerate(lines) if line.block in within]
+    for place in inside:
+        for element in _around(lines[place]):
+            sizes[element] += len(lines[place].words)
+    beside = _beside_the_text(holder, size=lambda element: sizes[element])
+    beside.update(table for table in holder.iterdescendants("table"))
+    text = [
+        place for place in inside
+        if place > start and beside.isdisjoint(_around(lines[place]))
+    ]
+    read = _standing_alike(sorted(set(came) & set(text)), lines, holder)
+    if not read:
+        return None
+
+    def boxes(places):
+        return {
+            above for place in places for above in _around(lines[place]) if above in within
+        }
+
+    around_all = boxes(read)
+    end = next((
+        place for place in text if place > read[0]
+        and _opens_another_part(lines[place], around_all)
+    ), len(lines))
+    inside, text, read = (
+        [place for place in places if place < end] for places in (inside, text, read)
+    )
+    story = _Story(holder, boxes(read), lines, text, passages, read)
+    known = len({passages[place] for place in read})
+    if (
+        known < _MIN_STORY_PASSAGES
+        or known * 2 < len({passages[place] for place in came if place < end})
+        # What stands between the headline and the holder is more likely the story.
+        or start >= 0 and sum(
+            start < place < inside[0] for place in passages
+        ) >= _MIN_STORY_PASSAGES
+        or not _is_one_story(story, inside, requested_url)
+    ):
+        return None
+    return story
+
+
+def _opens_another_part(line, boxes):
+    """Whether a label among the story's boxes opens the comments or other stories."""
+    return (
+        len(line.words) <= _MAX_LABEL_CHARS
+        and bool(_SITE_LIST_LABEL_RE.match(line.words) or _READERS_LABEL_RE.match(line.words))
+        and not _SENTENCE_END_RE.search(line.words)
+        and (line.block in boxes or line.block.getparent() in boxes)
+    )
+
+
+def _is_stamp(line):
+    """Whether a short line is a date, a name or a button, as every post has them."""
+    return len(line.words) <= _MAX_LABEL_CHARS and (
+        bool(_STAMP_LINE_RE.search(line.words))
+        or any(" ".join(time.text_content().split()) == line.words
+               for time in line.block.iter("time"))
+    )
+
+
+def _kind_of_post(box):
+    """What a publisher's name for a box says it is, if that is one post of several."""
+    kind = _POST_KIND_RE.search(box.get("itemtype") or "")
+    name = _POST_NAME_RE.search(_names(box)) if box.tag != "p" else None
+    return kind[0] if kind else name[1].lower() if name else None
+
+
+def _is_a_row_of_posts(story, inside):
+    """Whether boxes built alike each open with a short line, as with a name.
+
+    A heading that opens a section of a story is told by its tag.
+    """
+    opened, seen = Counter(), set()
+    for place in inside:
+        line = story.lines[place]
+        if any(above.tag in {"aside", "figure", "nav"} for above in _around(line)):
+            continue
+        for box in _around(line):
+            if box is story.holder:
+                break
+            if box in story.boxes and box not in seen and box.tag != "p" and (
+                place not in story.passages and len(line.words) <= _MAX_LABEL_CHARS
+                and not re.fullmatch(r"h[1-6]", line.block.tag)
+                and not _SENTENCE_END_RE.search(line.words)
+            ):
+                opened[_path(box, story.holder)] += 1
+            seen.add(box)
+    return max(opened.values(), default=0) > 1
+
+
+def _is_parted_by_names(story):
+    """Whether short lines built alike stand between the passages again and again.
+
+    Where posts or stories follow each other without a box, each still opens with
+    a name or ends in a button, in whatever language. A short line that closes
+    like a sentence can be the story's, and so can a heading.
+    """
+    lines, parting = story.lines, Counter()
+    first, last = (story.text.index(story.read[end]) for end in (0, -1))
+    for before, place, after in zip(
+        story.text[first:last], story.text[first + 1:], story.text[first + 2:]
+    ):
+        line = lines[place]
+        if (
+            place not in story.passages and len(line.words) <= _MAX_LABEL_CHARS
+            and (before in story.passages or after in story.passages)
+            and re.search(r"[^\W\d_]", line.words)
+            and not re.fullmatch(r"h[1-6]", line.block.tag)
+            and not _SENTENCE_END_RE.search(line.words)
+            and not _ADVERTISEMENT_RE.fullmatch(line.words)
+            and not any(above.tag in {"aside", "figure", "nav"} for above in _around(line))
+        ):
+            parting[_path(line.block, story.holder)] += 1
+    return max(parting.values(), default=0) > 2
+
+
+def _is_led_by_a_link(lines, place):
+    """Whether a passage reads as a note on a link: before it, over it or around it."""
+    line = lines[place]
+    opening = " ".join(line.links[0].text_content().split()) if line.links else ""
+    return bool(
+        opening and line.words.startswith(opening)
+        or len(line.unlinked) * 2 < len(line.words)
+        or place and lines[place - 1].links and not lines[place - 1].unlinked
+    )
+
+
+def _is_one_story(story, inside, requested_url):
+    """Whether what a holder holds is one story, and no row of posts or of links.
+
+    Each post, comment or story in a row brings a title, a date, a name or a
+    button of its own, in the same markup every time. On a page of links most
+    passages stand by one. `inside` holds the places of all the holder's lines.
+    """
+    lines, read, base = story.lines, story.read, f"https://{_host(requested_url)}/"
+    stamps = {}
+    for place in inside:
+        line = lines[place]
+        if read[0] < place < read[-1] and re.fullmatch(r"h[1-6]", line.block.tag):
+            address = _link_target(line.links[0], base) if (
+                line.links and not line.unlinked and line.block.getparent() in story.boxes
+            ) else None
+            if line.block.tag == "h1" or address and not _same_page(address, requested_url):
+                return False
+        if place not in story.passages and _is_stamp(line) and not any(
+            above.tag in {"aside", "figure", "nav"} for above in _around(line)
+        ):
+            before = stamps.setdefault(_build(line.block), place)
+            if any(before < passage < place for passage in read):
+                return False
+    posts = Counter(
+        kind for box in story.boxes
+        if box is not story.holder and (kind := _kind_of_post(box))
+    )
+    rows = [
+        sum(bool(cell.text_content().strip()) for cell in row)
+        for row in story.holder.iter("tr")
+    ] if story.holder.tag in {"table", "tbody", "tr"} else []
+    own = [place for place in story.text if place in story.passages]
+    return (
+        max(posts.values(), default=0) < 2
+        and sum(cells > 1 for cells in rows) < 2
+        and sum(_is_led_by_a_link(lines, place) for place in own) * 3 <= len(own)
+        and not _is_a_row_of_posts(story, inside)
+        and not _is_parted_by_names(story)
+        and not _stands_among_its_like(story)
+    )
+
+
+def _stands_among_its_like(story):
+    """Whether elements like the holder have at least half as much to say as it has.
+
+    They are the next posts of a thread or the next stories of a list, of which
+    the extractor may read the first alone.
+    """
+    named = next((above for above in (story.holder, *story.holder.iterancestors())
+                  if above.get("class") and above.tag not in {"body", "html"}), None)
+    if named is None:
+        return False
+    own, kind = set(story.text) | set(_next_columns(story)), _build(named)[:2]
+    others = sum(
+        named not in _around(story.lines[place])
+        and any(_build(above)[:2] == kind for above in _around(story.lines[place]))
+        for place in story.passages if place not in own
+    )
+    return others * 2 >= len(story.read)
+
+
+def _next_columns(story):
+    """The places of the passages in the boxes that carry on where the holder ends.
+
+    Such a box stands beside the holder under the same name, one for a story's
+    text, and a passage opens it. A post by somebody else or the next story
+    opens with a name or a title. The extractor reads the first box alone.
+    """
+    found, holder, passed = [], story.holder, False
+    if not _is_named_as_text(holder):
+        return found
+    for place, line in enumerate(story.lines):
+        around = _around(line)
+        if holder in around:
+            passed = True
+            continue
+        if not passed or any(above.tag in _BESIDE_TEXT_TAGS for above in around) or (
+            _ADVERTISEMENT_RE.fullmatch(line.words)
+        ):
+            continue
+        column = next(
+            (above for above in around if above.getparent() is holder.getparent()), None
+        )
+        if (
+            column is None or not _is_named_as_text(column)
+            or _build(column)[:2] != _build(holder)[:2] or place not in story.passages
+        ):
+            break
+        found.append(place)
+    return found
+
+
+def _is_a_plain_box(box, line):
+    """Whether a box without a name or a style holds this line and nothing else."""
+    return (
+        not any(element.get(name) for element in box.iter("blockquote", "div", "p", "section")
+                for name in ("class", "id", "style"))
+        and next(box.iter("button", "iframe", "img", "input", "svg", "video"), None) is None
+        and [other.words for other in _text_lines(box)] == [line.words]
+    )
+
+
+def _is_a_list_of_sentences(box, story, place):
+    """Whether every line of a list is a passage, and none of them a note on a link."""
+    first = last = place
+    while box in _around(story.lines[first - 1]):
+        first -= 1
+    while last + 1 < len(story.lines) and box in _around(story.lines[last + 1]):
+        last += 1
+    return first > 0 and all(
+        each in story.passages for each in range(first, last + 1)
+    ) and not any(
+        _is_led_by_a_link(story.lines, each) for each in range(first, last + 1)
+    )
+
+
+def _lost_passages(story, extracted):
+    """The places of the story's passages that its text lacks.
+
+    A passage counts where it stands like those that came through. Between two
+    of them it may also be loose words or stand in a plain box of its own, or in
+    a paragraph with another name. Before the first and after the last, where a
+    site sets what is no part of the story, only the passages that follow on
+    without another line or a rule between them count, and a plain box only when
+    the holder is named as the story's text. Nothing is lost where more is
+    missing than came through: the story is not what it was taken for.
+    """
+    lines, holder = story.lines, story.holder
+    whole, unseen = _read_words(extracted), _partly_unseen(holder)
+    first, last = (story.text.index(story.read[end]) for end in (0, -1))
+    came = {
+        place for place in story.text
+        if place in story.passages and story.passages[place] in whole
+    }
+    alike = {_path(lines[place].block, holder) for place in story.read}
+    # In a copy from the archive the paragraphs before a picture or an
+    # advertisement can have a style of their own.
+    unstyled = {_without_styles(path) for path in alike}
+    others = {
+        _path(lines[place].block, holder) for place in story.text[first:last]
+        if place in came
+    }
+    alike.update(path for path in others if _without_styles(path) in unstyled)
+    lists = {}
+
+    def is_lost(place, between=False):
+        if place not in story.passages or place in came:
+            return False
+        line = lines[place]
+        if line.block in unseen:
+            return False
+        if _path(line.block, holder) in alike:
+            return True
+        if not between and not _is_named_as_text(holder):
+            return False
+        box = line.block
+        while box not in story.boxes and box.getparent() not in story.boxes:
+            box = box.getparent()
+        if box.tag in {"ol", "ul"} and box not in lists:
+            lists[box] = _is_a_list_of_sentences(box, story, place)
+        return (
+            box in story.boxes or between and box.tag == "p" or lists.get(box, False)
+            or _is_a_plain_box(box, line)
+        )
+
+    def opens_after_a_rule(place):
+        box = lines[place].block
+        while box not in story.boxes and box.getparent() not in story.boxes:
+            box = box.getparent()
+        return box is not holder and next(box.itersiblings(preceding=True), box).tag == "hr"
+
+    lost = [place for place in story.text[first:last] if is_lost(place, True)]
+    for run, headings in ((story.text[:first][::-1], True), (story.text[last + 1:], False)):
+        for place in run:
+            if is_lost(place) and (headings or not opens_after_a_rule(place)):
+                lost.append(place)
+            elif place not in came and not (
+                headings and re.fullmatch(r"h[2-6]", lines[place].block.tag)
+            ):
+                break
+    if len(lost) > len(story.read):
+        return []
+    return sorted(lost) + [
+        place for place in _next_columns(story) if story.passages[place] not in whole
+    ]
+
+
+def _lost_source_lists(story, extracted, site):
+    """The places of the lines in the story's lists of outside sources that were lost.
+
+    Such a list stands among the story's passages, or after them under a label
+    that says what it is.
+    """
+    found, whole = [], _read_words(extracted)
+    lines = [story.lines[place] for place in story.text]
+    for outermost, indexes in _source_lists(story.holder, lines, site):
+        places = [story.text[index] for index in indexes]
+        label = lines[indexes[0] - 1].words if indexes[0] else ""
+        if (
+            outermost.getparent() in story.boxes
+            and places[0] > story.read[0]
+            and (places[-1] < story.read[-1] or _SOURCES_LABEL_RE.match(label))
+            and not any(_line_words(story.lines[place].words) in whole for place in places)
+        ):
+            found += places
+    return found
+
+
+def _mark_lost(tree, story, passages, sources, archived_url, site):
+    """Set the links in these lines of a story aside, as _hide_links() does."""
+    signs = _free_signs(tree)
+    within = [
+        story.lines[place] for place in passages if story.holder in _around(story.lines[place])
+    ]
+    # Where words in a <div> came through, the paragraphs are somebody else's.
+    has_paragraphs = _has_paragraphs(tree) and all(
+        story.lines[place].block.tag != "div" for place in story.read
+    )
+    links = _links_in_sentences(story.holder, within, site, has_paragraphs)
+    links += [link for place in sources for link in story.lines[place].links]
+    if signs is None or not links:
+        return tree, "", []
+    hidden = copy.deepcopy(tree)
+    twins = dict(zip(tree.iter(), hidden.iter()))
+    return _write_marks(tree, hidden, [twins[link] for link in links], signs, archived_url)
+
+
+def _only_brings_back(before, after, wanted):
+    """Whether a text is another one with some of these words added and nothing changed."""
+    def lines(text):
+        return [
+            line for each in text.split("\n")
+            if (line := re.sub(r"^\s*(?:[-*+]|\d+[.)])\s", "", each).strip())
+        ]
+
+    kept, position, brought = lines(before), 0, False
+    for line in lines(after):
+        expected = kept[position] if position < len(kept) else ""
+        if expected and line == expected:
+            position += 1
+            continue
+        whole = words = _read_words(line)
+        for passage in wanted:
+            words = words.replace(passage, "")
+        if words == whole:
+            return False
+        brought = True
+        if not words:
+            continue
+        # A table's cell is one line, whatever stands in it.
+        same = next((
+            index for index, sign in enumerate(expected) if line[index:index + 1] != sign
+        ), len(expected))
+        if words != _read_words(expected) or not line.endswith(expected[same:]):
+            return False
+        position += 1
+    return brought and position == len(kept)
+
+
+def _bring_back(tree, story, text, archived_url, site, read_text):
+    """The page's text with the passages in it that the extractor dropped for their links.
+
+    On a page without a marked article the story is known only once its text
+    has been read. Where passages of it are missing, their links are set aside
+    and the page is read again. The second text is taken if all it does is
+    bring lines of the story back.
+    """
+    passages = _lost_passages(story, text)
+    sources = _lost_source_lists(story, text, site)
+    marked, signs, addresses = _mark_lost(
+        tree, story, passages, sources, archived_url, site
+    )
+    if not addresses:
+        return text
+    again = _restore_links(read_text(marked) or "", signs, addresses)
+    wanted = sorted(
+        {_line_words(story.lines[place].words) for place in passages + sources} - {""},
+        key=len, reverse=True,
+    )
+    return again if _only_brings_back(text, again, wanted) else text
 
 
 def _missing_text_note(passages):
@@ -2866,6 +3561,18 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
     pictures = _prepare_page(tree, archived_url, is_ft=is_ft)
     marked, signs, addresses = _hide_links(tree, archived_url, _host(requested_url))
 
+    def read_text(page):
+        return trafilatura.extract(
+            page,
+            url=archived_url,
+            output_format="markdown",
+            include_comments=False,
+            include_tables=True,
+            include_images=True,
+            include_formatting=True,
+            include_links=True,
+        )
+
     stdout_capture, stderr_capture = io.StringIO(), io.StringIO()
     with warnings.catch_warnings(), contextlib.redirect_stdout(
         stdout_capture
@@ -2880,16 +3587,7 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                 "status": "missing",
             }
         try:
-            body = trafilatura.extract(
-                marked,
-                url=archived_url,
-                output_format="markdown",
-                include_comments=False,
-                include_tables=True,
-                include_images=True,
-                include_formatting=True,
-                include_links=True,
-            )
+            body = read_text(marked)
             if not is_ft:
                 metadata = trafilatura.extract_metadata(tree, default_url=archived_url)
         except (ValueError, TypeError, UnicodeError, etree.LxmlError) as e:
@@ -2928,7 +3626,28 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                 article_metadata["site"] = "The New York Times"
     notes = list(wapo_notes)
     if body:
-        body = extracted = _restore_links(body, signs, addresses)
+        body = _restore_links(body, signs, addresses)
+        article, story = _article_element(tree), None
+        # The Post's page and the app's name their article, or it is not looked for.
+        if article is None and not is_ft and not wapo_direct:
+            closed, _note = _drop_closing_furniture(
+                body, article_metadata["author"], _host(requested_url)
+            )
+            story = _find_story(
+                tree, closed, article_metadata["author"], requested_url
+            )
+        if story is not None:
+            with warnings.catch_warnings(), contextlib.redirect_stdout(
+                stdout_capture
+            ), contextlib.redirect_stderr(stderr_capture), contextlib.suppress(
+                # The text that was read first still holds.
+                ValueError, TypeError, UnicodeError, etree.LxmlError
+            ):
+                warnings.simplefilter("ignore")
+                body = _bring_back(
+                    tree, story, body, archived_url, _host(requested_url), read_text
+                )
+        extracted = body
         notes.extend(_left_out_pictures(body, pictures))
         if preview:
             if _host(requested_url) == "nytimes.com" and _nyt_truncation_marker(tree):
@@ -2952,15 +3671,18 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         )
         if closing:
             notes.append(closing)
-        article = _article_element(tree)
+        lost = []
         # The Post's text is held against its source below, and fails if it lacks any.
         if article is not None and not wapo_direct:
-            missing = _missing_text_note(_missing_passages(
+            lost = _missing_passages(
                 article, extracted, body,
                 article_metadata["author"], _host(requested_url),
-            ))
-            if missing:
-                notes.append(missing)
+            )
+        elif story is not None:
+            lost = [story.lines[place].words for place in _lost_passages(story, extracted)]
+        missing = _missing_text_note(lost)
+        if missing:
+            notes.append(missing)
         short = _short_text_note(body, is_ft=is_ft)
         if short:
             notes.append(short)

@@ -96,9 +96,11 @@ or two short paragraphs may be a preview. Single-copy requests keep that text
 with a warning. None of these checks can establish that an article is complete.
 
 When sentences of the page's article are missing from the returned text, the
-Retrieval Notes count them and give the opening words of the first few. A lost
-heading or list of links is not reported. A Washington Post page read directly
-is held against its own source text, and the call fails if any is missing.
+Retrieval Notes count them and give the opening words of the first few. A page
+that does not mark its article is checked only where the story can be told from
+the rest of the page. A lost heading or list of links is not reported. A
+Washington Post page read directly is held against its own source text, and the
+call fails if any is missing.
 
 `wsj_referrer` requests an article directly from `wsj.com` or
 `www.wsj.com` in a fresh, signed-out headless Chromium session using the
