@@ -163,6 +163,10 @@ Two days and one car. Which would you do first?
 ```
 ````
 
+A live page also gives the date of its post. It then stands above the time of
+the scrape and on the same clock, as `*Posted: 2018-07-25T12:13:36-05:00*`. A
+page that gives no date, or one that cannot be read, gets no such line.
+
 ## 4. How a scrape runs
 
 1. Check the address is a Reddit thread, a share link, or one comment's own

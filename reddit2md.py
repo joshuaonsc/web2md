@@ -477,6 +477,15 @@ def render(node, depth, out, ctx):
             render(child, depth + 1, out, ctx)
 
 
+def _posted(post):
+    """When the post was made, on the server's clock like "Recorded", or ""."""
+    try:
+        made = datetime.fromtimestamp(post.get("created_utc"), timezone.utc)
+        return made.astimezone().isoformat(timespec="seconds")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""  # no date, or none that can be read
+
+
 def to_md(data, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0):
     p = data[0]["data"]["children"][0]["data"]
     ctx = {
@@ -496,6 +505,7 @@ def to_md(data, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0):
 
     url = "https://www.reddit.com" + p["permalink"]
     recorded = datetime.now().astimezone().isoformat(timespec="seconds")
+    posted = _posted(p)
 
     out = [
         f"# {p['title']}",
@@ -504,6 +514,7 @@ def to_md(data, expand_deep=False, expand_wide=False, delay=2.0, buffer=1.0):
         "",
         f"*u/{p['author']} in r/{p['subreddit']} — {p['score']} pts, {p['num_comments']} comments*",
         "",
+        *([f"*Posted: {posted}*", ""] if posted else []),
         f"*Recorded: {recorded}*",
         "",
         body,
