@@ -547,11 +547,11 @@ There is no completeness phrase (5.1). The program that picks the main text out
 of a page does not say what text it left behind, so the sentences of the page's
 `<article>` are looked up in the text it gave. The Retrieval Notes count the
 passages that are missing or cut and give the opening words of up to three. A
-list of links that a line of the text still leads into is named in a note of its
-own (5.19). The lookup of sentences passes over headings, labels, lines of
-nothing but links, lines that are partly hidden from view and whatever the site
-sets beside or after the story, because a warning on a good page would teach the
-reader to ignore it.
+list of links has a note of its own when the text holds the line that leads into
+it and nothing of the list (5.19). The lookup of sentences passes over headings,
+labels, lines of nothing but links, lines that are partly hidden from view and
+whatever the site sets beside or after the story, because a warning on a good
+page would teach the reader to ignore it.
 After the last passage that came through, it stops where the page leaves the
 box that holds the story; a second column built like the first still belongs to
 it. A page without an `<article>` is not checked, nor is one whose `<article>`
@@ -619,23 +619,42 @@ lists of the site's own stories are given no marks, and Trafilatura still drops
 them.
 
 A list of the site's own pages can belong to the article all the same: the
-documents a story rests on, or a reporter's earlier pieces. Trafilatura dropped
-most of those lists too, and left the line above with nothing under it. That
-line now decides. A sentence that ends in a colon or points at a list ("Here are
-the letters.") keeps the list after it, if the sentence is set as the story's
-paragraphs are. A heading can as well be the label of a box, so it is asked for
-more. The story has to stand before it and go on after its list. The two may not
-share a box of their own, unless other parts of the story have boxes like it,
-and the links have to read as titles. A list with no such line above it still
-goes, and so does one under the wording a site uses for its other stories, one
-with pictures or summaries in it, and a row of links to sections, authors or
-parts of the page.
+documents a story rests on, or a reporter's earlier pieces. Trafilatura drops
+most of those lists too. The line above tells which list is the article's. A
+sentence that ends in a colon or points at a list ("Here are the letters.")
+keeps the list after it, if the sentence is set as the story's paragraphs are.
+A heading can as well be the label of a box, so it is asked for more. It has
+three words or more and looks like the story's other headings. The story stands
+before it and goes on after its list. The two share no box of their own, unless
+other parts of the story have boxes like it, and the links read as titles. Such
+a list gets the marks that links in sentences get.
+
+Any other list is left to Trafilatura as it stands, and so is a single link on a
+line of its own. A list under wording a paper uses for itself is one of these
+("Related", "Our coverage", "What you need to know today"), wherever it stands.
+Rows of links to sections, authors or parts of the page are left too. Cards for
+other stories are known by a heading or a second line in an item, and under a
+heading by a date. A site that sets its other stories into the run of the text
+under a heading of three plain words still gets them kept.
+
+A list that stays can change how the rest of the page is read. Trafilatura reads
+text in `<div>`s only while the page has little in `<p>`s, and a kept list can
+tip that balance and cost the story. So a page with such a list is read twice,
+without the list's marks and with them. The reading with the marks is returned
+only if it has every line of the other one. The second reading takes time, and a
+page of more than 6,000 elements goes without the search for lists. The saved
+pages this was built on have under 3,000.
 
 The rule for the end of the text would take a short sentence there along with
-its list. The list alone is given up in that place, so the sentence stays.
-Where the text keeps a heading or a sentence whose list is gone, the Retrieval
-Notes name the list. They stay silent about a list under a label of the site's
-own.
+its list. The list alone is given up in that place, so the sentence stays. A
+sentence that shares one block with its list still goes with it, and the note
+on the end of the text names the two.
+
+The Retrieval Notes name a list that the text points at and lacks. A sentence
+that leads into a list points at it. A heading does so only when nothing else
+stands under it in the text, because sites set boxes of links between a heading
+and the story below. A list counts as present when the text has one of its lines
+or links. Lists under "Related" and similar labels are passed over.
 
 A review of this step found that the marks could do what they were there to
 prevent. A long link in a sentence can be all that keeps Trafilatura from taking
@@ -1077,12 +1096,13 @@ Live pages are loaded sparingly and one at a time.
   tells us about those copies alone. A check page
   is known by its wording, and one in other words comes back as a few words
   that the Retrieval Notes call very short. Text left out of an article is noted
-  when it reads as a sentence, and a list of links when the line that leads into
-  it is still in the text. A lost heading or label is not noted, and neither is
-  anything on a page without an `<article>` (5.18). A heading whose list closes
-  the article goes with it, and nothing says so. A list of the site's other
-  stories stays where the site sets it in the run of the story under a heading
-  that sounds like the author's (5.19). A picture that
+  when it reads as a sentence, and a list of links when a sentence of the text
+  leads into it or a heading has nothing else under it. Other lost lists,
+  headings and labels go without a note, and so does anything on a page without
+  an `<article>` (5.18). A box of links set between a sentence with a colon and
+  the reported speech it leads into is named as if the article had lost it. A
+  list of the site's other stories stays where the site sets it in the run of
+  the story under a heading that sounds like the author's (5.19). A picture that
   stands apart from the text is named only when it has a caption (5.20). What a
   site sets after its article is recognised by its shape, and a shape no trial
   has shown stays in the text (5.19).

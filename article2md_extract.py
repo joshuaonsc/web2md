@@ -301,6 +301,24 @@ _OTHER_STORIES_RE = re.compile(
     r"may|might|missed)|(?:for you|news|reading|reads)$)",
     re.IGNORECASE,
 )
+# Wording in which a paper speaks for itself: it tells the reader what to do, or
+# names itself, a part of the paper or the day. An author may write so too. A
+# list under such a line does not stay, and the Retrieval Notes may still name it.
+_SITE_S_VOICE_RE = re.compile(
+    r"(?:a guide to|before|catch up|check out|click|coming up|discover|dive|"
+    r"earlier (?:in|this)|explore|find|follow|for (?:a|more)|get|have a|hear|"
+    r"here's (?:how|what)|hot|inside|join|keep up|learn|listen|meet|next (?:in|on|up)|now on|"
+    r"play|read|see|send|share|sign|start|stay|support|take|tap|tell|things to|to (?:learn|read)|"
+    r"try|understanding|visit|vote|want|watch|what (?:readers|to know))\b|"
+    r"(?:[\w'-]+ ){2}(?:news|stories)$|"
+    r".*\b(?:advertisement|(?:best|rest) of|(?:big|long) (?:read|story)|briefing|"
+    r"correspondents|coverage|desk|edition|exclusives|explaine[dr]|favou?rites|journalism|"
+    r"(?:external|helpful|useful) links|live|magazine|members|newsletters?|newsroom|"
+    r"on the site|opinions?|our|package|paid|partner(?:s|ship)?|photos|picks|podcast|print|quiz|"
+    r"recommend(?:ed|s)?|reporters|right now|series|sponsored|subscribers?|"
+    r"this (?:article|story|week|weekend)|today(?:'s)?|topics|us|videos?|we|week's|whatsapp|"
+    r"you(?:'ll|'re|rs?)?)\b", re.IGNORECASE,
+)
 # A sentence that points at a list and ends in a full stop: "Here are the
 # letters.", "They are listed below."
 _POINTS_AT_A_LIST_RE = re.compile(
@@ -310,16 +328,19 @@ _POINTS_AT_A_LIST_RE = re.compile(
 )
 _SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?…])[\"'”’)\]]*\s+")
 _QUOTED_WORDS_RE = re.compile(r"“[^”]*(?:”|$)|\"[^\"]*(?:\"|$)|‘.*?(?:’(?!\w)|$)")
-_LIST_SIGN_RE = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+")
-# The page of a section or a topic. An address with a year in it is a story's.
+_LIST_SIGN_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+# The page of a section or a topic.
 _SECTION_PAGE_RE = re.compile(
     r"/(?:categor(?:y|ies)|hubs?|keywords?|labels?|sections?|subjects?|tags?|t|themes?|"
     r"topics?)/", re.IGNORECASE,
 )
-_YEAR_IN_ADDRESS_RE = re.compile(r"/(?:19|20)\d\d\b")
 # A heading leads into a list of the story's own only where the story goes on
 # after it for this many words. A credit or a word to the reader is shorter.
 _MIN_WORDS_AFTER_LIST = 20
+# Lists of the story's own are looked for on a page of up to this many elements.
+# The search takes time, and so does the second reading that a list calls for. A
+# page that runs out of time is lost whole.
+_MAX_ELEMENTS_FOR_LISTS = 6000
 # Links to these are how a page offers to share a story, to follow the site or
 # to fetch its app. They do not make a list one of outside sources.
 _SHARING_HOSTS = {
@@ -1996,14 +2017,19 @@ class _LedList(NamedTuple):
     """A list of links on the page, and the line of text that leads into it."""
 
     lead: _Line
-    headed: bool  # by a heading or a short label, and not by a sentence
+    headed: bool  # by a heading or a line in bold, and not by a sentence
     items: list  # the list's lines
     after: int  # where the lines after the list begin
 
 
+def _label_words(words):
+    """The words of a line that name the links under it, for the patterns above."""
+    return _SENTENCE_BREAK_RE.split(words.replace("’", "'"))[-1].rstrip(" :")
+
+
 def _offers_other_stories(words):
     """Whether a line is what a site writes over links to its own other pages."""
-    words = _SENTENCE_BREAK_RE.split(words.replace("’", "'"))[-1].rstrip(" :")
+    words = _label_words(words)
     bare = words[_LABEL_OPENING_RE.match(words).end():] if (
         _LABEL_OPENING_RE.match(words)
     ) else words
@@ -2011,6 +2037,17 @@ def _offers_other_stories(words):
         label.match(form)
         for label in (_SITE_LIST_LABEL_RE, _ABOUT_THE_SITE_RE, _OTHER_STORIES_RE)
         for form in (words, bare)
+    )
+
+
+def _may_be_the_site_s(words, headed):
+    """Whether a site might set a line over a list of its own, by the line's words.
+
+    A heading of one or two words names a section of the paper as often as a
+    part of the story.
+    """
+    return bool(
+        headed and len(words.split()) < 3 or _SITE_S_VOICE_RE.match(_label_words(words))
     )
 
 
@@ -2025,12 +2062,10 @@ def _subheading(line):
 def _leads_in(line):
     """How a line leads into what follows it: "heading", "sentence" or None.
 
-    A sentence does so when it ends in a colon or points at a list. A heading,
-    a line in bold and a short label with a colon do so by their place.
+    A sentence does so when it ends in a colon or points at a list. A heading
+    and a line in bold do so by their place.
     """
-    if _JOINING_WORDS_RE.fullmatch(line.unlinked) or line.block.tag == "h1" or (
-        next(line.block.iterancestors("h1"), None) is not None
-    ):
+    if _JOINING_WORDS_RE.fullmatch(line.unlinked):
         return None
     if _subheading(line) is not None:
         return "heading"
@@ -2041,7 +2076,7 @@ def _leads_in(line):
     ):
         return "heading"
     if colon:
-        return "sentence" if len(line.words.split()) >= _MIN_PASSAGE_WORDS else "heading"
+        return "sentence" if len(line.words.split()) >= _MIN_PASSAGE_WORDS else None
     last = _SENTENCE_BREAK_RE.split(line.words)[-1]
     if _SENTENCE_END_RE.search(last) and _POINTS_AT_A_LIST_RE.match(last):
         return "sentence"
@@ -2065,8 +2100,9 @@ def _set_as(block, article):
 def _list_after(lines, index, article):
     """The lines of the list that follows a line: a <ul> or <ol>, or lines of links.
 
-    Without a list's tags each line has one link, which makes up most of it,
-    and all of them are set alike.
+    Without a list's tags, links make up at least half of each line and the
+    lines are set alike. A single line with a link is no list. It is more often
+    a promotion, a button or the time of an entry in a live blog.
     """
     if index + 1 == len(lines):
         return []
@@ -2083,13 +2119,12 @@ def _list_after(lines, index, article):
             if line.block is not outermost and outermost not in line.block.iterancestors():
                 break
         elif (
-            len(line.links) != 1
-            or len(" ".join(line.links[0].text_content().split())) * 2 < len(line.words)
+            len(line.unlinked) * 2 > len(line.words)
             or line.block is not first.block and _set_as(line.block, article) != setting
         ):
             break
         items.append(line)
-    return items if sum(bool(line.links) for line in items) * 2 >= len(items) else []
+    return items if sum(bool(line.links) for line in items) > 1 else []
 
 
 def _read_as_titles(links):
@@ -2101,8 +2136,7 @@ def _is_section_link(words, path):
     """Whether a link leads to the front page or to a page that lists stories."""
     step, slug = path.strip("/").casefold(), re.sub(r"[\W_]+", "-", words.casefold())
     return not step or bool(
-        _SECTION_PAGE_RE.search(path) and not _YEAR_IN_ADDRESS_RE.search(path)
-        or len(step) > 2 and len(words.split()) < 3
+        _SECTION_PAGE_RE.search(path) or len(step) > 2 and len(words.split()) < 3
         and (slug.startswith(step) or step.startswith(slug))
     )
 
@@ -2141,7 +2175,7 @@ def _list_in_the_line(line):
 
     "The papers are these: one, two and three."
     """
-    if not _read_as_titles(line.links) or _is_prose(line):
+    if not _read_as_titles(line.links):
         return None
     first = next(
         words for link in line.links if (words := " ".join(link.text_content().split()))
@@ -2168,15 +2202,16 @@ def _led_lists(article, lines, base):
     leads into, a quotation with no speaker of its own, a table or a list in
     plain words: a site can set a box anywhere between two paragraphs.
     """
-    found = []
-    for index, lead in enumerate(lines):
-        before, kind = _list_in_the_line(lead), None
+    found, after = [], 0
+    while after < len(lines):
+        lead, kind = lines[after], None
+        before, after = _list_in_the_line(lead), after + 1
         if before is not None:
-            lead, items, after = before, [lead], index + 1
+            lead, items = before, [lead]
         else:
             kind = _leads_in(lead)
-            items = _list_after(lines, index, article) if kind else []
-            after = index + 1 + len(items)
+            items = _list_after(lines, after - 1, article) if kind else []
+            after += len(items)  # a list's own lines lead into no other list
         links = [link for line in items for link in line.links]
         if not links or _offers_other_stories(lead.words) or _is_site_s_row(links, base):
             continue
@@ -2197,27 +2232,21 @@ def _led_lists(article, lines, base):
 
 
 def _is_plain_list(led):
-    """Whether a list is links and words, and holds no cards for other stories.
+    """Whether a list holds no cards for other stories.
 
-    A card has a picture, a heading or more than one line, and under a heading
-    a date gives it away too.
+    A card has a heading or more than one line, and under a heading of the
+    page's own a date gives it away too.
     """
-    entries = [
+    points = [
         next((above for above in (line.block, *line.block.iterancestors())
               if above.tag == "li"), None)
         for line in led.items
     ]
-    entries = [entry for entry in entries if entry is not None]
-    unwanted = ("figure", "h1", "h2", "h3", "h4", "h5", "h6", "img", "table") + (
-        ("time",) if led.headed else ()
-    )
-    return (
-        len(set(entries)) == len(entries)
-        and all(_is_plain_link(link) for line in led.items for link in line.links)
-        and not any(
-            next(block.iter(*unwanted), None) is not None
-            for block in (entries or (line.block for line in led.items))
-        )
+    points = [point for point in points if point is not None]
+    unwanted = (*_SUBHEADING_TAGS, "time") if led.headed else _SUBHEADING_TAGS
+    return len(set(points)) == len(points) and not any(
+        next(block.iter(*unwanted), None) is not None
+        for block in points or [line.block for line in led.items]
     )
 
 
@@ -2228,8 +2257,7 @@ class _Story:
         self.article = article
         passages = [
             (index, _set_as(line.block, article)) for index, line in enumerate(lines)
-            if id(line) not in leads and not line.words.endswith(":")
-            and _is_passage(line, names, site)
+            if id(line) not in leads and _is_passage(line, names, site)
         ]
         # A box can hold a passage or two. The story's are set alike.
         self.enough = min(3, (len(passages) + 1) // 2)
@@ -2315,49 +2343,49 @@ class _Story:
                 or not all(_on_site(_link_target(link, base), site) for link in links)
             )
         return (
-            len(found.items) > 1 and _read_as_titles(links)
+            _read_as_titles(links)
             and self.passages[0] < found.after
             and self.words_from[found.after] >= _MIN_WORDS_AFTER_LIST
         )
 
 
-def _own_lists(article, lines, site, base, has_paragraphs):
-    """The links in the lists that belong to the article, wherever they lead.
+def _own_lists(tree, base, site):
+    """The lists of links that a line of the article leads into, and the story's links.
 
-    The line above such a list leads into it, and the two stand in the run of
-    the story. A sentence does when it is set as the story's paragraphs are. A
-    heading can as well be the label of a box, so it has to do more: it looks
-    like the story's other headings where there are any, the story stands
-    before and goes on after its list, heading and list are in no box of their
-    own, unless other parts of the story are set in boxes like it, and the
-    links read as titles.
+    The first are for _left_out_lists(). The second are the links in those of
+    the lists that stay in the text, wherever they lead: the line above and the
+    list stand in the run of the story. A sentence does when it is set as the
+    story's paragraphs are. A heading can as well be the label of a box, so it
+    has to do more: it looks like the story's other headings where there are
+    any, the story stands before and goes on after its list, heading and list
+    are in no box of their own, unless other parts of the story are set in
+    boxes like it, and the links read as titles.
 
     With nothing of the story after it, a short sentence and its list would go
     together by the rule for the end of the text (see _closing_link_list). The
     list is left to the extractor there, so that the sentence at least stays,
     unless the two stand in one block, which the extractor would drop whole.
     """
+    article = _article_element(tree)
+    if article is None or sum(1 for _element in tree.iter()) > _MAX_ELEMENTS_FOR_LISTS:
+        return [], set()
+    lines = _article_lines(article)
     led = _led_lists(article, lines, base)
     if not led:
-        return []
-    names = _full_names(_printed_authors(article.getroottree()))
+        return [], set()
+    names = _full_names(_printed_authors(tree))
     story = _Story(article, lines, names, site, {id(found.lead) for found in led})
     if not story.passages:
-        return []
+        return led, set()
     sentences = [found.after for found in led if not found.headed]
-    return [
+    return led, {
         link for found in led
-        if _is_plain_list(found) and story.leads_into(found)
+        if not _may_be_the_site_s(found.lead.words, found.headed)
+        and _is_plain_list(found) and story.leads_into(found)
         and (story.goes_on_after(found, site, base)
              or not found.headed and sentences[-1] > found.after)
-        and all(_is_read(line.block, article, has_paragraphs)
-                for line in (found.lead, *found.items))
-        and not any(
-            _follows_a_block(line) for line in found.items
-            if line.links and line.block.tag not in _READ_TAGS
-        )
         for line in found.items for link in line.links
-    ]
+    }
 
 
 def _is_plain_link(link):
@@ -2533,14 +2561,14 @@ def _printed_authors(tree):
     )))
 
 
-def _hide_links(tree, archived_url, site):
+def _hide_links(tree, archived_url, site, own=()):
     """Set the links in the article's text aside, so that their sentences stay.
 
     The extractor takes a short block that is mostly links for a menu and drops
     it, whatever it says. Each link in a sentence, in a list of outside
-    sources and in a list that the story leads into is written here as its
-    words between two signs with a number, which _restore_links() turns back
-    into the link. No tag changes its kind, because that would change how the
+    sources and in `own`, the lists that the story leads into, is written here
+    as its words between two signs with a number, which _restore_links() turns
+    back into the link. No tag changes its kind, because that would change how the
     extractor reads the page (see _keep_captions). Other links stay links, so
     that menus, share buttons and lists of the site's other stories are still
     known by them.
@@ -2565,7 +2593,10 @@ def _hide_links(tree, archived_url, site):
     ]
     links += _source_links(article, lines, site)
     base = _base_address(tree, archived_url)
-    links += _own_lists(article, lines, site, base, has_paragraphs)
+    if own:
+        links += [
+            twin for link, twin in zip(tree.iter("a"), hidden.iter("a")) if link in own
+        ]
     addresses = {}
     for link in links:
         address = _link_target(link, base)
@@ -2574,7 +2605,7 @@ def _hide_links(tree, archived_url, site):
             addresses[link] = address
     for place in dict.fromkeys(
         place for link in addresses
-        for place in (_own_line(link), *link.iterancestors("ol", "ul"))
+        for place in (_own_line(link), *(link.iterancestors("ol", "ul") if own else ()))
     ):
         # The extractor would hang the words that follow on a link without any,
         # and takes a list for a menu when no other links are left in it.
@@ -2711,6 +2742,11 @@ def _plain_text(text):
     return _wapo_plain_comparison(re.sub(r"(?<!\\)</?(?:su[bp]|u)>", "", text))
 
 
+def _plain_line(line):
+    """As _plain_text(), without the sign or number of a list's item."""
+    return _plain_text(_LIST_SIGN_RE.sub("", line))
+
+
 def _plain_page_words(words):
     """The letters and digits of words on the page, to look up in _plain_text()."""
     return _wapo_plain_comparison(re.sub(
@@ -2718,18 +2754,7 @@ def _plain_page_words(words):
     ))
 
 
-def _lines_to_look_up(article, whole):
-    """The lines of an article's text, those of the entries of a live blog included.
-
-    `whole` is the text that was extracted, as _plain_text() gives it.
-    """
-    return _article_lines(article, lambda element: any(
-        _plain_page_words(line.words) in whole for line in _text_lines(element)
-        if len(line.words.split()) >= _MIN_PASSAGE_WORDS and _is_prose(line)
-    ))
-
-
-def _missing_passages(article, lines, whole, body, author, site):
+def _missing_passages(article, extracted, body, author, site):
     """The passages of an article that its text does not hold as the page has them.
 
     They are looked for in the extractor's own text, so that what the rules here
@@ -2739,9 +2764,15 @@ def _missing_passages(article, lines, whole, body, author, site):
     there on counts. A line that is partly out of sight does not count either,
     because the extractor may rightly cut those words.
     """
+    def is_read(element):
+        return any(
+            _plain_page_words(line.words) in whole for line in _text_lines(element)
+            if len(line.words.split()) >= _MIN_PASSAGE_WORDS and _is_prose(line)
+        )
+
     names = _full_names(author)
-    finished = _plain_text(body)
-    partly_unseen = _partly_unseen(article)
+    whole, finished = _plain_text(extracted), _plain_text(body)
+    lines, partly_unseen = _article_lines(article, is_read), _partly_unseen(article)
     passages = {
         index: _plain_page_words(line.words)
         for index, line in enumerate(lines)
@@ -2791,47 +2822,49 @@ def _missing_text_note(passages):
     )
 
 
-def _left_out_lists(article, lines, body, site, base):
+def _heading_depth(line):
+    """How deep a heading a line of the text is: 1 to 6, 7 for a line in bold, or 8."""
+    line = line.strip()
+    if _HEADING_LINE_RE.match(line):
+        return len(line) - len(line.lstrip("#"))
+    return 7 if re.fullmatch(r"\*\*[^*]+\*\*:?", line) else 8
+
+
+def _left_out_lists(led, body):
     """A line for the Retrieval Notes naming lists of links the text lacks, or None.
 
-    Only a list that the text still points at counts: the heading above it or
-    the sentence that leads into it is there, and none of its lines is. A list
-    under a label of the site's own is not one of the article's, and a line on
-    each would teach the reader to pass over them all.
+    `led` is what _own_lists() found. Only a list that the text still points at
+    counts: none of its items is there, and the line that leads into it is. A
+    heading points at it only with nothing else under it, because a site can set
+    a box of its own between a heading and the story below.
     """
-    led = _led_lists(article, lines, base)
-    if not led:
-        return None
-    written = "\n".join([
-        "", *(_plain_text(_LIST_SIGN_RE.sub("", line, count=1)) for line in body.split("\n")), ""
-    ])
-
-    def is_written(words, start):
-        """Whether a line of the text is these words, or a long run of them is in one."""
-        words = _plain_page_words(words)
-        return written.find(f"\n{words}\n", start) >= 0 or (
-            len(words) > _MAX_LABEL_CHARS / 2 and written.find(words, start) >= 0
-        )
-
-    first = next(
-        (index for index, line in enumerate(lines) if _is_passage(line, [], site)),
-        len(lines),
-    )
+    lines = [line for line in body.split("\n") if line.strip()]
+    plain = list(map(_plain_line, lines))
+    there = {*plain, *(_plain_text(words) for words, _to in _MARKDOWN_LINK_PARTS_RE.findall(body))}
     gone, start = [], 0
     for found in led:
-        begins = found.after - len(found.items)
-        if found.lead.block is found.items[0].block or found.headed and begins <= first:
+        lead = found.lead.words if found.headed else (
+            _SENTENCE_BREAK_RE.split(found.lead.words)[-1]
+        )
+        words = _plain_page_words(lead)
+        at = next((
+            index for index in range(start, len(plain))
+            if plain[index] == words or not found.headed and plain[index].endswith(words)
+        ), None)
+        if at is None:
             continue
-        words = _SENTENCE_BREAK_RE.split(found.lead.words)[-1]
-        lead = f"{_plain_page_words(words)}\n"
-        at = written.find(f"\n{lead}" if found.headed else lead, start)
-        if at < 0:
+        start = at + 1
+        if found.headed and start < len(lines) and (
+            _heading_depth(lines[start]) > min(_heading_depth(lines[at]), 7)
+        ):
             continue
-        start = at + len(lead) - 1
-        if not any(is_written(line.words, start) for line in found.items):
+        if not any(
+            _plain_page_words(words) in there for line in found.items
+            for words in (line.words, *(link.text_content() for link in line.links))
+        ):
             gone.append(
                 f"a list of links {'headed' if found.headed else 'after'} "
-                f"{_opening_words(words)}"
+                f"{_opening_words(lead)}"
             )
     if not gone:
         return None
@@ -2839,6 +2872,14 @@ def _left_out_lists(article, lines, body, site, base):
     if more > 0:
         gone[_MAX_MISSING_QUOTED:] = [f"and {more} more"]
     return f"Left out of the text: {'; '.join(gone)}."
+
+
+def _lacks_text(body, other):
+    """Whether a text lacks a line of another one, whose signs and links may differ."""
+    lines = set(body.split("\n"))
+    changed = [line for line in other.split("\n") if line not in lines]
+    whole = "".join(map(_plain_line, body.split("\n"))) if changed else ""
+    return any(_plain_line(line) not in whole for line in changed)
 
 
 def _left_out_pictures(body, pictures):
@@ -3366,7 +3407,8 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
     if not is_ft and not preview and _host(requested_url) == "nytimes.com":
         preview = _possible_preview(tree, requested_url)
     pictures = _prepare_page(tree, archived_url, is_ft=is_ft)
-    marked, signs, addresses = _hide_links(tree, archived_url, _host(requested_url))
+    site = _host(requested_url)
+    led, own = _own_lists(tree, _base_address(tree, archived_url), site)
 
     stdout_capture, stderr_capture = io.StringIO(), io.StringIO()
     with warnings.catch_warnings(), contextlib.redirect_stdout(
@@ -3381,8 +3423,11 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                 "stdout_chars": len(stdout_capture.getvalue()),
                 "status": "missing",
             }
-        try:
-            body = trafilatura.extract(
+
+        def read(own):
+            """The text of the page, with the links of the lists in `own` kept in it."""
+            marked, signs, addresses = _hide_links(tree, archived_url, site, own)
+            text = trafilatura.extract(
                 marked,
                 url=archived_url,
                 output_format="markdown",
@@ -3392,6 +3437,10 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                 include_formatting=True,
                 include_links=True,
             )
+            return _restore_links(text, signs, addresses) if text else text
+
+        try:
+            body, with_lists = read(set()), None
             if not is_ft:
                 metadata = trafilatura.extract_metadata(tree, default_url=archived_url)
         except (ValueError, TypeError, UnicodeError, etree.LxmlError) as e:
@@ -3402,6 +3451,10 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                 "stderr": stderr_capture.getvalue(),
                 "stdout_chars": len(stdout_capture.getvalue()),
             }
+        if own:
+            # An error here costs the lists and leaves the article as it was read.
+            with contextlib.suppress(ValueError, TypeError, UnicodeError, etree.LxmlError):
+                with_lists = read(own)
 
     if is_ft:
         # These fields came from the same ID-checked article as the body.
@@ -3428,9 +3481,26 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                     article_metadata["author"] = wapo_author
             if nyt_direct:
                 article_metadata["site"] = "The New York Times"
+
+    def finished(text):
+        """The text as it is returned, and a line on what was left out at its end."""
+        # The title is None here unless it is tied to the article, which is
+        # also when the result's header shows it.
+        text = _write_picture_links(text, pictures, article_metadata["title"])
+        text = _drop_repeated_headline(text, article_metadata["title"])
+        return _drop_closing_furniture(
+            _drop_reading_time(text), article_metadata["author"], site
+        )
+
+    # A list that stays can change how the extractor reads the rest of the page.
+    # No list is worth a line that comes through without it.
+    if with_lists and not (
+        body and _lacks_text(finished(with_lists)[0], finished(body)[0])
+    ):
+        body = with_lists
     notes = list(wapo_notes)
     if body:
-        body = extracted = _restore_links(body, signs, addresses)
+        extracted = body
         notes.extend(_left_out_pictures(body, pictures))
         if preview:
             if _host(requested_url) == "nytimes.com" and _nyt_truncation_marker(tree):
@@ -3444,29 +3514,18 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                     "and shows at most two short paragraphs of article text."
                 )
             details["possible_preview"] = True
-        # The title is None here unless it is tied to the article, which is
-        # also when the result's header shows it.
-        body = _write_picture_links(body, pictures, article_metadata["title"])
-        body = _drop_repeated_headline(body, article_metadata["title"])
-        body = _drop_reading_time(body)
-        body, closing = _drop_closing_furniture(
-            body, article_metadata["author"], _host(requested_url)
-        )
+        body, closing = finished(body)
         if closing:
             notes.append(closing)
         article = _article_element(tree)
         # The Post's text is held against its source below, and fails if it lacks any.
         if article is not None and not wapo_direct:
-            whole = _plain_text(extracted)
-            lines = _lines_to_look_up(article, whole)
-            lists = _left_out_lists(
-                article, lines, body, _host(requested_url), _base_address(tree, archived_url)
-            )
+            lists = _left_out_lists(led, body)
             if lists:
                 notes.append(lists)
             missing = _missing_text_note(_missing_passages(
-                article, lines, whole, body,
-                article_metadata["author"], _host(requested_url),
+                article, extracted, body,
+                article_metadata["author"], site,
             ))
             if missing:
                 notes.append(missing)

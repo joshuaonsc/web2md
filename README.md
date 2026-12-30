@@ -97,8 +97,9 @@ with a warning. None of these checks can establish that an article is complete.
 
 When sentences of the page's article are missing from the returned text, the
 Retrieval Notes count them and give the opening words of the first few. They
-also name a list of links that the text leads into and does not have. A lost
-heading is not reported. A Washington Post page read directly is held against
+also name a list of links that is missing when a sentence of the text leads
+into it or a heading is left with nothing under it. Other lost lists and lost
+headings are not reported. A Washington Post page read directly is held against
 its own source text, and the call fails if any is missing.
 
 `wsj_referrer` requests an article directly from `wsj.com` or
