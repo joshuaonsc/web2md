@@ -8,6 +8,7 @@ import re
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import urlparse
 
@@ -17,6 +18,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 import article2md
 import web2md_outcomes as outcomes
+import web2md_version
 from reddit2md import build_markdown, to_md, validate_url, Reddit2MdError, _append_notes
 from reddit2md_playwright import PlaywrightFetcher, fetch_playwright_async
 
@@ -141,6 +143,12 @@ mcp = FastMCP(
     transport_security=_transport_security(_TOKEN),
 )
 
+# Read once, here, because this is the code the server goes on running whatever
+# happens to the folder afterwards. FastMCP takes no version of its own and
+# would give clients that of the MCP package.
+_VERSION = web2md_version.at_start(Path(__file__).resolve().parent)
+mcp._mcp_server.version = _VERSION.for_clients()
+
 # One warm Chromium browser/context for the whole server session. Lazily
 # launched on the first playwright-backed call and reused thereafter, so we pay
 # Chromium's cold-start cost once instead of per request.
@@ -249,6 +257,12 @@ def _outcome(notes):
             return f"{tally.group(0)}, depth not expanded"
         return tally.group(0)
     return ""
+
+
+def _logged(buffer):
+    """A call's log as the client gets it: which version of the code answered,
+    then whatever the call printed."""
+    return f"[server] {_VERSION.line()}\n{buffer.getvalue()}"
 
 
 def _with_log(md, log, outcome):
@@ -399,7 +413,7 @@ async def reddit_to_markdown(
                     kind="bad_request",
                 )
         result, size = _with_log(
-            md, stderr_capture.getvalue(), outcomes.thread_outcome(notes)
+            md, _logged(stderr_capture), outcomes.thread_outcome(notes)
         )
         ended = "finished in"
         detail = ", ".join(
@@ -407,7 +421,7 @@ async def reddit_to_markdown(
         )
     except Reddit2MdError as e:
         ended, detail = "failed after", str(e).strip().splitlines()[0][:160]
-        raise _failed(e, e.kind, stderr_capture.getvalue()) from e
+        raise _failed(e, e.kind, _logged(stderr_capture)) from e
     except asyncio.CancelledError:
         # The client withdrew the call, or the connection it came over is gone.
         ended = "cancelled after"
@@ -416,7 +430,7 @@ async def reddit_to_markdown(
         ended, detail = "crashed after", f"{type(e).__name__}: {e}"[:160]
         raise _failed(
             f"Reddit conversion crashed ({type(e).__name__}: {e})",
-            "internal", stderr_capture.getvalue(),
+            "internal", _logged(stderr_capture),
         ) from e
     finally:
         _announce(
@@ -492,7 +506,7 @@ async def article_to_markdown(
                 snapshot=snapshot,
                 cancel_event=cancel_event,
             )
-        log = stderr_capture.getvalue()
+        log = _logged(stderr_capture)
         result, size = _with_log(md, log, outcomes.article_outcome(md))
         for _ in range(3):
             if size <= _ARTICLE_MAX_RESULT_CHARS:
@@ -508,7 +522,7 @@ async def article_to_markdown(
         ended, detail = "finished in", f"{size} characters"
     except article2md.Article2MdError as e:
         ended, detail = "failed after", str(e).strip().splitlines()[0][:160]
-        raise _failed(e, e.kind, stderr_capture.getvalue()) from e
+        raise _failed(e, e.kind, _logged(stderr_capture)) from e
     except asyncio.CancelledError:
         cancel_event.set()
         ended = "cancelled after"
@@ -517,7 +531,7 @@ async def article_to_markdown(
         ended, detail = "crashed after", f"{type(e).__name__}: {e}"[:160]
         raise _failed(
             f"article conversion crashed ({type(e).__name__}: {e})",
-            "internal", stderr_capture.getvalue(),
+            "internal", _logged(stderr_capture),
         ) from e
     finally:
         _announce(
@@ -565,10 +579,16 @@ def _who_is_answered(host, token):
             "anyone who can reach it is answered")
 
 
+def _listening_line():
+    """The first line in the server's window."""
+    return (f"listening on {_HOST}:{_PORT}; {_VERSION.line()}; "
+            f"{_who_is_answered(_HOST, _TOKEN)}")
+
+
 if __name__ == "__main__":
     import uvicorn
 
-    _announce(f"listening on {_HOST}:{_PORT}; {_who_is_answered(_HOST, _TOKEN)}")
+    _announce(_listening_line())
     try:
         uvicorn.run(
             build_app(), host=_HOST, port=_PORT,

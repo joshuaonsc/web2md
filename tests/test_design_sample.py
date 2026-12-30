@@ -10,9 +10,11 @@ To print a fresh sample:
 Run in headless Chromium like test_fake_reddit.py; skipped without it.
 """
 
+import io
 import re
 import sys
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 if __name__ == "__main__":  # run as a script: make the repo importable
@@ -20,6 +22,7 @@ if __name__ == "__main__":  # run as a script: make the repo importable
 
 import server  # noqa: E402
 import web2md_outcomes as outcomes  # noqa: E402
+import web2md_version  # noqa: E402
 from test_fake_reddit import BASE, scrape  # noqa: E402
 from test_media_markers import body, image, page, post, text_body  # noqa: E402
 
@@ -52,11 +55,20 @@ COMMENTS = [
 ]
 
 
+# A fixed version, so that the sample is the same on every machine and at every
+# commit. A folder that is not there has no commit to have moved on to.
+VERSION = web2md_version.Version(
+    folder=REPO / "no-such-folder", number="2.0", commit="455fa97".ljust(40, "0"),
+    changed=False, instructions="2026-12-17 16:20")
+
+
 def sample_result():
     """The result a client would receive for the made-up thread."""
     md, log, _ = scrape({f"{BASE}/title/": page(POST, *COMMENTS)})
     notes = [line[2:] for line in md.split("## Coverage Notes")[1].splitlines()
              if line.startswith("- ")]
+    with mock.patch.object(server, "_VERSION", VERSION):
+        log = server._logged(io.StringIO(log))
     result, size = server._with_log(md, log, outcomes.thread_outcome(notes))
     assert len(result) == size
     return result

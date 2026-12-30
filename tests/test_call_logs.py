@@ -1,7 +1,7 @@
 """Each tool call's log holds its own lines, even when calls overlap, and the
-server's own window gets a line when a call starts and when it ends. A
-finished result's log closes with its outcome and the length of that result,
-and the window's closing line gives the same number."""
+server's own window gets a line when a call starts and when it ends. A log opens
+with the version of the code. A finished result's closes with its outcome and
+the length of that result, and the window's closing line gives the same number."""
 
 import asyncio
 import io
@@ -36,13 +36,19 @@ SIZE_LINE = r"\[size\] this result: (\d+) characters, log included"
 OUTCOME_LINE = "[outcome] incomplete"
 
 
+def _server_line():
+    """What this checkout says of itself; test_live_version.py tests the words."""
+    return f"[server] {server._VERSION.line()}"
+
+
 def _scrape_lines(text):
-    """A finished result's log lines, less the two that close it: its outcome
-    and its size."""
+    """A finished result's log lines, less the one that opens it, with the
+    version, and the two that close it, with its outcome and its size."""
     lines = _log_lines(text)
     assert re.fullmatch(SIZE_LINE, lines[-1])
     assert lines[-2] == OUTCOME_LINE
-    return lines[:-2]
+    assert lines[0] == _server_line()
+    return lines[1:-2]
 
 
 def _overlapping(monkeypatch, fake_fetch, calls):
@@ -101,7 +107,7 @@ def test_a_failed_call_reports_its_own_log_and_leaves_the_other_alone(monkeypatc
     bad_text = bad.content[0].text
     assert "FAILED: bad could not be read" in bad_text
     assert _log_lines(bad_text.split("Diagnostic log:")[1]) == [
-        f"[bad] cycle {i}" for i in range(3)]
+        _server_line(), *(f"[bad] cycle {i}" for i in range(3))]
     assert good.isError is False
     assert _scrape_lines(good.content[0].text.split("## Processing Log")[1]) == [
         f"[good] cycle {i}" for i in range(3)]
@@ -274,7 +280,7 @@ def test_a_result_with_nothing_logged_still_gives_its_length(monkeypatch):
     (result,) = _overlapping(monkeypatch, _scraper(), [("quiet", {"backend": "json"})])
     text = result.content[0].text
     assert text == (
-        f"# quiet\n\n---\n## Processing Log\n```\n{OUTCOME_LINE}\n"
+        f"# quiet\n\n---\n## Processing Log\n```\n{_server_line()}\n{OUTCOME_LINE}\n"
         f"[size] this result: {len(text)} characters, log included\n```")
 
 
