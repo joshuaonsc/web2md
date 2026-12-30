@@ -113,6 +113,8 @@ def test_readme_points_to_the_instructions_and_says_what_the_date_is_for():
     "failed to load: ",
     "from one branch of the thread",
     "[one branch of the thread: ",
+    "The address is one comment's own page, but Reddit showed the thread",
+    "the comment was deleted or removed",
     "the page changed to another thread while it was being read",
     "**Poll**",
     "Voting closed",

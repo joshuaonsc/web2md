@@ -344,8 +344,10 @@ async def reddit_to_markdown(
         url: Reddit thread URL (e.g. https://www.reddit.com/r/python/comments/abc/...).
             The address of one comment (.../comments/abc/comment/def/) returns
             that comment and the replies under it only: one branch of the
-            thread. A scrape that could not load every page lists such
-            addresses under "Pages not loaded" in its Coverage Notes.
+            thread. For a removed comment Reddit may show the whole thread, and
+            the Coverage Notes then say so. A scrape that could not load every
+            page lists such addresses under "Pages not loaded" in its Coverage
+            Notes.
         expand_deep: Expand depth-truncated "continue this thread" branches.
         expand_wide: Expand breadth-truncated "load more comments" stubs.
         full: Shorthand for expand_deep + expand_wide (fetch everything).
