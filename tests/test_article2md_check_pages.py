@@ -582,6 +582,33 @@ def test_a_picture_under_such_a_headline_is_no_empty_page():
     assert status == "ok"
 
 
+# Written without spaces, so that a whole paragraph counts as one word.
+UNSPACED = "<p>" + "议会周二就港口计划进行了表决。" * 30 + "</p>"
+
+
+@pytest.mark.parametrize("page", [
+    _page("404 | The Example Post", f"<article><h1>404</h1>{UNSPACED * 3}</article>"),
+    _page("Error | The Example Post",
+          "<article><h1>Error</h1><p>" + "議会は火曜日に港の計画を採決した。" * 8
+          + "</p></article>"),
+    # A name for a place in the page is no link.
+    _page("Page Not Found | The Example Post",
+          f'<article><h1>Page Not Found</h1><a name="top">{QUOTES}{SENTENCE * 8}</a></article>'),
+    _page("Page Not Found | The Example Post",
+          f"<div><h2>Page Not Found</h2><p>By A. Writer</p>{QUOTES}</div>"),
+], ids=["unspaced", "short-unspaced", "inside-an-anchor", "second-level-headline"])
+def test_a_story_whose_text_or_byline_is_laid_out_otherwise_comes_through(page):
+    assert _outcome(page) == ("ok", None)
+
+
+@pytest.mark.parametrize("title, content", [
+    ("404 | The Example Post", "<h1>404</h1><p>找不到您请求的页面。</p>"),
+    ("404 | The Example Post", "<h1>404</h1><p>お探しのページは見つかりません。</p>"),
+], ids=["chinese", "japanese"])
+def test_a_short_error_page_without_spaces_is_still_one(title, content):
+    assert _outcome(_page(title, content))[0] == "error_page"
+
+
 FAILING_PAGES = {
     **SAVED_CHECK_PAGES, **SAVED_BLOCK_PAGES, "bot-check": BOT_CHECK,
     **{name: page for name, (_, page) in TITLED_ERROR_PAGES.items()},

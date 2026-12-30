@@ -282,9 +282,13 @@ _CONSENT_PHRASES = (
 _BYLINE_OPENING_RE = re.compile(r"(?:By|BY)(?::?\s+[^\W\d_a-z]|:?$)")
 # An error page or a consent page says no more than this outside its links.
 _MAX_NOTICE_WORDS = 150
+# The same for a language written without spaces, where a paragraph counts as
+# one word.
+_MAX_NOTICE_CHARS = 1000
 # A page with no more words than this besides its title's is only its title:
 # a bare server error adds the server's name.
 _MAX_SPARE_WORDS = 5
+_MAX_SPARE_CHARS = 60
 # With a longer title the reason would run past the 160 characters of it that
 # server.py writes to the call log.
 _MAX_QUOTED_TITLE_CHARS = 33
@@ -422,9 +426,10 @@ def _signed_or_dated(tree):
     A looser look than the one that reads the author, because a miss here could
     refuse an article. "By" has to lead to a capital, since a request for
     consent can open with "By clicking". The look ends at a heading that is a
-    link: from there on the bylines and times are other stories'.
+    link: from there on the bylines and times are other stories'. Without an
+    <h1>, the first <h2> is the headline.
     """
-    for headline in tree.iter("h1"):
+    for headline in list(tree.iter("h1")) or list(tree.iter("h2"))[:1]:
         passed = 0
         for node in headline.xpath(
             "following::time | following::text()[normalize-space()]"
@@ -462,11 +467,11 @@ def _notice_page(tree, title, body, author, published):
     if author or published or _signed_or_dated(tree):
         return None
     words = _comparable(" ".join(tree.xpath(
-        "//body//text()[not(ancestor::a or ancestor::nav or ancestor::footer "
+        "//body//text()[not(ancestor::a[@href] or ancestor::nav or ancestor::footer "
         "or ancestor::aside or ancestor::button or ancestor::script "
         "or ancestor::style or ancestor::noscript)]"
     ))).split()
-    if len(words) > _MAX_NOTICE_WORDS:
+    if len(words) > _MAX_NOTICE_WORDS or sum(map(len, words)) > _MAX_NOTICE_CHARS:
         return None
     text = _comparable(_MARKDOWN_LINK_PARTS_RE.sub(r"\1", body))
     if not error:
@@ -476,8 +481,10 @@ def _notice_page(tree, title, body, author, published):
         return held, (
             f"archive.is returned an error page instead of an article copy: {held}"
         )
+    spare = set(words) - set(_comparable(title).split())
     only_title = (
-        len(set(words) - set(_comparable(title).split())) <= _MAX_SPARE_WORDS
+        len(spare) <= _MAX_SPARE_WORDS
+        and sum(map(len, spare)) <= _MAX_SPARE_CHARS
         and len(text.split()) <= _MAX_NOTICE_WORDS
         and not _PICTURE_MARK_RE.search(body)
     )

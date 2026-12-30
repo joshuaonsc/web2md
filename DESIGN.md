@@ -778,8 +778,9 @@ it was never tried. A title now counts when an error's name or its status
 number stands alone in it or beside the site's name. A page asking for
 consent to cookies is looked for in the same way. Articles are written about
 such pages under the same words, so the title only raises the question. The
-page must also show no author and no date, hold at most 150 words outside its
-links, and either speak as such a page does or add nothing to its title. It
+page must also show no byline or time that the tool recognises, hold at most 150
+words outside its links, and either speak as such a page does or add nothing to
+its title. It
 then fails as an error page, and a recovery request steps back past it. A page
 in wording the tool does not know still comes through as before.
 
