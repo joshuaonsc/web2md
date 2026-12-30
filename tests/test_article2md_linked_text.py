@@ -128,7 +128,7 @@ def test_a_paragraph_beside_such_a_sentence_stays():
 def test_without_the_marks_the_extractor_drops_the_sentence(monkeypatch):
     """What the marks are for. This shows the extractor's own behaviour."""
     monkeypatch.setattr(
-        article2md_extract, "_hide_links", lambda tree, archived_url, site: (tree, "", [])
+        article2md_extract, "_hide_links", lambda tree, *args: (tree, "", [])
     )
 
     body = _body(_wrapped(f"{_link('Mr. Doe')} and {_link('Ms. Roe')} said no."))
@@ -453,7 +453,7 @@ def test_links_that_are_no_part_of_the_text_are_treated_as_before(
 ):
     body = _body(furniture, layout, after)
     monkeypatch.setattr(
-        article2md_extract, "_hide_links", lambda tree, archived_url, site: (tree, "", [])
+        article2md_extract, "_hide_links", lambda tree, *args: (tree, "", [])
     )
 
     assert body == _body(furniture, layout, after)

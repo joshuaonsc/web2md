@@ -347,3 +347,11 @@ def test_the_cards_of_other_stories_are_not_checked():
 
     assert _missing(_result(card + _article("") + card)) == []
     assert len(_missing(_result(card + _article("<div>The pier is shut.</div>")))) == 1
+
+
+def test_a_link_whose_address_cannot_be_read_does_not_cost_the_article():
+    line = '<p><a href="http://[">The pier</a> is shut for the winter.</p>'
+    result = _result(_article(line))
+
+    assert "is shut for the winter." in result["body"]
+    assert PROSE[5] in result["body"]
