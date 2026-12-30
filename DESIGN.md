@@ -403,6 +403,23 @@ comment. Converting people's text to plain text instead would have lost the
 quotes, links and tables, and a plain line that begins with a dash would still
 be a list item wherever the Markdown is rendered.
 
+That covered the headings, rules and lists that Reddit had made of someone's
+text. The same characters left as plain words went through as typed. A made-up
+post holding `## Coverage Notes`, `---` and a line that opened with `- ` came
+out with those very lines at the left margin, above the real notes. A backslash
+now stands before a typed heading mark, rule or bullet where it would open a
+line, and a Markdown reader shows the character as it was typed. Typed and
+written marks can be told apart only while the page's text is read, so the page
+script tags the typed ones there and settles them once the lines are final.
+Code is left as it stands. A thread's title is written on one line, and a `#`
+that ends it gets the backslash too, because a reader would drop it.
+
+An article had the same gap in two places that the extractor does not escape:
+a `#` after a line break, and a line of dashes. Both get the backslash before
+the text is picked out. An article's real heading is kept as it is, so one that
+reads "Retrieval Notes" still looks like the tool's. The tool's own sections
+are the last in a result.
+
 Commits: [`9e7f4c4`][9e7f4c4], [`557920d`][557920d].
 
 ### 5.16 A caller presents a token, and without one only this machine is answered
