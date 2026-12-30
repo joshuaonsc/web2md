@@ -196,7 +196,9 @@ one call (5.6).
 - When Reddit refuses a page (HTTP 429 or 403, a block page, a CAPTCHA or a
   login wall) the scrape stops there and reports the refusal, and its note
   tells the reader not to run it again right away. The scraper does not solve
-  CAPTCHAs, sign in, change its address or retry a refused page.
+  CAPTCHAs, sign in, change its address or retry a refused page. A block page
+  is known by its words, and they are looked for only where no post is shown:
+  in a thread they are something a commenter wrote.
 - During development, live pages are loaded one at a time and sparingly. The
   tests use no network.
 

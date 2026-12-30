@@ -378,15 +378,25 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         return scraped
 
     async def _assert_not_blocked(self, page, status, url):
+        """Raise if the page is a login wall or a block page.
+
+        A login wall is told by its address: /login itself, for a thread's own
+        address can hold the word in its title ("login_page_is_broken"). A
+        block page is told by its words, and only where no post is shown. On a
+        thread the same words are somebody's: a comment that says "complete
+        the captcha" used to fail the whole thread as blocked.
+        """
         from playwright.async_api import Error as PWError
 
         try:
             current = page.url or ""
         except PWError:
             current = ""
-        if "/login" in current:
+        if _is_login_address(current):
             raise Reddit2MdError(f"redirected to a login wall: {current}")
         try:
+            if await page.query_selector(settings.POST_SELECTOR):
+                return
             text = (await page.inner_text("body")).lower()
         except PWError:
             text = ""
@@ -405,6 +415,12 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
 # --------------------------------------------------------------------------- #
 # Public entry points
 # --------------------------------------------------------------------------- #
+
+
+def _is_login_address(url):
+    """True for Reddit's login pages (/login, /account/login), whatever follows."""
+    parts = [part for part in urlparse(url).path.lower().split("/") if part]
+    return parts[:1] == ["login"] or parts[:2] == ["account", "login"]
 
 
 def _reject_json_endpoint_url(url):
