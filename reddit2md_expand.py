@@ -17,6 +17,7 @@ from reddit2md_coverage import (
     _report,
 )
 from reddit2md_page_js import _COUNT_JS, _EXPAND_JS, _SCROLL_JS
+from reddit2md_time import _ask, _cap_ms
 
 
 class ExpansionPasses:
@@ -83,7 +84,7 @@ class ExpansionPasses:
                 _add_reason(state, _budget_reason(state))
                 return
             try:
-                await page.evaluate(_SCROLL_JS)
+                await _ask(page, state, _SCROLL_JS)
             except PWError:
                 pass  # scrolling is best-effort; keep going
 
@@ -93,7 +94,7 @@ class ExpansionPasses:
                 if light:
                     opts.update(state.get("expand_scope") or {})
                 try:
-                    clicked = await page.evaluate(_EXPAND_JS, opts)
+                    clicked = await _ask(page, state, _EXPAND_JS, opts)
                 except PWError:
                     _add_reason(state, "an expansion click errored out")
                     return
@@ -104,7 +105,7 @@ class ExpansionPasses:
             if wait_for_quiet:
                 try:
                     await page.wait_for_load_state(
-                        "networkidle", timeout=idle_timeout
+                        "networkidle", timeout=_cap_ms(state, idle_timeout)
                     )
                 except PWTimeout:
                     wait_for_quiet = False
@@ -113,10 +114,10 @@ class ExpansionPasses:
                         "not waiting on it again for this page"
                     )
             if wait_ms:
-                await page.wait_for_timeout(wait_ms)
+                await page.wait_for_timeout(_cap_ms(state, wait_ms))
 
             try:
-                count = await page.evaluate(_COUNT_JS)
+                count = await _ask(page, state, _COUNT_JS)
             except PWError:
                 count = max_count
                 quiet_needed = settings.QUIET_CYCLES_TO_STOP

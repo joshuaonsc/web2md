@@ -21,12 +21,12 @@ def _settings():
     ]
 
 
-def test_the_backend_is_the_seven_modules_the_design_notes_name():
+def test_the_backend_is_the_eight_modules_the_design_notes_name():
     names = sorted(path.name for path in MODULES)
     assert names == [
         "reddit2md_continuation.py", "reddit2md_coverage.py", "reddit2md_expand.py",
         "reddit2md_listing.py", "reddit2md_page_js.py", "reddit2md_playwright.py",
-        "reddit2md_settings.py",
+        "reddit2md_settings.py", "reddit2md_time.py",
     ]
     design = (REPO / "DESIGN.md").read_text()
     for name in names:

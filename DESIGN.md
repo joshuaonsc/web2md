@@ -64,6 +64,7 @@ process of its own. The result ends with "## Retrieval Notes" and the same log.
 | File | Role |
 | --- | --- |
 | `reddit2md_playwright.py` | The browser backend: owns the browser session and runs a scrape from start to finish (5.22). |
+| `reddit2md_time.py` | How long each step of a scrape may take (5.6). |
 | `reddit2md_settings.py` | The backend's settings: its waits, its caps, and how the browser presents itself. |
 | `reddit2md_page_js.py` | The scripts run inside the page: read, click, scroll, count, collect links. |
 | `reddit2md_expand.py` | The passes that load one page's comments. |
@@ -300,14 +301,26 @@ asks. The model is told not to do that unasked.
 Carrying a scrape on across a second call, with the server keeping its
 progress, is the fuller answer and is left for later (section 10).
 
+The budget is looked at between steps, so a step needs a limit of its own. A
+continuation page begun at 209 seconds could take another 50 when it was slow
+at every turn, and the result then came after Claude had stopped listening.
+Every wait is now cut to what is left until 15 seconds past the budget, where
+everything stops. A script inside a page gets 30 seconds, because Playwright
+gives it no limit: a page that hung held the browser, and every later call
+waited behind it. A tab that hangs or crashes is replaced by a new one, twice
+at most in one scrape. Its page is listed as not loaded, and the comments read
+before it are kept. All of this was reproduced on made-up pages. No trial has
+met it.
+
 Commits: [`42ff2dc`][42ff2dc], [`dc0a152`][dc0a152].
 
 ### 5.7 One scrape at a time
 
 The server holds one warm browser and runs one scrape in it. A call that
 arrives while another is running waits, and the wait counts against its own
-budget, because Claude has been counting since the call was made. With less
-than 30 seconds left it fails at once with `server busy`.
+budget, because Claude has been counting since the call was made. Once less
+than 30 seconds are left it fails with `server busy`, whether or not the other
+scrape has finished by then.
 
 Commits: [`6254e39`][6254e39].
 
@@ -698,10 +711,11 @@ trials to show.
 
 ### 5.22 The browser backend in modules
 
-The backend was one file of about 2,100 lines. It is now seven: the settings,
+The backend was one file of about 2,100 lines. It became seven: the settings,
 the scripts run inside the page, the passes that load a page, the walk over
 continuation pages, the listing, the coverage report, and the module that owns
-the browser session and runs a scrape.
+the browser session and runs a scrape. The time limits of 5.6 are an eighth,
+added since.
 
 The split was a move. One script cut the file along its sections and wrote the
 new files, and a second compared all 76 definitions with the ones they came

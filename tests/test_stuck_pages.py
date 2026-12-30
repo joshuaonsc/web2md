@@ -1,0 +1,248 @@
+"""A page that hangs, crashes or crawls costs that page and nothing more: the call
+still answers in time, what was read before it is kept, and the next call finds
+the browser free. Run for real in headless Chromium against the fake Reddit of
+test_fake_reddit.py; no request leaves the machine.
+"""
+
+import asyncio
+import contextlib
+import io
+import os
+import signal
+import time
+from urllib.parse import urlparse
+
+import pytest
+
+import reddit2md
+import reddit2md_settings as settings
+from reddit2md_playwright import PlaywrightFetcher, _append_coverage_note, _failure_kind
+from reddit2md_time import PageStuck, _ask, _cap_ms, _hard_left
+from test_fake_reddit import BASE, MAIN, comment, page, wide_site
+
+TITLE = f"{BASE}/title/"
+# A script that never yields, started once the page is there to be read.
+HANGS = "<script>setTimeout(() => { while (true) {} }, 250)</script>"
+
+
+@pytest.fixture(autouse=True)
+def short_limits(monkeypatch):
+    # No name resolves, so that even a browser started without the test's own
+    # answers could not reach a real site.
+    monkeypatch.setattr(settings, "LAUNCH_ARGS", [
+        *settings.LAUNCH_ARGS, "--host-resolver-rules=MAP * ~NOTFOUND"])
+    monkeypatch.setattr(settings, "SCRIPT_LIMIT_S", 1.5)
+    monkeypatch.setattr(settings, "HARD_STOP_AFTER_BUDGET_S", 1.0)
+    monkeypatch.setattr(settings, "MIN_BUDGET_TO_START_S", 1.0)
+
+
+def scrape(pages, *, crash_on=(), slow=None, calls=1, budget=30):
+    """Scrape MAIN `calls` times with one browser: [(markdown or the error, seconds)], log.
+
+    The tab crashes when it asks for a path in `crash_on`, each once. A path in
+    `slow` is answered after so many seconds.
+    """
+    crash_on, slow, results = list(crash_on), slow or {}, []
+
+    async def run():
+        fetcher = PlaywrightFetcher()
+
+        async def answer(route):
+            path = urlparse(route.request.url).path
+            if path in crash_on:
+                crash_on.remove(path)
+                # End the process behind the tab, as a crash would.
+                session = await fetcher._browser.new_browser_cdp_session()
+                info = await session.send("SystemInfo.getProcessInfo")
+                for process in info["processInfo"]:
+                    if process["type"] == "renderer":
+                        os.kill(process["id"], signal.SIGKILL)
+                return
+            await asyncio.sleep(slow.get(path, 0))
+            with contextlib.suppress(Exception):  # the tab may have gone since
+                await route.fulfill(status=200 if path in pages else 404,
+                                    content_type="text/html", body=pages.get(path, ""))
+        try:
+            try:
+                await fetcher._ensure_context()
+            except Exception as e:  # noqa: BLE001
+                if "Executable doesn't exist" in str(e) or "playwright install" in str(e):
+                    pytest.skip("Playwright's Chromium is not installed")
+                raise
+            await fetcher._context.route("**/*", answer)
+            for _ in range(calls):
+                began = time.monotonic()
+                try:
+                    data, notes = await fetcher.fetch(
+                        MAIN, True, True, 0, 0, max_runtime=budget, nav_delay=0)
+                    got = reddit2md._append_notes(reddit2md.to_md(data)[1], notes)
+                except reddit2md.Reddit2MdError as e:
+                    got = e
+                results.append((got, time.monotonic() - began))
+                assert not fetcher._lock.locked()
+        finally:
+            await fetcher.close()
+
+    log = io.StringIO()
+    with contextlib.redirect_stderr(log):
+        asyncio.run(asyncio.wait_for(run(), 60))
+    return results, log.getvalue()
+
+
+def test_a_thread_page_that_hangs_fails_soon_and_frees_the_browser():
+    pages = {TITLE: page(comment("a", "t3_p1", 0, replies_link=None), count=1)}
+    hung = {TITLE: pages[TITLE].replace("</body>", HANGS + "</body>")}
+    results, log = scrape(hung, calls=2)
+    for failure, seconds in results:  # the second call is not stuck behind the first
+        assert "the page stopped answering" in str(failure)
+        assert seconds < 8
+
+
+def test_a_continuation_page_that_hangs_costs_that_page_alone():
+    pages = wide_site()
+    path = f"{BASE}/comment/q/"
+    pages[path] = pages[path].replace("</body>", HANGS + "</body>")
+    ((md, _),), log = scrape(pages)
+    assert "body of p1" in md and "body of r1" in md  # before it and after it
+    assert f"{path} (failed to load: page stopped answering)" in md
+    assert "going on in a new one" in log
+    assert "all expansion controls exhausted" not in md
+
+
+CRASHES = "<script>setTimeout(() => fetch('/crash'), 100)</script>"
+
+
+@pytest.mark.parametrize("moment", ["loading", "waiting", "running a script"])
+def test_a_tab_that_crashes_keeps_the_comments_already_read(monkeypatch, moment):
+    pages = wide_site()
+    path = f"{BASE}/comment/q/"
+    if moment == "waiting":  # the post is there, the page's comment is not
+        pages[path] = page(CRASHES, count=6)
+    elif moment == "running a script":  # the first thing done there is a scroll
+        pages[path] = pages[path].replace("</body>", CRASHES + "</body>")
+        # Long enough that giving up on the script cannot be what ended it.
+        monkeypatch.setattr(settings, "SCRIPT_LIMIT_S", 20)
+    ((md, _),), log = scrape(pages, crash_on=[path if moment == "loading" else "/crash"])
+    assert "body of p1" in md and "body of r1" in md
+    assert f"{path} (failed to load: browser tab crashed)" in md
+    assert "going on in a new one" in log
+
+
+def test_a_thread_that_brings_down_every_tab_is_given_up_on(monkeypatch):
+    monkeypatch.setattr(settings, "MAX_TAB_REPLACEMENTS", 1)
+    pages = wide_site()
+    ((md, _),), log = scrape(pages, crash_on=[f"{BASE}/comment/p/", f"{BASE}/comment/q/"])
+    assert md.count("- **u/") == 3  # the thread page's own
+    assert "the browser tab failed and was not replaced" in md
+    assert f"  - https://www.reddit.com{BASE}/comment/r/" in md
+
+
+def test_a_crawling_page_is_cut_short_soon_after_the_budget():
+    # Begun inside the budget, and slower than the budget and its margin allow.
+    pages = wide_site()
+    ((md, seconds),), log = scrape(pages, slow={f"{BASE}/comment/q/": 20}, budget=6)
+    assert seconds < 6 + 1 + 2  # the budget, the margin, and room for a busy machine
+    assert "body of p1" in md
+    assert "hit the 6s time budget" in md
+    assert f"https://www.reddit.com{BASE}/comment/q/ (failed to load: " in md
+    assert f"  - https://www.reddit.com{BASE}/comment/r/" in md
+
+
+def test_a_call_waiting_behind_a_hung_one_is_told_the_server_is_busy():
+    async def run():
+        fetcher = PlaywrightFetcher()
+        await fetcher._lock.acquire()  # held by a scrape that does not come back
+        began = time.monotonic()
+        with pytest.raises(reddit2md.Reddit2MdError, match="server busy"):
+            await fetcher.fetch(MAIN, True, True, 0, 0, max_runtime=2)
+        return time.monotonic() - began
+
+    assert 0.9 < asyncio.run(run()) < 1.8  # its budget less what a scrape needs
+
+
+def test_a_page_whose_pause_would_use_up_the_budget_is_not_begun():
+    class Page:
+        async def evaluate(self, script, *args):
+            return {"cutoffs": [f"{MAIN.rsplit('/title', 1)[0]}/comment/x/"], "shown": []}
+
+        async def wait_for_timeout(self, ms):
+            raise AssertionError("paused for a page there is no time for")
+
+    state = {"reasons": [], "deeplinks_followed": 0, "deeplink_failed": 0,
+             "deadline": time.monotonic() + 5, "max_runtime": 210}
+    asyncio.run(PlaywrightFetcher()._follow_deeplinks(
+        Page(), MAIN, [], True, True, 60, 0, state))
+    assert state["reasons"] == ["hit the 210s time budget"]
+    assert state["deeplinks_followed"] == 0 and state["deeplink_unvisited"] == 1
+
+
+def test_a_tab_that_will_not_close_takes_the_browser_with_it(monkeypatch):
+    monkeypatch.setattr(settings, "CLOSE_LIMIT_S", 0.1)
+    closed = []
+
+    class Hangs:
+        async def close(self):
+            await asyncio.sleep(30)
+
+    class Browser:
+        async def close(self):
+            closed.append("browser")
+
+    async def run():
+        fetcher = PlaywrightFetcher()
+        fetcher._page, fetcher._context, fetcher._browser = Hangs(), Hangs(), Browser()
+        await fetcher._close_page()
+        assert fetcher._context is None and fetcher._browser is None
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+    assert closed == ["browser"]
+
+
+# --- the limits themselves ---------------------------------------------------- #
+
+def test_a_wait_is_cut_to_what_is_left_and_is_never_unlimited():
+    assert _cap_ms({}, 60_000) == 60_000 and _hard_left({}) is None
+    assert 4_000 < _cap_ms({"hard_stop": time.monotonic() + 5}, 60_000) <= 5_000
+    # Playwright reads a time-out of 0 as "no time-out".
+    assert _cap_ms({"hard_stop": time.monotonic() - 5}, 60_000) >= 1
+
+
+def test_a_script_that_does_not_come_back_is_given_up_on(monkeypatch):
+    monkeypatch.setattr(settings, "SCRIPT_LIMIT_S", 0.05)
+
+    class Page:
+        async def evaluate(self, script, *args):
+            await asyncio.sleep(30)
+
+    with pytest.raises(PageStuck, match="the page stopped answering"):
+        asyncio.run(_ask(Page(), {}, "() => 1"))
+
+
+def test_the_servers_budget_and_its_margins_stay_inside_the_clients_limit():
+    # Claude drops a tool call at 240 s. Read from the file, not from the
+    # fixture above, which shortens the margin.
+    import server
+    margin = float(next(
+        line.split("=")[1] for line in open(settings.__file__, encoding="utf-8")
+        if line.startswith("HARD_STOP_AFTER_BUDGET_S")))
+    assert server._MAX_RUNTIME + margin + settings.CLOSE_LIMIT_S <= 230
+
+
+@pytest.mark.parametrize("message, kind", [
+    ("the browser tab crashed: Page.goto: Page crashed (https://x)", "browser tab crashed"),
+    ("the page stopped answering: a script in it had not come back after 30s: https://x",
+     "page stopped answering"),
+    ("ran out of time on the page: https://x", "ran out of time"),
+    ("browser error on the page: Target closed (https://x)", "browser error"),
+])
+def test_each_of_these_failures_has_a_name(message, kind):
+    assert _failure_kind(message) == kind
+
+
+def test_a_tab_that_was_not_replaced_leaves_one_marker():
+    notes = []
+    _append_coverage_note(
+        notes, {"num_comments": 9}, [{"author": "a", "body": "x"}] * 3,
+        {"reasons": ["the browser tab failed and was not replaced"], "deeplink_unvisited": 2},
+        True)
+    assert len([n for n in notes if "expansion incomplete" in n]) == 1

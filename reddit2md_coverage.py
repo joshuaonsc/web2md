@@ -87,6 +87,10 @@ def _failure_kind(message):
         ("changed to another thread", "page left the thread"),
         ("does not show the comment", "its comment was not on the page"),
         ("shows nothing at this comment", _NOTHING_SHOWN),
+        ("browser tab crashed", "browser tab crashed"),
+        ("page stopped answering", "page stopped answering"),
+        ("ran out of time on the page", "ran out of time"),
+        ("browser error", "browser error"),
     ):
         if needle in message:
             return label

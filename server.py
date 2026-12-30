@@ -148,9 +148,9 @@ _fetcher = PlaywrightFetcher()
 # Soft time budget (seconds) for a playwright scrape. It has to END inside the
 # client's tool-call timeout -- 240s for Claude's connector
 # (https://claude.com/docs/connectors/building) -- because a late result is
-# discarded whole. The budget only stops between steps, so the default leaves
-# room for the longest single step (~19s: a full scroll, the 10s network-idle
-# wait, then delay + buffer) plus a cold browser start and the result's trip
+# discarded whole. The budget only stops between steps. A step under way when
+# it runs out is cut short 15s later (HARD_STOP_AFTER_BUDGET_S in
+# reddit2md_settings), which leaves 15s for writing the result and its trip
 # back. Override via env; 0 disables.
 _MAX_RUNTIME = float(os.environ.get("REDDIT2MD_MAX_RUNTIME", "210"))
 if _MAX_RUNTIME <= 0:

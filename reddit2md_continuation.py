@@ -24,6 +24,7 @@ from reddit2md_coverage import (
     _report,
 )
 from reddit2md_page_js import _DEEPLINKS_JS
+from reddit2md_time import _ask
 
 
 async def _continuation_links(page, state, scope=None):
@@ -35,7 +36,7 @@ async def _continuation_links(page, state, scope=None):
     were never read must not pass for one that has none.
     """
     try:
-        found = await page.evaluate(_DEEPLINKS_JS, scope)
+        found = await _ask(page, state, _DEEPLINKS_JS, scope)
     except Exception as e:  # noqa: BLE001 - whatever went wrong, the walk goes on
         found = None
         _log(f"[deeplink] could not read the links on a page: {_first_line(e)}")
@@ -82,8 +83,17 @@ class ContinuationWalk:
     """The part of PlaywrightFetcher that follows continuation pages.
 
     It opens each page through ``_open_and_scrape``, which the class it is
-    mixed into provides.
+    mixed into provides, together with ``_page_broken`` and ``_fresh_page``:
+    whether the tab in use has crashed or hangs, and a new one in its place.
     """
+
+    async def _links_on(self, page, state, scope=None):
+        """_continuation_links, noting a tab that could not be asked."""
+        unread = state.get("links_unread", 0)
+        found = await _continuation_links(page, state, scope)
+        if state.get("links_unread", 0) > unread:
+            self._page_broken = True
+        return found
 
     async def _follow_deeplinks(
         self, page, main_url, comments, deep, wide, delay, buffer, state,
@@ -115,7 +125,7 @@ class ContinuationWalk:
         anon_seen = Counter(_anon_key(c) for c in comments if not c.get("name"))
         visited = {urlparse(main_url).path}
         # Two queues, cutoffs first: see _DEEPLINKS_JS for why they differ.
-        cutoffs, shown, skipped = await _continuation_links(page, state)
+        cutoffs, shown, skipped = await self._links_on(page, state)
         first, later = list(cutoffs), list(shown)
         _log(
             f"[deeplink] main page: {len(first)} cutoff page(s) and "
@@ -144,7 +154,13 @@ class ContinuationWalk:
         deadline = state.get("deadline")
         sink = []  # absorbs per-page soft notes so they don't spam the output
         while (first or later) and state["deeplinks_followed"] < settings.MAX_DEEPLINK_FETCHES:
-            if deadline and time.monotonic() > deadline:
+            queue = first or later
+            if urlparse(queue[0]).path in visited:
+                queue.pop(0)
+                continue
+            # The pause before the page is part of its cost: a page whose pause
+            # would already use up the budget is not begun.
+            if deadline and time.monotonic() + nav_pause_ms / 1000 > deadline:
                 _add_reason(state, _budget_reason(state))
                 state["deeplink_unvisited"] = unvisited()
                 return
@@ -160,10 +176,16 @@ class ContinuationWalk:
                     f"queued page(s) left unvisited"
                 )
                 return
-            link = first.pop(0) if first else later.pop(0)
+            if self._page_broken:
+                # The rest of the pages are none the worse for one tab.
+                fresh = await self._fresh_page(state)
+                if fresh is None:
+                    _add_reason(state, "the browser tab failed and was not replaced")
+                    state["deeplink_unvisited"] = unvisited()
+                    return
+                page = fresh
+            link = queue.pop(0)
             path = urlparse(link).path
-            if path in visited:
-                continue
             visited.add(path)
             state["deeplinks_followed"] += 1
             number = state["deeplinks_followed"]
@@ -244,7 +266,7 @@ class ContinuationWalk:
                     anon_seen[anon] = page_anon[anon]
                 comments.append(c)
             # A focused page can have its own deeper cutoffs -> enqueue them.
-            more_cutoffs, more_shown, _ = await _continuation_links(page, state, scope)
+            more_cutoffs, more_shown, _ = await self._links_on(page, state, scope)
             queued = {urlparse(q).path for q in first + later}
             added = 0
             for found, queue in ((more_cutoffs, first), (more_shown, later)):

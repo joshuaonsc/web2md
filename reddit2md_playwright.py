@@ -23,8 +23,9 @@ and runs a scrape from start to finish. The others hold the settings
 (``reddit2md_page_js``), the passes that load a page's comments
 (``reddit2md_expand``), the walk over "continue this thread" pages
 (``reddit2md_continuation``), the listing built from what was read
-(``reddit2md_listing``) and the record of a scrape with the notes written from
-it (``reddit2md_coverage``). A name that used to be defined here can still be
+(``reddit2md_listing``), the record of a scrape with the notes written from it
+(``reddit2md_coverage``) and the limits on how long each step may take
+(``reddit2md_time``). A name that used to be defined here can still be
 imported from here. The settings are the exception: they are read from
 ``reddit2md_settings`` and from nowhere else.
 """
@@ -38,10 +39,17 @@ from urllib.parse import urlparse
 import reddit2md_settings as settings
 from reddit2md import Reddit2MdError, validate_url
 from reddit2md_continuation import ContinuationWalk, _continuation_links
-from reddit2md_coverage import _add_reason, _append_coverage_note, _log, _report
+from reddit2md_coverage import (
+    _add_reason,
+    _append_coverage_note,
+    _first_line,
+    _log,
+    _report,
+)
 from reddit2md_expand import ExpansionPasses
 from reddit2md_listing import _build_listing, _comment_in, _thread_id
 from reddit2md_page_js import _EXTRACT_JS
+from reddit2md_time import PageStuck, _ask, _cap_ms, _hard_left
 
 # Kept importable from here for the code and the tests that take them from
 # this module.
@@ -88,6 +96,90 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         # HTTP status -> how often a loader's own request for comments came
         # back with it, for the scrape that is running.
         self._loader_failures = Counter()
+        # The tab of the scrape that is running, and whether it has crashed or
+        # hangs. A tab like that does not come back; a new one does.
+        self._page = None
+        self._page_broken = False
+        self._crashed = asyncio.Event()
+
+    def _watch_tab(self, page):
+        """Note it when a tab crashes, whatever the scrape is doing then."""
+        def crashed(_):
+            if page is self._page:
+                self._page_broken = True
+                self._crashed.set()
+        page.on("crash", crashed)
+
+    async def _new_page(self):
+        """Open the tab for a scrape."""
+        page = await self._context.new_page()
+        page.set_default_timeout(settings.EXPANSION_CLICK_TIMEOUT_MS)
+        self._page, self._page_broken = page, False
+        self._crashed.clear()
+        return page
+
+    async def _close_page(self):
+        """Close the scrape's tab, and the browser too if the tab will not close."""
+        page, self._page = self._page, None
+        if page is None:
+            return
+        try:
+            await asyncio.wait_for(page.close(), settings.CLOSE_LIMIT_S)
+        except asyncio.TimeoutError:
+            print("warning: a browser tab would not close; closing Chromium",
+                  file=sys.stderr, flush=True)
+            await self.close()  # the next call starts a new one
+        except Exception:  # noqa: BLE001 - it is gone either way
+            pass
+
+    async def _unless_it_crashes(self, work, limit):
+        """The result of `work` on the tab, given up on after `limit` seconds.
+
+        Also given up on as soon as the tab crashes. Playwright ends a page
+        load or a wait when that happens, and leaves a script that was running
+        in the page unanswered.
+        """
+        work = asyncio.ensure_future(work)
+        crash = asyncio.ensure_future(self._crashed.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {work, crash}, timeout=limit, return_when=asyncio.FIRST_COMPLETED)
+            if crash in done and work not in done:
+                # A load or a wait is about to end by itself; let it.
+                done |= (await asyncio.wait({work}, timeout=0.5))[0]
+            if work in done:
+                return work.result()
+            if crash in done:
+                raise Reddit2MdError("the browser tab crashed")
+            raise asyncio.TimeoutError
+        finally:
+            # Also when this call itself is cancelled: nothing may go on
+            # driving the tab after it.
+            for task in (work, crash):
+                task.cancel()
+            await asyncio.gather(work, crash, return_exceptions=True)
+
+    async def _fresh_page(self, state):
+        """A new tab in place of one that crashed or hangs, or None.
+
+        None once a scrape has used up its replacements, so that a thread that
+        brings down every tab cannot go on for ever, and if the browser itself
+        is what failed.
+        """
+        replaced = state.get("tabs_replaced", 0)
+        if replaced >= settings.MAX_TAB_REPLACEMENTS:
+            return None
+        state["tabs_replaced"] = replaced + 1
+        await self._close_page()
+        if self._context is None:
+            return None
+        try:
+            page = await asyncio.wait_for(self._new_page(), settings.CLOSE_LIMIT_S)
+        except Exception as e:  # noqa: BLE001 - no tab, whatever the cause
+            _log(f"[deeplink] no new browser tab to be had: {_first_line(e) if str(e) else type(e).__name__}")
+            return None
+        _log("[deeplink] the browser tab crashed or hung; going on in a new one")
+        return page
 
     def _note_answer(self, response):
         """Count the requests for more comments that Reddit turned down.
@@ -143,6 +235,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         )
         await self._context.add_init_script(settings._STEALTH_JS)
         self._context.on("response", self._note_answer)
+        self._context.on("page", self._watch_tab)
 
     async def close(self):
         # Best-effort teardown; ignore errors so shutdown never raises.
@@ -154,7 +247,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             if closer is None:
                 continue
             try:
-                await closer()
+                await asyncio.wait_for(closer(), settings.CLOSE_LIMIT_S)
             except Exception:  # noqa: BLE001 - teardown must not raise
                 pass
         self._context = self._browser = self._pw = None
@@ -171,7 +264,9 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         kills it and discards everything. None/0 means no limit. It is counted
         from the moment this call is made, including any time spent waiting
         for another scrape to finish; a call left with too little of it to
-        load the thread fails at once with a "server busy" error.
+        load the thread fails at once with a "server busy" error. A step that
+        is under way when it runs out is cut short soon after
+        (HARD_STOP_AFTER_BUDGET_S).
         `nav_delay` (seconds) is the pause before each "continue this thread"
         page navigation; None means "use `delay`".
         `on_progress` is an optional async callable that is handed a short
@@ -186,8 +281,19 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         # Serialise concurrent calls onto the shared context: one page at a
         # time keeps memory bounded and avoids cross-talk between scrapes. The
         # lock also guards _ensure_context, so a first-use race between two
-        # concurrent calls can't launch (and leak) two browsers.
-        async with self._lock:
+        # concurrent calls can't launch (and leak) two browsers. A call does not
+        # wait for it longer than it can afford: past that it would have too
+        # little of its budget left to start on.
+        patience = None
+        if max_runtime:
+            patience = max(0.05, max_runtime - settings.MIN_BUDGET_TO_START_S)
+        try:
+            await asyncio.wait_for(self._lock.acquire(), patience)
+        except asyncio.TimeoutError:
+            waited = time.monotonic() - arrived
+            _log(f"waited {waited:.0f}s for another scrape to finish")
+            raise _server_busy(waited, max_runtime) from None
+        try:
             # The time budget runs from the moment the call arrived, not from
             # the moment it got the browser. Whoever made the call has been
             # counting since then (Claude drops a tool call at 240s), so a call
@@ -203,15 +309,9 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                 if max_runtime and max_runtime - waited < settings.MIN_BUDGET_TO_START_S:
                     # Too little left to load the thread at all: say so now
                     # rather than answer after the caller has stopped listening.
-                    raise Reddit2MdError(
-                        f"server busy: another scrape was running and this "
-                        f"call spent {waited:.0f}s of its {max_runtime:.0f}s "
-                        f"time budget waiting for it. Nothing was fetched; run "
-                        f"this thread again once the other scrape has finished."
-                    )
+                    raise _server_busy(waited, max_runtime)
             await self._ensure_context()
-            page = await self._context.new_page()
-            page.set_default_timeout(settings.EXPANSION_CLICK_TIMEOUT_MS)
+            page = await self._new_page()
             try:
                 return await self._fetch_on_page(
                     page, url, expand_deep, expand_wide, delay, buffer, notes,
@@ -219,10 +319,9 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                     arrived=arrived, waited=waited,
                 )
             finally:
-                try:
-                    await page.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                await self._close_page()
+        finally:
+            self._lock.release()
 
     async def _fetch_on_page(
         self, page, url, expand_deep, expand_wide, delay, buffer, notes,
@@ -236,10 +335,11 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         # here too so the load/deeplink loops can bail gracefully. It is counted
         # from `arrived` (when the call came in, before any wait for the
         # browser); `waited` is how long that wait was, for the coverage note.
-        deadline = None
+        deadline = hard_stop = None
         if max_runtime and max_runtime > 0:
             started = time.monotonic() if arrived is None else arrived
             deadline = started + max_runtime
+            hard_stop = deadline + settings.HARD_STOP_AFTER_BUDGET_S
         self._loader_failures.clear()
         state = {
             "reasons": [],          # distinct incompleteness reasons, if any
@@ -247,6 +347,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             "deeplink_failed": 0,
             "deeplink_capped": False,
             "deadline": deadline,
+            "hard_stop": hard_stop,
             "max_runtime": max_runtime,
             "waited": waited,
             "on_progress": on_progress,
@@ -318,6 +419,40 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
     async def _open_and_scrape(
         self, page, url, deep, wide, delay, buffer, notes, state, light=False
     ):
+        """Read one page (see _read_page) inside the time the scrape has left.
+
+        Whatever goes wrong comes out as a Reddit2MdError. On a continuation
+        page that is what lets the walk list the page as not loaded and keep
+        the comments it already has; a browser error that got through used to
+        lose all of them.
+        """
+        from playwright.async_api import Error as PWError
+
+        try:
+            return await self._unless_it_crashes(
+                self._read_page(page, url, deep, wide, delay, buffer, notes,
+                                state, light),
+                _hard_left(state),
+            )
+        except asyncio.TimeoutError as e:
+            self._page_broken = True  # cut off in the middle of something
+            raise Reddit2MdError(f"ran out of time on the page: {url}") from e
+        except PageStuck as e:
+            self._page_broken = True
+            raise PageStuck(f"{e}: {url}") from e
+        except PWError as e:
+            self._page_broken = True
+            what = ("the browser tab crashed" if "crashed" in str(e)
+                    else "browser error on the page")
+            raise Reddit2MdError(f"{what}: {_first_line(e)} ({url})") from e
+        except Reddit2MdError as e:
+            if str(e) == "the browser tab crashed":
+                raise Reddit2MdError(f"{e}: {url}") from e
+            raise
+
+    async def _read_page(
+        self, page, url, deep, wide, delay, buffer, notes, state, light=False
+    ):
         """Navigate to `url`, load/expand the comment feed, and extract it.
 
         Shared by the main thread page and every "continue this thread" focused
@@ -335,6 +470,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         comment_ms = settings.LIGHT_COMMENT_WAIT_MS if light else settings.COMMENT_WAIT_TIMEOUT_MS
 
         # --- Navigate -------------------------------------------------------
+        load_ms = _cap_ms(state, load_ms)
         try:
             resp = await page.goto(
                 url, wait_until="domcontentloaded", timeout=load_ms
@@ -343,6 +479,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             raise Reddit2MdError(f"page load timed out after "
                                  f"{load_ms // 1000}s: {url}") from e
         except PWError as e:
+            if "crashed" in str(e):
+                raise
             raise Reddit2MdError(f"page navigation failed: {e} ({url})") from e
 
         status = resp.status if resp is not None else None
@@ -353,6 +491,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         await self._assert_not_blocked(page, status, url)
 
         # --- Wait for the comment section (req. §1) -------------------------
+        post_ms = _cap_ms(state, post_ms)
         try:
             await page.wait_for_selector(settings.POST_SELECTOR, timeout=post_ms)
         except PWTimeout:
@@ -363,7 +502,9 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                 f"{post_ms // 1000}s (possible bot wall or removed thread): {url}"
             )
         try:
-            await page.wait_for_selector(settings.COMMENT_SELECTOR, timeout=comment_ms)
+            await page.wait_for_selector(
+                settings.COMMENT_SELECTOR, timeout=_cap_ms(state, comment_ms)
+            )
         except PWTimeout:
             # A thread legitimately can have zero comments; proceed empty. What
             # it means is settled below, once the post has been read.
@@ -385,8 +526,10 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
 
         # --- Scrape ---------------------------------------------------------
         try:
-            scraped = await page.evaluate(_EXTRACT_JS)
+            scraped = await _ask(page, state, _EXTRACT_JS)
         except PWError as e:
+            if "crashed" in str(e):
+                raise
             raise Reddit2MdError(f"DOM extraction failed: {e} ({url})") from e
 
         # What was read has to be the thread that was opened. If the page was
@@ -458,6 +601,16 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
 # --------------------------------------------------------------------------- #
 # Public entry points
 # --------------------------------------------------------------------------- #
+
+
+def _server_busy(waited, max_runtime):
+    """The error of a call that spent its budget waiting for another scrape."""
+    return Reddit2MdError(
+        f"server busy: another scrape was running and this "
+        f"call spent {waited:.0f}s of its {max_runtime:.0f}s "
+        f"time budget waiting for it. Nothing was fetched; run "
+        f"this thread again once the other scrape has finished."
+    )
 
 
 def _reject_json_endpoint_url(url):

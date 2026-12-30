@@ -40,6 +40,19 @@ QUEUE_WAIT_WORTH_REPORTING_S = 1.0    # shorter waits are not mentioned anywhere
 # checked between steps, so with less left the answer would arrive late.
 MIN_BUDGET_TO_START_S = 30.0
 
+# The budget is soft: it is looked at between steps. These bound the steps.
+# How long after the budget has run out everything has to have stopped. The
+# server's budget is 210 s and Claude drops a call at 240, so this leaves 15 s
+# to write the result out and send it.
+HARD_STOP_AFTER_BUDGET_S = 15.0
+# The longest a script inside a page may take. The slowest in normal use is a
+# full scroll of a long page, about 6 s.
+SCRIPT_LIMIT_S = 30.0
+# Closing a tab or the browser takes a fraction of a second, unless it hangs.
+CLOSE_LIMIT_S = 5.0
+# How many crashed or hanging tabs one scrape replaces before it stops.
+MAX_TAB_REPLACEMENTS = 2
+
 VIEWPORT = {"width": 1280, "height": 800}
 LOCALE = "en-US"
 TIMEZONE = "America/New_York"
