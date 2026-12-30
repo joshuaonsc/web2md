@@ -15,6 +15,7 @@ Skipped when Playwright's Chromium is not installed.
 """
 
 import asyncio
+import atexit
 import io
 import contextlib
 from urllib.parse import urlparse
@@ -128,6 +129,23 @@ def site(dead_loader=False):
     }
 
 
+_WARM = []  # the event loop and the fetcher that scrape() goes on using
+
+
+def _warm_fetcher():
+    """One browser for all these scrapes, as in the server. A start takes a second."""
+    if not _WARM:
+        loop, fetcher = asyncio.new_event_loop(), PlaywrightFetcher()
+        _WARM.extend((loop, fetcher))
+
+        def end():
+            with contextlib.suppress(Exception):
+                loop.run_until_complete(fetcher.close())
+            loop.close()
+        atexit.register(end)
+    return _WARM
+
+
 def scrape(pages, status=None, never_answered=(), start=MAIN, wide=True, deep=True,
            asked=None):
     """Run the real fetch against `pages`; returns (markdown, log, requested paths).
@@ -138,7 +156,7 @@ def scrape(pages, status=None, never_answered=(), start=MAIN, wide=True, deep=Tr
     may use the "more replies" ones and follow links. The loaders' own requests
     are added to `asked`."""
     status = status or {}
-    requested = []
+    requested, hanging = [], []
 
     async def answer(route):
         path = urlparse(route.request.url).path
@@ -147,6 +165,7 @@ def scrape(pages, status=None, never_answered=(), start=MAIN, wide=True, deep=Tr
         elif asked is not None and "/more-comments/" in path:
             asked.append(path)
         if path in never_answered:
+            hanging.append(route)
             return
         if path in status:
             await route.fulfill(status=status[path], content_type="text/html",
@@ -156,23 +175,28 @@ def scrape(pages, status=None, never_answered=(), start=MAIN, wide=True, deep=Tr
         else:
             await route.fulfill(status=404, content_type="text/plain", body="")
 
+    loop, fetcher = _warm_fetcher()
+
     async def run():
-        fetcher = PlaywrightFetcher()
         try:
-            try:
-                await fetcher._ensure_context()
-            except Exception as e:  # noqa: BLE001
-                if "Executable doesn't exist" in str(e) or "playwright install" in str(e):
-                    pytest.skip("Playwright's Chromium is not installed")
-                raise
-            await fetcher._context.route("**/*", answer)
+            await fetcher._ensure_context()
+        except Exception as e:  # noqa: BLE001
+            if "Executable doesn't exist" in str(e) or "playwright install" in str(e):
+                pytest.skip("Playwright's Chromium is not installed")
+            raise
+        context = fetcher._context
+        await context.route("**/*", answer)
+        try:
             return await fetcher.fetch(start, deep, wide, 0, 0, nav_delay=0)
         finally:
-            await fetcher.close()
+            for route in hanging:
+                await route.abort()
+            await context.unroute_all(behavior="ignoreErrors")
+            await context.clear_cookies()
 
     log = io.StringIO()
     with contextlib.redirect_stderr(log):
-        data, notes = asyncio.run(run())
+        data, notes = loop.run_until_complete(run())
     _, md = reddit2md.to_md(data)
     return reddit2md._append_notes(md, notes), log.getvalue(), requested
 
