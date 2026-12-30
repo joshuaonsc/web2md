@@ -32,6 +32,16 @@ def _cap_ms(state, ms):
     return ms if left is None else min(ms, max(1, int(left * 1000)))
 
 
+def _soft_ms(state, ms):
+    """`ms`, or what is left of the budget itself if that is less.
+
+    For the pauses in which more comments may arrive. One that ran on past the
+    budget would use up the time in which what has arrived is read.
+    """
+    end = state.get("deadline")
+    return ms if end is None else min(ms, max(1, int((end - time.monotonic()) * 1000)))
+
+
 async def _ask(page, state, script, *args):
     """Run a script inside the page, and give up on a page that hangs.
 

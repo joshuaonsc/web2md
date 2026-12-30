@@ -233,6 +233,39 @@ def test_a_page_with_the_replies_but_not_the_comment_is_a_good_one(short_waits):
     assert "body of c1" in md and COMPLETE in md
 
 
+def test_a_page_whose_comments_carry_no_ids_is_not_refused(short_waits):
+    # Nothing on it says whose page it is, so nothing says it is another's.
+    pages = site()
+    pages[f"{BASE}/comment/c/"] = page(
+        comment("c1", "t1_c", 1, replies_link=None)
+        .replace(' thingid="t1_c1"', "").replace(' parentid="t1_c"', ""))
+    md, log, requested = scrape(pages)
+    assert "body of c1" in md and "failed to load" not in md
+
+
+def test_a_dead_loader_has_no_page_to_fall_back_on_in_a_profile_thread():
+    dead = ('<div><faceplate-partial loading="action" data-dead '
+            f'src="{FEED}"><button>3 more replies</button></faceplate-partial></div>')
+    path = "/user/someone/comments/p1/title/"
+    md, log, requested = scrape(
+        {path: page(comment("c", "t3_p1", 0, dead, replies_link=None))},
+        start=f"https://www.reddit.com{path}")
+    assert requested == [path]
+    assert "1 control(s) that load more comments never loaded them" in md
+
+
+def test_nothing_more_is_asked_for_on_a_page_after_a_refusal():
+    # The second loader comes into view only after the first was refused.
+    second = feed_loader().split("<script>")[0].replace(FEED, FEED + "/b")
+    late = ("<script>setTimeout(() => document.body.insertAdjacentHTML('beforeend', "
+            f"`{second}`), 1500)</script>")
+    pages = {TITLE: page(comment("a", "t3_p1", 0, replies_link=None), feed_loader(), late)}
+    asked = []
+    md, log, requested = scrape(pages, status={FEED: 429, FEED + "/b": 429}, asked=asked)
+    assert asked == [FEED]
+    assert "not asking for any more" in log
+
+
 def feed_of(cid):
     """The element that holds the comments on a comment's own page."""
     return f'<shreddit-comment-tree thingid="t1_{cid}"></shreddit-comment-tree>'

@@ -33,6 +33,8 @@ class FakePage:
 
 
 class FakeContext:
+    pages = ()
+
     async def new_page(self):
         return FakePage()
 

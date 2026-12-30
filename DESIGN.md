@@ -304,12 +304,15 @@ progress, is the fuller answer and is left for later (section 10).
 The budget is looked at between steps, so a step needs a limit of its own. A
 continuation page begun at 209 seconds could take another 50 when it was slow
 at every turn, and the result then came after Claude had stopped listening.
-Every wait is now cut to what is left until 15 seconds past the budget, where
-everything stops. A script inside a page gets 30 seconds, because Playwright
+Every pause for more comments now ends with the budget, so that what has arrived
+can still be read, and 15 seconds past the budget everything stops. A script
+inside a page gets 30 seconds, because Playwright
 gives it no limit: a page that hung held the browser, and every later call
 waited behind it. A tab that hangs or crashes is replaced by a new one, twice
-at most in one scrape. Its page is listed as not loaded, and the comments read
-before it are kept. All of this was reproduced on made-up pages. No trial has
+at most in one scrape. After a page that failed, an empty page is loaded in the
+tab: a tab that was only slow takes it at once and is used again. The page is
+listed as not loaded, and the comments read before it are kept, also when the
+browser itself goes. All of this was reproduced on made-up pages. No trial has
 met it.
 
 Commits: [`42ff2dc`][42ff2dc], [`dc0a152`][dc0a152].

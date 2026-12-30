@@ -48,8 +48,15 @@ HARD_STOP_AFTER_BUDGET_S = 15.0
 # The longest a script inside a page may take. The slowest in normal use is a
 # full scroll of a long page, about 6 s.
 SCRIPT_LIMIT_S = 30.0
-# Closing a tab or the browser takes a fraction of a second, unless it hangs.
-CLOSE_LIMIT_S = 5.0
+# Closing a tab takes a fraction of a second, and so does closing the browser
+# with all that belongs to it, unless they hang.
+CLOSE_LIMIT_S = 4.0
+# A cold start of the browser and its first tab takes a second or two.
+START_LIMIT_S = 60.0
+# How long a tab may take to answer the simplest question before it is replaced.
+PROBE_LIMIT_S = 2.0
+# How long to wait for the caller to take a progress message.
+REPORT_LIMIT_S = 2.0
 # How many crashed or hanging tabs one scrape replaces before it stops.
 MAX_TAB_REPLACEMENTS = 2
 

@@ -128,13 +128,15 @@ def site(dead_loader=False):
     }
 
 
-def scrape(pages, status=None, never_answered=(), start=MAIN, wide=True, deep=True):
+def scrape(pages, status=None, never_answered=(), start=MAIN, wide=True, deep=True,
+           asked=None):
     """Run the real fetch against `pages`; returns (markdown, log, requested paths).
 
     A request for a path in `never_answered` is left hanging, the way a stalled
     connection leaves one. `start` is the address handed to the scraper, and
     `wide` whether it may use the "more comments" controls, `deep` whether it
-    may use the "more replies" ones and follow links."""
+    may use the "more replies" ones and follow links. The loaders' own requests
+    are added to `asked`."""
     status = status or {}
     requested = []
 
@@ -142,6 +144,8 @@ def scrape(pages, status=None, never_answered=(), start=MAIN, wide=True, deep=Tr
         path = urlparse(route.request.url).path
         if route.request.resource_type == "document":
             requested.append(path)
+        elif asked is not None and "/more-comments/" in path:
+            asked.append(path)
         if path in never_answered:
             return
         if path in status:

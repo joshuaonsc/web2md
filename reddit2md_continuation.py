@@ -158,7 +158,7 @@ class ContinuationWalk:
             if urlparse(queue[0]).path in visited:
                 queue.pop(0)
                 continue
-            # The pause before the page is part of its cost: a page whose pause
+            # The pause before a page is part of its cost: a page whose pause
             # would already use up the budget is not begun.
             if deadline and time.monotonic() + nav_pause_ms / 1000 > deadline:
                 _add_reason(state, _budget_reason(state))
@@ -176,6 +176,12 @@ class ContinuationWalk:
                     f"queued page(s) left unvisited"
                 )
                 return
+            if nav_pause_ms:
+                # Pace navigations to stay under client-side bot detection.
+                try:
+                    await page.wait_for_timeout(nav_pause_ms)
+                except Exception:  # noqa: BLE001 - the tab went, or the browser
+                    self._page_broken = True
             if self._page_broken:
                 # The rest of the pages are none the worse for one tab.
                 fresh = await self._fresh_page(state)
@@ -194,9 +200,6 @@ class ContinuationWalk:
                 f"loading 'continue this thread' page {number} "
                 f"({len(comments)} comments so far)",
             )
-            if nav_pause_ms:
-                # Pace navigations to stay under client-side bot detection.
-                await page.wait_for_timeout(nav_pause_ms)
             # What earlier pages delivered, and the comment this page is rooted
             # at: on this page only what hangs off new comments is expanded or
             # queued (see _EXPAND_JS and _DEEPLINKS_JS).

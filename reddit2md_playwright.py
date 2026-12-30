@@ -49,7 +49,7 @@ from reddit2md_coverage import (
 from reddit2md_expand import ExpansionPasses
 from reddit2md_listing import _build_listing, _comment_in, _thread_id
 from reddit2md_page_js import _EXTRACT_JS
-from reddit2md_time import PageStuck, _ask, _cap_ms, _hard_left
+from reddit2md_time import PageStuck, _ask, _cap_ms, _hard_left, _soft_ms
 
 # Kept importable from here for the code and the tests that take them from
 # this module.
@@ -119,12 +119,21 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         return page
 
     async def _close_page(self):
-        """Close the scrape's tab, and the browser too if the tab will not close."""
+        """Close the scrape's tab, and the browser too if the tab will not close.
+
+        One scrape runs at a time, in one tab, so any other tab was left behind
+        by a call that was withdrawn while its tab was being opened or closed.
+        Those are closed as well.
+        """
         page, self._page = self._page, None
         if page is None:
             return
+        others = [other for other in self._context.pages if other is not page]
         try:
-            await asyncio.wait_for(page.close(), settings.CLOSE_LIMIT_S)
+            await asyncio.wait_for(
+                asyncio.gather(*(tab.close() for tab in (page, *others))),
+                settings.CLOSE_LIMIT_S,
+            )
         except asyncio.TimeoutError:
             print("warning: a browser tab would not close; closing Chromium",
                   file=sys.stderr, flush=True)
@@ -174,12 +183,27 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         if self._context is None:
             return None
         try:
-            page = await asyncio.wait_for(self._new_page(), settings.CLOSE_LIMIT_S)
+            page = await asyncio.wait_for(self._new_page(), 2 * settings.CLOSE_LIMIT_S)
         except Exception as e:  # noqa: BLE001 - no tab, whatever the cause
-            _log(f"[deeplink] no new browser tab to be had: {_first_line(e) if str(e) else type(e).__name__}")
+            _log("[deeplink] no new browser tab to be had: "
+                 + (_first_line(e) if str(e) else type(e).__name__))
             return None
         _log("[deeplink] the browser tab crashed or hung; going on in a new one")
         return page
+
+    async def _still_answers(self, page):
+        """Whether anything still loads in the tab, after a page that failed in it.
+
+        A page load that timed out can mean a slow page, after which the tab is
+        as good as ever, or a page that hangs, after which nothing loads in it.
+        An empty page tells the two apart, and ends a load still under way,
+        behind which a script would have to wait.
+        """
+        try:
+            await asyncio.wait_for(page.goto("about:blank"), settings.PROBE_LIMIT_S)
+        except Exception:  # noqa: BLE001 - hung, crashed or closed
+            return False
+        return True
 
     def _note_answer(self, response):
         """Count the requests for more comments that Reddit turned down.
@@ -238,7 +262,9 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         self._context.on("page", self._watch_tab)
 
     async def close(self):
-        # Best-effort teardown; ignore errors so shutdown never raises.
+        # Best-effort teardown; ignore errors so shutdown never raises. All of
+        # it together has the time that one part has.
+        until = time.monotonic() + settings.CLOSE_LIMIT_S
         for closer in (
             getattr(self._context, "close", None),
             getattr(self._browser, "close", None),
@@ -247,10 +273,24 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             if closer is None:
                 continue
             try:
-                await asyncio.wait_for(closer(), settings.CLOSE_LIMIT_S)
+                await asyncio.wait_for(closer(), max(0.5, until - time.monotonic()))
             except Exception:  # noqa: BLE001 - teardown must not raise
                 pass
         self._context = self._browser = self._pw = None
+
+    async def _open_browser(self):
+        """The tab for a scrape, in the warm browser or in one started for it."""
+        async def start():
+            await self._ensure_context()
+            return await self._new_page()
+
+        try:
+            return await asyncio.wait_for(start(), settings.START_LIMIT_S)
+        except asyncio.TimeoutError:
+            await self.close()  # the next call starts from nothing
+            raise Reddit2MdError(
+                f"the browser did not start within {settings.START_LIMIT_S:.0f}s"
+            ) from None
 
     async def fetch(self, url, expand_deep, expand_wide, delay, buffer,
                     max_runtime=None, nav_delay=None, on_progress=None):
@@ -310,8 +350,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                     # Too little left to load the thread at all: say so now
                     # rather than answer after the caller has stopped listening.
                     raise _server_busy(waited, max_runtime)
-            await self._ensure_context()
-            page = await self._new_page()
+            page = await self._open_browser()
             try:
                 return await self._fetch_on_page(
                     page, url, expand_deep, expand_wide, delay, buffer, notes,
@@ -446,6 +485,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                     else "browser error on the page")
             raise Reddit2MdError(f"{what}: {_first_line(e)} ({url})") from e
         except Reddit2MdError as e:
+            if light and not await self._still_answers(page):
+                self._page_broken = True
             if str(e) == "the browser tab crashed":
                 raise Reddit2MdError(f"{e}: {url}") from e
             raise
@@ -503,7 +544,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             )
         try:
             await page.wait_for_selector(
-                settings.COMMENT_SELECTOR, timeout=_cap_ms(state, comment_ms)
+                settings.COMMENT_SELECTOR, timeout=_soft_ms(state, comment_ms)
             )
         except PWTimeout:
             # A thread legitimately can have zero comments; proceed empty. What

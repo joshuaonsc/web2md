@@ -17,7 +17,7 @@ from reddit2md_coverage import (
     _report,
 )
 from reddit2md_page_js import _COUNT_JS, _EXPAND_JS, _SCROLL_JS
-from reddit2md_time import _ask, _cap_ms
+from reddit2md_time import _ask, _soft_ms
 
 
 class ExpansionPasses:
@@ -105,16 +105,18 @@ class ExpansionPasses:
             if wait_for_quiet:
                 try:
                     await page.wait_for_load_state(
-                        "networkidle", timeout=_cap_ms(state, idle_timeout)
+                        "networkidle", timeout=_soft_ms(state, idle_timeout)
                     )
                 except PWTimeout:
+                    if deadline and time.monotonic() > deadline:
+                        continue  # cut short by the budget, which ends the loop
                     wait_for_quiet = False
                     _log(
                         f"[load] network still busy after {idle_timeout / 1000:g}s; "
                         "not waiting on it again for this page"
                     )
             if wait_ms:
-                await page.wait_for_timeout(_cap_ms(state, wait_ms))
+                await page.wait_for_timeout(_soft_ms(state, wait_ms))
 
             try:
                 count = await _ask(page, state, _COUNT_JS)

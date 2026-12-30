@@ -6,6 +6,7 @@ part turns that record into the notes that close a result, so that a gap in a
 capture is never silent. Nothing here touches the browser.
 """
 
+import asyncio
 import re
 import sys
 from collections import Counter
@@ -156,13 +157,14 @@ def _loader_reasons(state):
 async def _report(state, message):
     """Tell the caller where the scrape has got to, if it asked to be told.
 
-    Best-effort: a reporter that fails must never fail the scrape.
+    Best-effort: a reporter that fails must never fail the scrape, and one that
+    does not come back must not hold it up.
     """
     on_progress = state.get("on_progress")
     if on_progress is None:
         return
     try:
-        await on_progress(message)
+        await asyncio.wait_for(on_progress(message), settings.REPORT_LIMIT_S)
     except Exception:  # noqa: BLE001
         pass
 
