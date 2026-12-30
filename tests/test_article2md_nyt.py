@@ -80,6 +80,64 @@ def test_bpc_nyt_rule_blocks_metering_requests(url):
     assert nyt._blocked_by_bpc(url)
 
 
+def test_nyt_uses_the_browser_version_in_a_desktop_chrome_user_agent():
+    class Session:
+        def __init__(self):
+            self.detached = False
+
+        def send(self, method):
+            assert method == "Browser.getVersion"
+            return {
+                "userAgent": "Mozilla/5.0 HeadlessChrome/131.0.6778.33 Safari/537.36",
+                "product": "HeadlessChrome/131.0.6778.33",
+            }
+
+        def detach(self):
+            self.detached = True
+
+    class Browser:
+        def __init__(self):
+            self.session = Session()
+
+        def new_browser_cdp_session(self):
+            return self.session
+
+    browser = Browser()
+    version = nyt._browser_version(browser)
+    user_agent = nyt._chrome_user_agent(version)
+
+    assert browser.session.detached
+    assert "Chrome/131.0.6778.33" in user_agent
+    assert "HeadlessChrome/" not in user_agent
+
+
+def test_nyt_chrome_client_hints_match_browser_version_and_platform():
+    native = {
+        "brands": [
+            {"brand": "Chromium", "version": "131"},
+            {"brand": "Not_A Brand", "version": "99"},
+        ],
+        "fullVersionList": [
+            {"brand": "Chromium", "version": "131.0.6778.33"},
+            {"brand": "Not_A Brand", "version": "99.0.0.0"},
+        ],
+        "platform": "Windows",
+        "platformVersion": "19.0.0",
+        "architecture": "x86",
+        "model": "",
+        "mobile": False,
+        "bitness": "64",
+        "wow64": False,
+    }
+
+    hints = nyt._chrome_client_hints(native, "HeadlessChrome/131.0.6778.33")
+
+    assert hints["platform"] == "Windows"
+    assert hints["architecture"] == "x86"
+    assert {item["brand"]: item["version"] for item in hints["brands"]}["Google Chrome"] == "131"
+    assert {item["brand"]: item["version"] for item in hints["fullVersionList"]}["Google Chrome"] == "131.0.6778.33"
+
+
 def test_browser_guard_keeps_requests_on_the_requested_nyt_story_and_assets():
     assert nyt._allowed(URL, "GET", "document", URL)
     assert nyt._allowed("https://static01.nyt.com/bridge.jpg", "GET", "image", URL)
@@ -124,6 +182,55 @@ def test_nyt_uses_one_explicit_browser_source_and_the_shared_article_fields(monk
         "article2md_nyt.py", {"url": URL}, b"", article._MAX_FETCH_SECONDS,
         "NYT browser rendering",
     )]
+
+
+def test_403_response_diagnostic_keeps_safe_headers_and_visible_prefix():
+    class Response:
+        status = 403
+        url = URL + "?private=tracking-value"
+        headers = {
+            "content-type": "text/html; charset=utf-8",
+            "server": "edge-proxy",
+            "cf-ray": "safe-request-id",
+            "set-cookie": "session=do-not-log",
+        }
+
+        def body(self):
+            return (
+                b"<html><body>Access denied. Please verify this request."
+                b"<script>private-script-value</script>"
+                b"</body></html>"
+            )
+
+    diagnostic = nyt._response_diagnostic(Response())
+    assert "status=403" in diagnostic
+    assert "content-type" in diagnostic and "edge-proxy" in diagnostic
+    assert "safe-request-id" in diagnostic and "Access denied." in diagnostic
+    assert "private-script-value" not in diagnostic
+    assert "session=do-not-log" not in diagnostic
+    assert "private=tracking-value" not in diagnostic
+
+
+def test_nyt_403_diagnostic_reaches_tool_log_without_retry_or_fallback(monkeypatch, capsys):
+    calls = []
+
+    def worker(*args, **kwargs):
+        calls.append(args[0])
+        return {
+            "status": "error", "error": "NYT browser returned HTTP 403",
+            "diagnostic": 'status=403; headers={"server":"edge-proxy"}; body_prefix="Access denied"',
+        }
+
+    monkeypatch.setattr(article, "_run_worker", worker)
+    monkeypatch.setattr(
+        article, "_fetch_archive_html", lambda *a, **k: pytest.fail("archive used")
+    )
+    with pytest.raises(article.Article2MdError, match="HTTP 403"):
+        article.fetch_article(URL, vault="nyt_bpc")
+
+    assert calls == ["article2md_nyt.py"]
+    log = capsys.readouterr().err
+    assert "nyt_bpc response details: status=403" in log
 
 
 def test_nyt_preview_and_browser_failures_stop_without_archive_fallback(monkeypatch):

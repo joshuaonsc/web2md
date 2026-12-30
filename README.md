@@ -23,13 +23,16 @@ web2md has two converters. **reddit2md** turns Reddit threads into Markdown. **a
 ## Requirements
 
 - Python 3.10+ for the command line and MCP server
-- `playwright>=1.48` (Reddit's default backend and the FT, WSJ and NYT article sources), `requests`, and `trafilatura` (article extraction)
+- `playwright>=1.48,<1.57` (Reddit's default backend and the FT, WSJ and NYT article sources), `requests`, and `trafilatura` (article extraction)
 - For the MCP server, version 1 of the `mcp` SDK (`mcp>=1.27,<2`, as `requirements-server.txt` has it). Version 2 renamed the modules `server.py` imports, so the server does not start on it yet.
 
 ```bash
 pip install -r requirements.txt
 playwright install chromium   # one-time download of the Chromium binary
 ```
+
+Keep Playwright below 1.57 for now. Playwright 1.57 changed its default
+Chromium download to Chrome for Testing, which crashes in this runtime.
 
 No session cookies, API keys, or Reddit account credentials are required.
 
@@ -71,7 +74,7 @@ Both the CLI and `article_to_markdown` read exactly one source per call.
 | `ft_app` | The article in the Financial Times web app, in a fresh signed-out Chromium session. |
 | `wsj_referrer` | A direct WSJ request with the news-aggregator referrer identified by BPC. |
 | `wapo_crawler` | A direct Washington Post request with the crawler headers identified by BPC. |
-| `nyt_bpc` | A New York Times article rendered in fresh headless Chromium with BPC's Googlebot user agent and NYT metering-script blocks. |
+| `nyt_bpc` | A New York Times article rendered in fresh headless Chromium with Chromium's desktop Chrome user agent and matching client hints, plus selected NYT metering blocks from BPC's rule. |
 
 Choose an archive copy with `--snapshot` on the CLI or `snapshot` on
 `article_to_markdown`. Omit it for direct publisher sources.
@@ -128,8 +131,10 @@ select this source for Post links unless another source is requested. A
 failure does not automatically switch to the archive.
 
 `nyt_bpc` opens a dated New York Times article in a fresh headless Chromium
-session using BPC's Googlebot user agent and its NYT metering-script block
-rules. It does not use an installed extension or the user's browser profile.
+session using Chromium's desktop Chrome user agent and matching client hints,
+and blocks selected NYT metering requests from BPC's rule. The local BPC
+rule's request-only `Google-InspectionTool/1.0` user agent is not applied. The
+source does not use an installed extension or the user's browser profile.
 The source checks that the canonical page identifies the requested article
 and rejects a human-check page or a possible preview, including the NYT
 optimistic-truncator marker. The preview check cannot prove that every

@@ -850,6 +850,13 @@ def _read_nyt(url, cancel_event):
         _MAX_FETCH_SECONDS, "NYT browser rendering", cancel_event,
     )
     if rendered.get("status") != "ok":
+        diagnostic = rendered.get("diagnostic")
+        if isinstance(diagnostic, str) and diagnostic:
+            print(
+                f"[article2md] nyt_bpc response details: {diagnostic}",
+                file=sys.stderr,
+                flush=True,
+            )
         raise Article2MdError(
             rendered.get("error") or "NYT browser could not render the article",
             kind=rendered.get("kind"),
@@ -885,8 +892,10 @@ def _read_nyt(url, cancel_event):
         "Vault used: nyt_bpc.",
         f"Original article URL: {url}",
         f"Read directly from The New York Times at {source_url}",
-        "The page was rendered in a fresh headless Chromium session using the "
-        "Googlebot user agent and NYT metering-script blocks identified by BPC.",
+        "The page was rendered in a fresh headless Chromium session using "
+        "Chromium's desktop Chrome user agent and matching client hints, with "
+        "selected NYT metering blocks from BPC's rule. BPC's request-only "
+        "Google-InspectionTool user agent is not applied.",
         "Link and image URLs are extracted from the publisher's HTML.",
         *_extraction_notes(rendered), *_extraction_notes(result),
     ]

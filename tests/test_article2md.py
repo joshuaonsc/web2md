@@ -353,7 +353,9 @@ def test_tool_is_labelled_like_the_reddit_tool():
     assert tool.inputSchema["required"] == ["url"]
     vault = tool.inputSchema["properties"]["vault"]
     assert vault["anyOf"][0]["enum"] == list(article2md.SUPPORTED_VAULTS)
-    assert {"archive.is", "ft_app", "wsj_referrer"} <= set(article2md.SUPPORTED_VAULTS)
+    assert {
+        "archive.is", "ft_app", "wsj_referrer", "wapo_crawler", "nyt_bpc",
+    } <= set(article2md.SUPPORTED_VAULTS)
     assert vault["default"] is None
     snapshot = tool.inputSchema["properties"]["snapshot"]
     assert snapshot["type"] == "string"
