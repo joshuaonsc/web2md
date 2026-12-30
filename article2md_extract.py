@@ -436,6 +436,8 @@ def _possible_preview(tree, requested_url=None):
             for node in _structured_articles(tree, requested_url)
             if type(node.get("isAccessibleForFree")) is bool
         }
+        if _nyt_truncation_marker(tree):
+            return True
     times_paid = access_values == {False}
     if not paid_meta and not times_paid:
         return False
@@ -459,6 +461,14 @@ def _possible_preview(tree, requested_url=None):
         if len(prose) > 2:
             return False
     return bool(prose) and len(" ".join(prose).split()) <= 100
+
+
+def _nyt_truncation_marker(tree):
+    """Whether NYT placed its optimistic truncator inside the article body."""
+    return bool(tree.xpath(
+        "//article//section[@name='articleBody']"
+        "//*[@data-testid and starts-with(@data-testid, 'optimistic-truncator-')]"
+    ))
 
 
 def _link_destination(href, archived_url):
@@ -964,11 +974,16 @@ def _article_published_date(tree, archived_url=None, requested_url=None):
         # A saved page can carry JSON-LD for related stories as well as the
         # article being read. Use a Times date only when its Article node
         # identifies the requested page, as with the paid marker and byline.
-        candidates.extend(
-            node["datePublished"]
+        # If matching nodes disagree on the publication day, ignore their
+        # JSON-LD dates rather than making the document order decisive.
+        nyt_dates = [
+            normalised
             for node in _structured_articles(tree, requested_url)
             if node.get("datePublished")
-        )
+            and (normalised := _normalise_publication_date(node["datePublished"]))
+        ]
+        if len(set(nyt_dates)) == 1:
+            candidates.append(nyt_dates[0])
     else:
         for script in tree.xpath(
             "//script[translate(@type, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
@@ -1992,11 +2007,13 @@ def _wapo_article_tree(tree, requested_url, lxml_html):
 
 
 def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadata=None,
-             inspect_snapshot=False, wsj_direct=False, wapo_direct=False):
+             inspect_snapshot=False, wsj_direct=False, wapo_direct=False,
+             nyt_direct=False):
     """Use the same text and picture rules for a saved page and a rendered FT article."""
     is_ft = ft_metadata is not None
     source = ("ft_app" if is_ft else "Wall Street Journal" if wsj_direct
-              else "Washington Post" if wapo_direct else "archive.is")
+              else "Washington Post" if wapo_direct
+              else "The New York Times" if nyt_direct else "archive.is")
     try:
         from lxml import etree
         from lxml import html as lxml_html
@@ -2042,7 +2059,7 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
             ),
         )
         if status:
-            if wsj_direct or wapo_direct:
+            if wsj_direct or wapo_direct or nyt_direct:
                 description = "a human-check page" if status == "human_check" else "an error page"
                 message = f"the {source} returned {description} instead of an article"
             return {"status": status, "error": message, **details}
@@ -2063,6 +2080,24 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
             if not valid or not tree.xpath("//article"):
                 return {"status": "error_page", "error": (
                     "the Wall Street Journal page did not identify the requested article"
+                )}
+        if nyt_direct:
+            try:
+                expected = urlsplit(requested_url)
+                canonical = tree.xpath("/html/head/link[@rel='canonical']/@href")
+                addresses = [urlsplit(urljoin(requested_url, value)) for value in canonical]
+                valid = bool(addresses) and all(
+                    item.scheme == "https"
+                    and item.netloc.lower() in {"nytimes.com", "www.nytimes.com"}
+                    and item.path.rstrip("/") == expected.path.rstrip("/")
+                    and (not item.query or item.query == expected.query)
+                    for item in addresses
+                )
+            except ValueError:
+                valid = False
+            if not valid or not tree.xpath("//article//section[@name='articleBody']"):
+                return {"status": "error_page", "error": (
+                    "The New York Times page did not identify the requested article"
                 )}
         if wapo_direct:
             try:
@@ -2137,14 +2172,22 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
                 article_metadata["site"] = "The Washington Post"
                 if wapo_author:
                     article_metadata["author"] = wapo_author
+            if nyt_direct:
+                article_metadata["site"] = "The New York Times"
     notes = list(wapo_notes)
     if body:
         notes.extend(_left_out_pictures(body, pictures))
         if preview:
-            notes.append(
-                "Possible article preview: the page marks the article as paid and "
-                "shows at most two short paragraphs of article text."
-            )
+            if _host(requested_url) == "nytimes.com" and _nyt_truncation_marker(tree):
+                notes.append(
+                    "Possible article preview: the New York Times page includes "
+                    "its optimistic-truncator markup inside the article body."
+                )
+            else:
+                notes.append(
+                    "Possible article preview: the page marks the article as paid "
+                    "and shows at most two short paragraphs of article text."
+                )
             details["possible_preview"] = True
         # The title is None here unless it is tied to the article, which is
         # also when the result's header shows it.
@@ -2212,6 +2255,7 @@ def main():
             inspect_snapshot=request.get("inspect_snapshot", False),
             wsj_direct=request.get("wsj_direct", False),
             wapo_direct=request.get("wapo_direct", False),
+            nyt_direct=request.get("nyt_direct", False),
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as e:
         print(f"invalid extractor request: {type(e).__name__}", file=sys.stderr)

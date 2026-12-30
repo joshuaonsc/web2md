@@ -4,8 +4,8 @@ These notes describe version 2.0 and the changes since its release.
 
 web2md turns web pages into Markdown for a language model to read. Its Reddit
 converter, `reddit2md`, turns a thread into one Markdown document. Its article
-converter, `article2md`, reads a saved copy or a Financial Times web app
-article. Both are MCP tools. Decisions 5.17–5.21 and 5.23–5.25 cover articles.
+converter, `article2md`, reads saved copies and direct publisher pages. Both
+are MCP tools. Decisions 5.17–5.21 and 5.23–5.27 cover articles.
 The README says how to use the tools.
 
 ## 1. What it is for
@@ -900,6 +900,37 @@ Commits: [`524f4fe`][524f4fe],
 [`4588137`](https://github.com/joshuaonsc/web2md/commit/458813715708041c8a928cbe1d3428fbbd6e5770),
 [`6552b83`](https://github.com/joshuaonsc/web2md/commit/6552b83b908d651bdf221745035a8c94be92cc46).
 
+### 5.27 A New York Times BPC path can render the publisher page
+
+BPC's NYT rule uses a Googlebot user agent, allows cookies and blocks the
+publisher's metering scripts. The source applies those browser settings in a
+fresh headless Chromium context. It does not load the extension or the
+reader's browser profile. Browser requests stay on NYT first-party hosts; the
+metering requests in BPC's rule are blocked. The source is selected as
+`nyt_bpc` and does not switch to the archive on failure.
+
+Two saved pages supplied by the reader identify the same article, headline,
+author and publication date. The BPC-rendered page has 37 article-body
+paragraphs, 1,334 words, two images and two captions. The raw preview has
+12 paragraphs, 348 words, no article-body images or captions, and the truncation
+marker. Both pages carry the same paid marker, and neither structured article
+node supplies a word count or body. Conflicting dates across matching NYT
+JSON-LD nodes are ignored.
+The preview has NYT `optimistic-truncator-*` elements inside the article body;
+the BPC-rendered page does not. That marker is now treated as a possible
+preview even when the opening is longer than two paragraphs. The existing
+short-paid-page check remains for cases without the marker.
+
+This establishes a useful distinction for one article. Shared extraction
+verified the headline, author and date and retained the article-body image
+links and both captions. It does not establish that a fresh automated
+Chromium session can reproduce the BPC-rendered page or that every full page
+lacks this marker. The current environment could not resolve NYT for a live
+render attempt; an earlier direct request encountered a bot check. Keep the
+pull request in draft until a live browser returns the full example and rejects
+the preview. Offline tests use invented article text with the observed NYT
+markup.
+
 ## 6. Testing
 
 There are over 1,200 tests and none of them reaches the network.
@@ -1019,30 +1050,11 @@ Live pages are loaded sparingly and one at a time.
 ## 11. Not yet decided
 
 - What to do with a result larger than the client's limit (5.14).
-- A direct New York Times article source. BPC identifies itself as Google's
-  inspection crawler and blocks specific metering scripts. The reader saw a
-  full article while signed out in their usual browser with BPC enabled, but
-  fresh automated requests encountered a bot check. The browser may also have
-  site state that a fresh session lacks; the effective request method is not
-  yet established. In an offline check of the reader's saved page, the shared
-  extractor retained all 37 article-body paragraphs, the metadata and three
-  image links. That one example does not establish how other Times pages or
-  previews behave. A short paid Times page can now be flagged as a possible
-  preview, but that heuristic cannot establish whether the article is complete.
-  The browser-saved HTML contains the article text in its rendered DOM; its
-  NewsArticle JSON-LD has no articleBody and marks the story as paid. A saved
-  DOM does not show how the text was fetched or establish a standalone source.
-  The [2019 Times Newswire specification](https://github.com/nytimes/public_api_specs/blob/12dc6345f623a4f883e96e258b0fc362a9025fcd/timeswire/timeswire_v3.yaml)
-  describes links, abstracts and metadata rather than full bodies; it does not
-  settle what current licensed feeds may provide.
-  No new source or automatic fallback is enabled by this investigation.
-  Offline formatting test: [`9fe77ef`](https://github.com/joshuaonsc/web2md/commit/9fe77ef18eab51fa2752ba39b6a5e4c30350b32e).
-  The public [2018 Article Search specification](https://github.com/NYTimes/public_api_specs/blob/master/article_search/article_search_v2.json)
-  describes metadata, abstracts and lead paragraphs. An NYT collaborator
-  [said in 2022](https://github.com/nytimes/public_api_specs/issues/60#issuecomment-1073017571)
-  that the non-commercial APIs do not return full article bodies. Those APIs
-  therefore do not establish an equivalent full-text source for this tool;
-  any separately licensed feed would need its own access and evaluation.
+- Reproduce the reader's BPC-rendered NYT page in fresh headless Chromium and
+  verify it against the full-page and preview examples (5.27). The source is
+  implemented as `nyt_bpc`, but live source validation remains open; the pull
+  request stays a draft until the browser returns the full example and rejects
+  the preview.
 
 [archive.is]: https://archive.is/
 [8743c8a]: https://github.com/joshuaonsc/web2md/commit/8743c8a80e9ecc75feaee8a8ec1e992bfa49ccd3

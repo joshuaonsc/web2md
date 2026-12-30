@@ -93,6 +93,23 @@ def test_matching_structured_article_can_supply_publication_date_without_meta_da
     assert extract._article_published_date(tree, URL, URL) == "2026-12-17"
 
 
+def test_conflicting_matching_structured_dates_are_ignored():
+    page = saved_page().replace(
+        b'<meta property="article:published_time" content="2026-12-17T12:00:00Z">',
+        b"",
+    )
+    other = {
+        "@type": "NewsArticle", "url": URL,
+        "datePublished": "2026-12-18T12:00:00Z",
+    }
+    page = page.replace(
+        b"</head>",
+        f'<script type="application/ld+json">{json.dumps(other)}</script></head>'.encode(),
+    )
+    tree = html.fromstring(page)
+    assert extract._article_published_date(tree, URL, URL) is None
+
+
 def test_conflicting_structured_article_cannot_supply_publication_date():
     page = saved_page().replace(
         b'<meta property="article:published_time" content="2026-12-17T12:00:00Z">',
@@ -195,6 +212,76 @@ def test_short_paid_times_article_is_reported_as_a_possible_preview():
     assert result["status"] == "ok"
     assert result.get("possible_preview") is True
     assert any(note.startswith("Possible article preview:") for note in result["notes"])
+
+
+def test_nyt_truncator_marker_flags_a_longer_paid_preview():
+    page = saved_page()
+    fillers = b"".join(
+        (
+            f"<p>Fixture paragraph {number} describes a sample project and its "
+            "planned work, schedule, public meetings, and expected results.</p>"
+        ).encode()
+        for number in range(1, 9)
+    )
+    page = page.replace(b"</section>", fillers + b"""
+      <div data-testid="optimistic-truncator-noscript"></div>
+      <div data-testid="optimistic-truncator-message">Subscribe to continue.</div>
+    </section>""")
+    result = extract._extract(page, URL, URL, "text/html; charset=utf-8")
+    assert result["status"] == "ok"
+    assert result.get("possible_preview") is True
+    assert len(html.fromstring(page).xpath("//section[@name='articleBody']//p")) == 12
+    assert any("optimistic-truncator markup" in note for note in result["notes"])
+
+
+def _observed_shape_page(paragraph_count, *, preview=False):
+    """Invented full/preview fixtures with the saved NYT pages' DOM shape."""
+    page = saved_page()
+    second_figure = f"""
+        <div data-testid="ImageBlock-2"><figure aria-label="media" role="group">
+          <img src="https://images.example.test/bridge-work.jpg" alt="Bridge work">
+          <figcaption><span>Construction at the river.</span> <span>Sample credit.</span></figcaption>
+        </figure></div>""".encode()
+    page = page.replace(b"</figure>", b"</figure>" + second_figure, 1)
+    fillers = b"".join(
+        (
+            f"<p>Fixture paragraph {number} describes the sample project, "
+            "its schedule, public meetings, and expected results.</p>"
+        ).encode()
+        for number in range(1, paragraph_count - len(PARAGRAPHS) + 1)
+    )
+    truncator = b"""<div data-testid="optimistic-truncator-noscript"></div>
+      <div data-testid="optimistic-truncator-message">Subscribe to continue.</div>""" if preview else b""
+    return page.replace(b"</section>", fillers + truncator + b"</section>")
+
+
+def test_observed_full_and_preview_shapes_keep_metadata_images_and_captions():
+    full_page = _observed_shape_page(37)
+    preview_page = _observed_shape_page(12, preview=True)
+    full = extract._extract(
+        full_page, URL, URL, "text/html; charset=utf-8", nyt_direct=True,
+    )
+    preview = extract._extract(
+        preview_page, URL, URL, "text/html; charset=utf-8", nyt_direct=True,
+    )
+    full_tree = html.fromstring(full_page)
+    preview_tree = html.fromstring(preview_page)
+    full_body = full["body"]
+
+    assert full["status"] == preview["status"] == "ok"
+    assert full["metadata_verified"] and preview["metadata_verified"]
+    assert full["metadata"] == preview["metadata"] == {
+        "title": "A bridge for the town", "author": "Jane Sample",
+        "site": "The New York Times", "published": "2026-12-17",
+    }
+    assert len(full_tree.xpath("//section[@name='articleBody']//p")) == 37
+    assert len(preview_tree.xpath("//section[@name='articleBody']//p")) == 12
+    assert len(full_tree.xpath("//section[@name='articleBody']//img")) == 2
+    assert full_body.count("[image:") == 2
+    assert "The future bridge." in full_body
+    assert "Construction at the river." in full_body
+    assert full.get("possible_preview") is not True
+    assert preview.get("possible_preview") is True
 
 
 def test_full_times_article_is_not_a_preview_just_because_it_is_paid():
