@@ -19,6 +19,72 @@ _HOSTS = {"wsj.com", "www.wsj.com", "s.wsj.net"}
 _RENDER_SECONDS = 25
 _SETTLE_SECONDS = 0.75
 _MIN_RENDER_SECONDS = 3
+_IDENTITY_PROBE = "https://web2md.invalid/"
+
+_NATIVE_CLIENT_HINTS = r"""
+async () => {
+    const data = navigator.userAgentData;
+    if (!data) return null;
+    const high = await data.getHighEntropyValues([
+        'architecture', 'bitness', 'model', 'platformVersion',
+        'fullVersionList', 'wow64'
+    ]);
+    return {...high, brands: data.brands, mobile: data.mobile, platform: data.platform};
+}
+"""
+
+
+def _native_client_hints(context):
+    """Read browser-provided metadata from a locally fulfilled secure page."""
+    page = context.new_page()
+
+    def answer(route):
+        request = route.request
+        if (request.url == _IDENTITY_PROBE and request.method == "GET"
+                and request.resource_type == "document"):
+            route.fulfill(
+                status=200, content_type="text/html", body="<!doctype html><html></html>"
+            )
+        else:
+            route.abort()
+
+    try:
+        # A secure origin exposes userAgentData; every request in this probe is
+        # fulfilled locally or aborted, before the publisher guard is installed.
+        page.route("**/*", answer)
+        page.goto(_IDENTITY_PROBE, wait_until="domcontentloaded", timeout=5000)
+        return page.evaluate(_NATIVE_CLIENT_HINTS)
+    finally:
+        page.close()
+
+
+def _chrome_client_hints(native, product):
+    """Keep native platform details while adding the matching Chrome brand."""
+    full_version = product.rpartition("/")[2] if isinstance(product, str) else ""
+    parts = full_version.split(".")
+    required = ("platform", "platformVersion", "architecture", "model")
+    if (not full_version or not all(part.isdecimal() for part in parts)
+            or not isinstance(native, dict)
+            or not all(isinstance(native.get(key), str) for key in required)
+            or not isinstance(native.get("mobile"), bool)):
+        raise Article2MdError("WSJ browser could not determine its client hints")
+    for key in ("brands", "fullVersionList"):
+        values = native.get(key)
+        if (not isinstance(values, list)
+                or any(not isinstance(item, dict) or not isinstance(item.get("brand"), str)
+                       or not isinstance(item.get("version"), str) for item in values)):
+            raise Article2MdError("WSJ browser could not determine its client hints")
+
+    keys = ("brands", "fullVersionList", "platform", "platformVersion",
+            "architecture", "model", "mobile", "bitness", "wow64")
+    result = {key: native[key] for key in keys if key in native}
+    result["brands"] = [item for item in native["brands"] if item["brand"] != "Google Chrome"]
+    result["brands"].append({"brand": "Google Chrome", "version": parts[0]})
+    result["fullVersionList"] = [
+        item for item in native["fullVersionList"] if item["brand"] != "Google Chrome"
+    ]
+    result["fullVersionList"].append({"brand": "Google Chrome", "version": full_version})
+    return result
 
 
 def _browser_url(url):
@@ -231,20 +297,36 @@ def render(url):
         validate_url("https://" + host)
     try:
         with sync_playwright() as pw:
-            # Headless sessions received the publisher's bot check in testing.
-            # This browser and its context are disposable and use no extension.
-            browser = pw.chromium.launch(channel="chromium", headless=False)
+            # Use the browser's own platform and version in a desktop user agent.
+            # The unmodified headless user agent received a publisher check.
+            browser = pw.chromium.launch(channel="chromium", headless=True)
             try:
+                session = browser.new_browser_cdp_session()
+                try:
+                    version = session.send("Browser.getVersion")
+                    user_agent = version["userAgent"].replace("HeadlessChrome/", "Chrome/")
+                finally:
+                    session.detach()
                 context = browser.new_context(
                     service_workers="block", accept_downloads=False,
                     extra_http_headers={"Referer": _WSJ_REFERRER},
+                    user_agent=user_agent,
                 )
-                page = context.new_page()
-                stop_intercepting = _guard(context, page, article_url)
                 try:
-                    return _read_page(page, article_url)
+                    hints = _chrome_client_hints(
+                        _native_client_hints(context), version.get("product")
+                    )
+                    page = context.new_page()
+                    identity = context.new_cdp_session(page)
+                    identity.send("Network.setUserAgentOverride", {
+                        "userAgent": user_agent, "userAgentMetadata": hints,
+                    })
+                    stop_intercepting = _guard(context, page, article_url)
+                    try:
+                        return _read_page(page, article_url)
+                    finally:
+                        stop_intercepting()
                 finally:
-                    stop_intercepting()
                     context.close()
             finally:
                 browser.close()
@@ -253,8 +335,6 @@ def render(url):
     except Error as exc:
         if "Executable doesn't exist" in str(exc):
             raise Article2MdError("wsj_referrer requires Chromium. Run playwright install chromium") from exc
-        if "XServer" in str(exc) or "DISPLAY" in str(exc):
-            raise Article2MdError("wsj_referrer needs a display for its Chromium session") from exc
         raise Article2MdError("WSJ browser could not open the requested article") from exc
 
 
