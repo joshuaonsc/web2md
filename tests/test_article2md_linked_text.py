@@ -459,6 +459,47 @@ def test_links_that_are_no_part_of_the_text_are_treated_as_before(
     assert body == _body(furniture, layout, after)
 
 
+@pytest.mark.parametrize("beside", [1, 3])
+def test_a_story_that_goes_on_outside_its_article_keeps_the_rest(beside):
+    """The links would make the <article> alone long enough for the extractor."""
+    rest = PROSE[1:1 + beside]
+    page = (
+        "<!doctype html><title>A Story</title><main><article><h1>A Story</h1>"
+        f"<p>{PROSE[0]}</p><p>Sources</p>{_list([AWAY] * 3)}</article><div>"
+        + "".join(f"<p>{words}</p>" for words in rest) + "</div></main>"
+    )
+    found = article2md_extract._extract(page.encode(), COPY, URL, "text/html; charset=utf-8")
+
+    assert all(words in found["body"] for words in [PROSE[0], *rest])
+
+
+def test_a_copyright_line_with_links_is_no_text():
+    line = f"Copyright 2026 The Example Post. {_link('Terms')} and {_link('Privacy')}."
+
+    assert "Copyright" not in _body(_paragraph(line), _paragraph, [])
+
+
+def test_a_line_with_a_great_many_links_goes_unmarked_and_keeps_its_words(monkeypatch):
+    """Each mark copies its line, so thousands in one line would take too long."""
+    monkeypatch.setattr(article2md_extract, "_MAX_MARKS_IN_A_LINE", 3)
+    marks = []
+    write = article2md_extract._write_marks
+
+    def noted(*args, **kwargs):
+        found = write(*args, **kwargs)
+        marks.append(len(found[2]))
+        return found
+
+    monkeypatch.setattr(article2md_extract, "_write_marks", noted)
+    for count, marked in ((3, 3), (4, 0)):
+        text = " ".join(
+            f"The {_link(f'{n}th', f'{AWAY}/{n}')} pier is open again after the long repairs "
+            "that the council had promised to the town for years." for n in range(count))
+        body = _body(_paragraph(text), _paragraph)
+        assert all(f"[{n}th]({AWAY}/{n}) pier" in body for n in range(count))
+        assert marks[-1] == marked
+
+
 def test_an_address_that_cannot_be_read_costs_no_article():
     broken = f"{_link('Mr. Doe', 'http://[bad')} and {_link('Ms. Roe')} said no."
 

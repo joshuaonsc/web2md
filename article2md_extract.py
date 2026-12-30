@@ -360,6 +360,8 @@ _SECTION_PAGE_RE = re.compile(
 # The search takes time, and so does the second reading that a list calls for. A
 # page that runs out of time is lost whole.
 _MAX_ELEMENTS_FOR_LISTS = 6000
+# Links in one line of text beyond which none of them is set aside.
+_MAX_MARKS_IN_A_LINE = 1000
 # Links to these are how a page offers to share a story, to follow the site or
 # to fetch its app. They do not make a list one of outside sources.
 _SHARING_HOSTS = {
@@ -1125,12 +1127,16 @@ def _notice_page_elsewhere(tree, title, body):
     if lengths > 1:
         return None
     # A sentence that goes on after the error's number is about the error, as in
-    # a glossary: "Der Fehler 404 ist ein Statuscode".
+    # a glossary: "Der Fehler 404 ist ein Statuscode". The extractor can break a
+    # short page's sentence at a link, so the page's own lines are read as well.
     number = re.search(r"[45]\d\d", plain_name)
     if number and any(
-        re.search(rf"(?<!\d){number[0]} ?[^\W\d_]", line)
+        re.search(rf"(?<!\d){number[0]}[\"'»«]? ?[^\W\d_]", line)
         and not tables.error_title.fullmatch(line)
-        for line in map(_plain_line, body.split("\n"))
+        for line in map(_plain_line, [*body.split("\n"), *(
+            line.words for line in _text_lines(next(tree.iter("body"), tree))
+            if _is_prose(line)
+        )])
     ):
         return None
     spare = set(_plain_line(" ".join(texts)).split()) - set(_plain_line(title).split())
@@ -2782,6 +2788,7 @@ def _links_in_sentences(article, lines, site, has_paragraphs):
     return [
         link for line in lines
         if _is_prose(line) and not _opens_with_an_author(line, site)
+        and not _COPYRIGHT_RE.search(line.words)
         and _is_read(line.block, article, has_paragraphs)
         and line.links and not _follows_a_block(line)
         for link in line.links
@@ -3338,6 +3345,13 @@ def _write_marks(tree, hidden, links, signs, archived_url, clear_lists=False):
         written = any(above.tag in _SPACING_KEPT_TAGS for above in link.iterancestors())
         if address is not None and not written and _is_plain_link(link):
             addresses[link] = address
+    # Each mark copies its line's text, and a line of this many links is far too
+    # long to be taken for a menu.
+    in_line = Counter(map(_own_line, addresses))
+    addresses = {
+        link: address for link, address in addresses.items()
+        if in_line[_own_line(link)] <= _MAX_MARKS_IN_A_LINE
+    }
     for place in dict.fromkeys(
         place for link in addresses
         for place in (_own_line(link), *(link.iterancestors("ol", "ul") if clear_lists else ()))
@@ -4217,6 +4231,28 @@ def _lacks_text(body, other):
     return any(_read_line(line) not in whole for line in changed)
 
 
+def _tells_beside_its_article(tree):
+    """Whether a page sets passages of text outside the <article> that is read.
+
+    The extractor reads the whole page where the <article> alone gives it too
+    little text. Links set aside can make up for that little, and what the story
+    says outside the <article> would go.
+    """
+    article = _article_element(tree)
+    if article is None:
+        return False
+    inside = set(article.iter())
+    return any(
+        line.block not in inside and _is_prose(line)
+        and len(line.words.split()) >= _MIN_PASSAGE_WORDS
+        and not any(
+            above.tag in _BESIDE_TEXT_TAGS
+            for above in (line.block, *line.block.iterancestors())
+        )
+        for line in _text_lines(next(tree.iter("body"), tree))
+    )
+
+
 def _left_out_pictures(body, pictures):
     """Retrieval Notes lines naming the captioned pictures the text left out.
 
@@ -4784,6 +4820,10 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
 
         try:
             body, with_lists = read(set()), None
+            if _tells_beside_its_article(tree):
+                plain = read_text(tree)
+                if plain and _lacks_text(body or "", plain):
+                    body = plain
             if not is_ft:
                 metadata = trafilatura.extract_metadata(tree, default_url=archived_url)
         except (ValueError, TypeError, UnicodeError, etree.LxmlError) as e:

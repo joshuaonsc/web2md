@@ -806,7 +806,14 @@ back into a link before the rules for the end of the text run. The tags stay as
 they are, because `<div>`s made into paragraphs would cost the page its
 pictures (5.20). Bylines, rows of links, share buttons, offers to sign up and
 lists of the site's own stories are given no marks, and Trafilatura still drops
-them.
+them. The same goes for a copyright line, and for one line with more than 1,000
+links, where writing the marks would take too long.
+
+Trafilatura reads the whole page when the `<article>` alone gives it too little
+text. The marked links can make up for that little, and a story that goes on
+outside its `<article>` then lost the rest without a note. So a page with
+passages of text outside the `<article>` is also read without marks, and that
+reading is returned if the other one lacks a line of it.
 
 A list of the site's own pages can belong to the article all the same: the
 documents a story rests on, or a reporter's earlier pieces. Trafilatura drops
@@ -1110,7 +1117,8 @@ not know its wording or its language. A short story without a byline or a date
 can fail if its headline is an error page's title and it quotes one of the
 phrases, or if it quotes two phrases of a check page or a block page. A
 glossary's entry on an error is spared, because its sentences go on after the
-error's number: "Der Fehler 404 ist ein Statuscode".
+error's number: "Der Fehler 404 ist ein Statuscode". The rules for English have
+no such exception, and a short entry titled "Error 404" fails.
 
 A publisher page saved in a browser held two paragraphs of prose yet
 produced 986 characters of Markdown. Counting the whole result missed

@@ -1014,6 +1014,17 @@ def test_a_glossary_s_entry_on_an_error_comes_through(title, text):
     assert _outcome(_page(title, f"<h1>{headline}</h1><p>{text}</p>")) == ("ok", None)
 
 
+@pytest.mark.parametrize("term", [
+    '<a href="https://de.example.org/http">Fehler 404</a>', "<strong>Fehler 404</strong>",
+    "„Fehler 404“", "»Fehler 404«",
+], ids=["link", "bold", "quoted", "quoted-another-way"])
+def test_the_entry_s_term_can_be_a_link_or_in_quotation_marks(term):
+    page = _page("Fehler 404 | Web-Glossar", f"<h1>Fehler 404</h1><p>Der {term} ist ein "
+                 "Statuscode. Er sagt, dass der Server die angeforderte Seite nicht kennt.</p>")
+
+    assert _outcome(page) == ("ok", None)
+
+
 @EVERY_LANGUAGE
 def test_a_headline_that_goes_on_is_never_a_notice_s_title(words):
     page = _page(words["goes_on"], f"<h1>404</h1><p>{words['error']}</p>")
