@@ -208,6 +208,10 @@ _READ_TAGS = {
     "td", "th",
 }
 _SUBHEADING_TAGS = ("h2", "h3", "h4", "h5", "h6")
+# What a line can lead into that is no line of text itself.
+_SHOWN_TAGS = {
+    "audio", "blockquote", "embed", "figure", "iframe", "img", "object", "video",
+}
 # What a page sets beside its text, by the element's tag or by a word in the
 # names a publisher gives it.
 _BESIDE_TEXT_TAGS = {
@@ -303,14 +307,13 @@ _OTHER_STORIES_RE = re.compile(
 )
 # Wording in which a paper speaks for itself: it tells the reader what to do, or
 # names itself, a part of the paper or the day. An author may write so too. A
-# list under such a line does not stay, and the Retrieval Notes may still name it.
+# list after such a sentence does not stay, and the Retrieval Notes may name it.
 _SITE_S_VOICE_RE = re.compile(
     r"(?:a guide to|before|catch up|check out|click|coming up|discover|dive|"
     r"earlier (?:in|this)|explore|find|follow|for (?:a|more)|get|have a|hear|"
     r"here's (?:how|what)|hot|inside|join|keep up|learn|listen|meet|next (?:in|on|up)|now on|"
     r"play|read|see|send|share|sign|start|stay|support|take|tap|tell|things to|to (?:learn|read)|"
     r"try|understanding|visit|vote|want|watch|what (?:readers|to know))\b|"
-    r"(?:[\w'-]+ ){2}(?:news|stories)$|"
     r".*\b(?:advertisement|(?:best|rest) of|(?:big|long) (?:read|story)|briefing|"
     r"correspondents|coverage|desk|edition|exclusives|explaine[dr]|favou?rites|journalism|"
     r"(?:external|helpful|useful) links|live|magazine|members|newsletters?|newsroom|"
@@ -334,9 +337,6 @@ _SECTION_PAGE_RE = re.compile(
     r"/(?:categor(?:y|ies)|hubs?|keywords?|labels?|sections?|subjects?|tags?|t|themes?|"
     r"topics?)/", re.IGNORECASE,
 )
-# A heading leads into a list of the story's own only where the story goes on
-# after it for this many words. A credit or a word to the reader is shorter.
-_MIN_WORDS_AFTER_LIST = 20
 # Lists of the story's own are looked for on a page of up to this many elements.
 # The search takes time, and so does the second reading that a list calls for. A
 # page that runs out of time is lost whole.
@@ -2040,25 +2040,6 @@ def _offers_other_stories(words):
     )
 
 
-def _may_be_the_site_s(words, headed):
-    """Whether a site might set a line over a list of its own, by the line's words.
-
-    A heading of one or two words names a section of the paper as often as a
-    part of the story.
-    """
-    return bool(
-        headed and len(words.split()) < 3 or _SITE_S_VOICE_RE.match(_label_words(words))
-    )
-
-
-def _subheading(line):
-    """The heading under the headline that a line stands in, or None."""
-    return next(
-        (above for above in (line.block, *line.block.iterancestors())
-         if above.tag in _SUBHEADING_TAGS), None,
-    )
-
-
 def _leads_in(line):
     """How a line leads into what follows it: "heading", "sentence" or None.
 
@@ -2067,7 +2048,10 @@ def _leads_in(line):
     """
     if _JOINING_WORDS_RE.fullmatch(line.unlinked):
         return None
-    if _subheading(line) is not None:
+    if any(
+        above.tag in _SUBHEADING_TAGS
+        for above in (line.block, *line.block.iterancestors())
+    ):
         return "heading"
     colon = line.words.endswith(":")
     if (colon or not _SENTENCE_END_RE.search(line.words) or line.words[-1] == "?") and any(
@@ -2200,8 +2184,12 @@ def _led_lists(article, lines, base):
     Lists the site sets by itself are passed over: those under its own labels
     and its rows of links. So is one that parts a sentence from what its colon
     leads into, a quotation with no speaker of its own, a table or a list in
-    plain words: a site can set a box anywhere between two paragraphs.
+    plain words: a site can set a box anywhere between two paragraphs. Where a
+    picture, a player or a quotation stands between the line and a list, the line
+    leads into that.
     """
+    places = {element: place for place, element in enumerate(article.iter())}
+    shown = [place for element, place in places.items() if element.tag in _SHOWN_TAGS]
     found, after = [], 0
     while after < len(lines):
         lead, kind = lines[after], None
@@ -2214,6 +2202,8 @@ def _led_lists(article, lines, base):
             after += len(items)  # a list's own lines lead into no other list
         links = [link for line in items for link in line.links]
         if not links or _offers_other_stories(lead.words) or _is_site_s_row(links, base):
+            continue
+        if any(places[lead.block] < place < places[items[0].block] for place in shown):
             continue
         if kind == "sentence" and after < len(lines):
             following, around = lines[after], {lead.block, *lead.block.iterancestors()}
@@ -2234,8 +2224,7 @@ def _led_lists(article, lines, base):
 def _is_plain_list(led):
     """Whether a list holds no cards for other stories.
 
-    A card has a heading or more than one line, and under a heading of the
-    page's own a date gives it away too.
+    A card has a heading or more than one line.
     """
     points = [
         next((above for above in (line.block, *line.block.iterancestors())
@@ -2243,9 +2232,8 @@ def _is_plain_list(led):
         for line in led.items
     ]
     points = [point for point in points if point is not None]
-    unwanted = (*_SUBHEADING_TAGS, "time") if led.headed else _SUBHEADING_TAGS
     return len(set(points)) == len(points) and not any(
-        next(block.iter(*unwanted), None) is not None
+        next(block.iter(*_SUBHEADING_TAGS), None) is not None
         for block in points or [line.block for line in led.items]
     )
 
@@ -2264,24 +2252,10 @@ class _Story:
         counts = Counter(setting for _index, setting in passages)
         self.settings = {setting for setting in counts if counts[setting] >= self.enough}
         self.passages = [index for index, setting in passages if setting in self.settings]
-        # How many words of the story stand from each line on.
-        self.words_from, at = [0] * (len(lines) + 1), set(self.passages)
-        for index in range(len(lines) - 1, -1, -1):
-            self.words_from[index] = self.words_from[index + 1]
-            if index in at:
-                self.words_from[index] += len(lines[index].words.split())
         self.holders = Counter(
             above for index in self.passages for above in lines[index].block.iterancestors()
         )
         self.places = {_set_as(holder, article) for holder in self.holders}
-        self.parts = [
-            (holder, _set_as(holder, article)) for holder in self.holders
-            if next(holder.iter(*_SUBHEADING_TAGS), None) is not None
-        ]
-        self.headings = {
-            _set_as(heading, article)[0] for index in self.passages if index
-            if (heading := _subheading(lines[index - 1])) is not None
-        }
 
     def is_set_in(self, block):
         """Whether a list stands where the story's passages do, and in no box of its own.
@@ -2295,16 +2269,9 @@ class _Story:
             place = place.getparent()
         return True
 
-    def holds(self, box):
-        """Whether a box is a part of the story, or holds most of it."""
-        setting = _set_as(box, self.article)
-        return self.holders[box] >= self.enough or any(
-            part is not box and like == setting for part, like in self.parts
-        )
-
     def leads_into(self, found):
-        """Whether the line above a list belongs to the story, and the list with it."""
-        lead, first, last = found.lead.block, found.items[0].block, found.items[-1].block
+        """Whether the sentence above a list belongs to the story, and the list with it."""
+        lead, outermost = found.lead.block, found.items[0].block
         entry = next(
             (above for above in (lead, *lead.iterancestors()) if above.tag == "li"), None
         )
@@ -2312,78 +2279,63 @@ class _Story:
             while entry.tag in {"li", "ol", "ul"} and entry.getparent() is not None:
                 entry = entry.getparent()
             return self.holders[entry] >= self.enough
-        heading = _subheading(found.lead)
-        if heading is None and _set_as(lead, self.article) not in self.settings:
+        if _set_as(lead, self.article) not in self.settings:
             return False
-        if last is lead:
-            return True
-        outermost = first
-        for above in first.iterancestors():
+        for above in outermost.iterancestors():
             if above is self.article or above in lead.iterancestors():
                 break
             if above.tag in {"ol", "ul"}:
                 outermost = above
-        if heading is None and not found.headed:
-            return self.is_set_in(outermost)
-        if heading is not None and self.headings and (
-            _set_as(heading, self.article)[0] not in self.headings
-        ):
-            return False
-        around = {last, *last.iterancestors()}
-        box = next(above for above in lead.iterancestors() if above in around)
-        return self.holds(box) and self.is_set_in(outermost)
+        return self.is_set_in(outermost)
 
-    def goes_on_after(self, found, site, base):
-        """Whether enough of the story stands around a list for it to be a part of it."""
-        links = [link for line in found.items for link in line.links]
-        if not found.headed:
-            return bool(
-                self.words_from[found.after] or len(found.lead.words) > _MAX_LABEL_CHARS
-                or found.lead.block is found.items[0].block
-                or not all(_on_site(_link_target(link, base), site) for link in links)
-            )
-        return (
-            _read_as_titles(links)
-            and self.passages[0] < found.after
-            and self.words_from[found.after] >= _MIN_WORDS_AFTER_LIST
-        )
+
+def _is_english(lines):
+    """Whether the sentences among the lines are English, by its two commonest words."""
+    words = " ".join(line.words for line in lines if _is_prose(line)).casefold().split()
+    return (words.count("the") + words.count("and")) * 50 > len(words)
 
 
 def _own_lists(tree, base, site):
     """The lists of links that a line of the article leads into, and the story's links.
 
     The first are for _left_out_lists(). The second are the links in those of
-    the lists that stay in the text, wherever they lead: the line above and the
-    list stand in the run of the story. A sentence does when it is set as the
-    story's paragraphs are. A heading can as well be the label of a box, so it
-    has to do more: it looks like the story's other headings where there are
-    any, the story stands before and goes on after its list, heading and list
-    are in no box of their own, unless other parts of the story are set in
-    boxes like it, and the links read as titles.
+    the lists that stay in the text, wherever they lead. Only a sentence keeps
+    the list after it, and only where the two are set as the story's paragraphs
+    are. A heading can as well be the label of a box of the site's, and its words
+    do not tell the two apart. What a site writes over its lists is known here in
+    English alone, so a page in another language is not searched.
 
-    With nothing of the story after it, a short sentence and its list would go
-    together by the rule for the end of the text (see _closing_link_list). The
-    list is left to the extractor there, so that the sentence at least stays,
-    unless the two stand in one block, which the extractor would drop whole.
+    A short sentence and its list would go together by the rule for the end of
+    the text (see _closing_link_list). The list is left to the extractor there,
+    so that the sentence at least stays, unless the two stand in one block, which
+    the extractor would drop whole.
     """
     article = _article_element(tree)
     if article is None or sum(1 for _element in tree.iter()) > _MAX_ELEMENTS_FOR_LISTS:
         return [], set()
     lines = _article_lines(article)
-    led = _led_lists(article, lines, base)
-    if not led:
-        return [], set()
+    led = _led_lists(article, lines, base) if _is_english(lines) else []
+    sentences = [found for found in led if not found.headed]
+    if not sentences:
+        return led, set()
     names = _full_names(_printed_authors(tree))
     story = _Story(article, lines, names, site, {id(found.lead) for found in led})
     if not story.passages:
         return led, set()
-    sentences = [found.after for found in led if not found.headed]
+
+    def ends_the_text(found):
+        return (
+            found is sentences[-1] and story.passages[-1] < found.after
+            and len(found.lead.words) <= _MAX_LABEL_CHARS
+            and found.lead.block is not found.items[0].block
+            and all(_on_site(_link_target(link, base), site)
+                    for line in found.items for link in line.links)
+        )
+
     return led, {
-        link for found in led
-        if not _may_be_the_site_s(found.lead.words, found.headed)
-        and _is_plain_list(found) and story.leads_into(found)
-        and (story.goes_on_after(found, site, base)
-             or not found.headed and sentences[-1] > found.after)
+        link for found in sentences
+        if not _SITE_S_VOICE_RE.match(_label_words(found.lead.words))
+        and _is_plain_list(found) and story.leads_into(found) and not ends_the_text(found)
         for line in found.items for link in line.links
     }
 
@@ -2878,7 +2830,8 @@ def _lacks_text(body, other):
     """Whether a text lacks a line of another one, whose signs and links may differ."""
     lines = set(body.split("\n"))
     changed = [line for line in other.split("\n") if line not in lines]
-    whole = "".join(map(_plain_line, body.split("\n"))) if changed else ""
+    # Joined without a break, a line torn in two would pass for a whole one.
+    whole = "\n".join(map(_plain_line, body.split("\n"))) if changed else ""
     return any(_plain_line(line) not in whole for line in changed)
 
 
@@ -3493,10 +3446,12 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         )
 
     # A list that stays can change how the extractor reads the rest of the page.
-    # No list is worth a line that comes through without it.
-    if with_lists and not (
-        body and _lacks_text(finished(with_lists)[0], finished(body)[0])
-    ):
+    # No list is worth a line that comes through without it, and a part of a list
+    # would pass for the whole of it.
+    there = _plain_text(with_lists or "")
+    if with_lists and all(
+        _plain_page_words(link.text_content()) in there for link in own
+    ) and not (body and _lacks_text(finished(with_lists)[0], finished(body)[0])):
         body = with_lists
     notes = list(wapo_notes)
     if body:

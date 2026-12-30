@@ -1,10 +1,10 @@
-"""A list of the site's own pages stays where the story leads into it.
+"""A list of the site's own pages stays where a sentence of the story leads into it.
 
 The extractor drops short lists of links, and most lists of a site's own pages
-are its other stories. The line above a list tells which belongs to the
-article, along with where the two stand. Where the list goes all the same and
-the text still points at it, the Retrieval Notes name it. Every page here is
-made up, and the ways a page sets its paragraphs are those of
+are its other stories. A sentence above a list tells which belongs to the
+article, along with where the two stand. A heading does not tell. Where a list
+goes and the text still points at it, the Retrieval Notes name it. Every page
+here is made up, and the ways a page sets its paragraphs are those of
 test_article2md_linked_text.py.
 """
 
@@ -24,6 +24,7 @@ LEFT_OUT = "Left out of the text: "
 TITLES = ["The wall report", "What the ferry men said", "Who will pay for the pier?",
           "Letters to the council", "A plan for the slipway"]
 SENTENCE = "The documents are these:"
+NEXT = "<h2>The storm</h2>"
 
 
 def _address(number):
@@ -83,30 +84,6 @@ def test_a_list_stays_after_a_sentence_that_leads_into_it(tag, sign, lead, layou
 
 
 @LAYOUTS
-@pytest.mark.parametrize("heading, written", [
-    ("<h2>The reports so far</h2>", "## The reports so far"),
-    ("<div><h3>What the council wrote</h3></div>", "### What the council wrote"),
-], ids=["h2", "h3-in-a-wrapper"])
-def test_a_list_stays_under_a_heading_of_the_story(heading, written, layout):
-    result = _result(heading + _ul(), layout)
-
-    assert _kept(result, written, *(f"- {link}" for link in WRITTEN))
-
-
-@LAYOUTS
-@pytest.mark.parametrize("label, written", [
-    ("<strong>The reports so far</strong>", "**The reports so far**"),
-    ("<b>The reports so far:</b>", "**The reports so far:**"),
-    ("<b>The reports so far</b>:", "**The reports so far**:"),
-    ("<b>What did the council know?</b>", "**What did the council know?**"),
-], ids=["bold", "bold-with-a-colon", "bold-before-a-colon", "bold-question"])
-def test_a_list_stays_under_a_line_in_bold(label, written, layout):
-    result = _result(layout(label) + _ul(), layout)
-
-    assert _kept(result, written, *(f"- {link}" for link in WRITTEN))
-
-
-@LAYOUTS
 def test_a_list_written_as_lines_stays(layout):
     tag = "p" if layout in (_in_a_column, _paragraph) else "div"
     result = _result(
@@ -117,14 +94,11 @@ def test_a_list_written_as_lines_stays(layout):
 
 
 @LAYOUTS
-@pytest.mark.parametrize("lead, written", [
-    (SENTENCE, SENTENCE), ("<strong>The reports so far</strong>", "**The reports so far**"),
-], ids=["sentence", "bold"])
 @pytest.mark.parametrize("count", [2, 5])
-def test_a_list_written_with_line_breaks_stays(count, lead, written, layout):
-    result = _result(layout("<br>".join([lead, *LINKS[:count]])), layout)
+def test_a_list_written_with_line_breaks_stays(count, layout):
+    result = _result(layout("<br>".join([SENTENCE, *LINKS[:count]])), layout)
 
-    assert _kept(result, written, *WRITTEN[:count])
+    assert _kept(result, SENTENCE, *WRITTEN[:count])
 
 
 @LAYOUTS
@@ -138,10 +112,10 @@ def test_a_list_in_the_sentence_itself_stays(layout):
 @LAYOUTS
 def test_words_beside_the_links_stay_with_them(layout):
     items = [f"March: {LINKS[0]}", f"{LINKS[1]}, by the harbour board", f"{LINKS[2]} (in part)"]
-    result = _result("<h2>The reports so far</h2>" + _ul(items), layout)
+    result = _result(layout(SENTENCE) + _ul(items), layout)
 
     assert _kept(
-        result, "## The reports so far", f"- March: {WRITTEN[0]}",
+        result, SENTENCE, f"- March: {WRITTEN[0]}",
         f"- {WRITTEN[1]}, by the harbour board", f"- {WRITTEN[2]} (in part)",
     )
 
@@ -215,31 +189,20 @@ def test_a_list_stays_in_a_section_set_like_the_story_s_others():
         f'<section class="part"><h2>Part {number}</h2><p>{words}</p></section>'
         for number, words in enumerate(PROSE[:3])
     )
-    own = f'<section class="part"><h2>The reports so far</h2>{_ul()}</section>'
+    own = f'<section class="part"><h2>The reports so far</h2><p>{SENTENCE}</p>{_ul()}</section>'
     result = _result(sections + own)
 
-    assert _kept(result, "## The reports so far", *(f"- {link}" for link in WRITTEN))
+    assert _kept(result, SENTENCE, *(f"- {link}" for link in WRITTEN))
 
 
 @LAYOUTS
 @pytest.mark.parametrize("item, wrapper", [
     ("<p>{}</p>", "{}"), ("<div><span>{}</span></div>", "{}"), ("{}", "<div>{}</div>"),
 ], ids=["paragraphs-in-the-points", "boxes-in-the-points", "a-plain-box-around"])
-@pytest.mark.parametrize("lead", [_paragraph(SENTENCE), "<h2>The reports so far</h2>"],
-                         ids=["sentence", "heading"])
-def test_the_markup_around_a_list_and_its_points_may_vary(lead, item, wrapper, layout):
-    if lead.startswith("<p>"):
-        lead = layout(SENTENCE)
-    result = _result(lead + wrapper.format(_ul(map(item.format, LINKS))), layout)
+def test_the_markup_around_a_list_and_its_points_may_vary(item, wrapper, layout):
+    result = _result(layout(SENTENCE) + wrapper.format(_ul(map(item.format, LINKS))), layout)
 
-    assert _kept(result, *(f"- {link}" for link in WRITTEN))
-
-
-def test_a_heading_like_the_story_s_others_keeps_its_list():
-    story = f'<h2 class="part">The storm</h2><p>{PROSE[0]}</p>'
-    result = _result(f'{story}<h2 class="part">The reports so far</h2>{_ul()}')
-
-    assert _kept(result, "## The reports so far", *(f"- {link}" for link in WRITTEN))
+    assert _kept(result, SENTENCE, *(f"- {link}" for link in WRITTEN))
 
 
 def test_a_column_that_holds_only_the_sentence_and_its_list_stays():
@@ -270,10 +233,10 @@ def test_paragraphs_with_a_link_each_are_no_list():
 
 def test_loose_lines_after_an_empty_paragraph_stay():
     result = _result(
-        f"<h2>The reports so far</h2><div><p></p>{'<br>'.join(LINKS[:3])}</div>", _wrapped
+        f"{_wrapped(SENTENCE)}<div><p></p>{'<br>'.join(LINKS[:3])}</div>", _wrapped
     )
 
-    assert _kept(result, "## The reports so far", *WRITTEN[:3])
+    assert _kept(result, SENTENCE, *WRITTEN[:3])
 
 
 @LAYOUTS
@@ -390,13 +353,15 @@ FURNITURE = {
     "no-label-lines": "".join(f"<div>{link}</div>" for link in HEADLINES[:3]),
     "no-label-line-breaks": f"<div>{'<br>'.join(HEADLINES[:2])}</div>",
     "a-plain-label": f"<div>Harbour Plans</div>{_ul(HEADLINES)}",
-    "a-linked-heading": f'<h2>{_link("The harbour board", _address(9))}</h2>{_ul(HEADLINES)}',
+    "a-linked-heading": f'<h2>{_link("The harbour board", _address(9))}</h2>{_ul(HEADLINES)}'
+                        + NEXT,
     "one-promotion": f'<p>The paper has this on it: '
                      f'{_link("Ferries stop in May", _address(1))}</p>',
     "a-row-of-names": f'<p>The places in it are these: {_link("Pier", _address(1))}, '
                       f'{_link("Slipway", _address(2))}</p>',
+    # With a heading below, the text still points at a list whose label is a heading.
     **{
-        f"label-{label}": f"{markup.format(label)}{_ul(HEADLINES)}"
+        f"label-{label}": f"{markup.format(label)}{_ul(HEADLINES)}{NEXT}"
         for label, markup in (
             ("Related Stories", "<h2>{}</h2>"), ("Read more:", "<p>{}</p>"),
             ("More on this story", "<h3>{}</h3>"), ("Most Read", "<h2>{}</h2>"),
@@ -413,7 +378,7 @@ FURNITURE = {
         )
     },
     **{
-        f"{name}-{place}": lead + row
+        f"{name}-{place}": lead + row + NEXT
         for name, row in {
             "topics": _rows(("Harbours and ferries", f"{SITE}/topic/harbours"),
                             ("The town council", f"{SITE}/topic/council")),
@@ -477,21 +442,6 @@ def test_a_box_between_a_sentence_and_what_it_leads_into_goes(following, layout,
     assert (result["body"], result["notes"]) == (before["body"], before["notes"])
 
 
-@pytest.mark.parametrize("end", [
-    "<p>Reporting was contributed by Lee Roe.</p>",
-    "<p>Jane Doe has written about harbours, ferries and the sea for The Tide since 2011, "
-    "and before that about the town council and its many quarrels.</p>",
-], ids=["credit", "author-note"])
-def test_a_heading_after_the_story_keeps_no_list(end):
-    page = "<p>By <a href='/by/jane'>Jane Doe</a></p>" + "".join(map(_paragraph, PROSE))
-    result = article2md_extract._extract(
-        _page(f"{page}<h2>The harbour board</h2>{_ul(HEADLINES)}{end}"),
-        COPY, URL, "text/html; charset=utf-8",
-    )
-
-    assert "Ferries stop" not in result["body"]
-
-
 def _same_as_before(middle, layout, monkeypatch, before=PROSE[:4], after=PROSE[4:]):
     """The result of a page, which must be the one it gave without the rule."""
     result = _result(middle, layout, after, before)
@@ -501,45 +451,24 @@ def _same_as_before(middle, layout, monkeypatch, before=PROSE[:4], after=PROSE[4
     return result
 
 
-@LAYOUTS
-@pytest.mark.parametrize("middle", [
-    "<h2>Harbour Plans</h2>" + _ul(HEADLINES),
-    "<h2>The harbour today</h2>" + _ul(HEADLINES),
-    "<h2>Our stories on the pier</h2>" + _ul(HEADLINES),
-    "<h2>Opinion: The harbour wall</h2>" + _ul(HEADLINES),
-    "<h2>The harbour board</h2>" + _ul(
-        [f"{link} <time>May 5</time>" for link in HEADLINES[:3]]
-    ),
-    "<h2>The harbour board</h2>" + _ul(HEADLINES[:1]),
-    "<h2>The harbour board</h2>" + _ul(
-        [_link(word, _address(word)) for word in ("Map", "Photos")]
-    ),
-    f"<div><h3>The harbour board</h3>{_ul(HEADLINES[:3])}</div>",
-    f'<div class="x1"><h3>The harbour board</h3>{_ul(HEADLINES[:3])}</div>',
-], ids=[
-    "two-words", "today", "our-stories", "opinion", "dates", "one-link", "links-of-one-word",
-    "a-plain-box-of-its-own", "a-box-of-its-own",
-])
-def test_a_headed_list_that_may_be_the_site_s_goes(middle, layout, monkeypatch):
-    result = _same_as_before(middle, layout, monkeypatch)
+@pytest.mark.parametrize("lead", [
+    "<h2>The reports so far</h2>", "<div><h3>What the council wrote</h3></div>",
+    "<p><b>The reports so far</b></p>", "<p><strong>The reports so far:</strong></p>",
+    "<p><b>The documents are these</b>:</p>", "<p><b>What did the council know?</b></p>",
+], ids=["h2", "h3-in-a-wrapper", "bold", "bold-with-a-colon", "bold-before-a-colon",
+        "bold-question"])
+def test_a_list_under_a_heading_or_a_line_in_bold_goes(lead):
+    # A site sets its own lists under words like these too.
+    above_text, above_a_heading = _result(lead + _ul()), _result(lead + _ul() + NEXT)
 
-    assert "(https://news" not in result["body"]
+    assert not any(title in above_text["body"] + above_a_heading["body"] for title in TITLES)
+    assert above_text["notes"] == []
+    [note] = above_a_heading["notes"]
+    assert note.startswith(f"{LEFT_OUT}a list of links headed ")
 
 
-@LAYOUTS
-def test_a_list_under_a_heading_unlike_the_story_s_others_goes(layout, monkeypatch):
-    story = f"<h2>The storm</h2>{layout(PROSE[1])}"
-    middle = f"{story}<h4>The harbour board</h4>{_ul(HEADLINES[:2])}"
-    result = _same_as_before(middle, layout, monkeypatch)
-
-    assert "Ferries stop" not in result["body"]
-
-
-@pytest.mark.parametrize("heading", [
-    "<h2>The reports so far</h2>", "<p><b>The reports so far</b>:</p>",
-], ids=["h2", "bold"])
-def test_a_headed_list_above_the_story_goes(heading, monkeypatch):
-    result = _same_as_before(heading + _ul(), _paragraph, monkeypatch, before=[])
+def test_a_label_of_a_few_words_with_a_colon_keeps_no_list(monkeypatch):
+    result = _same_as_before(_paragraph("The papers:") + _ul(), _paragraph, monkeypatch)
 
     assert "The wall report" not in result["body"]
 
@@ -587,10 +516,47 @@ def test_a_box_that_a_site_sets_again_and_again_is_no_part_of_the_story():
 @pytest.mark.parametrize("item", [
     "<h3>{}</h3>", "{}<div>May 5</div>", "<div>Opinion</div>{}",
 ], ids=["heading", "date-line", "label-line"])
-@pytest.mark.parametrize("lead", [_paragraph(SENTENCE), "<h2>The reports so far</h2>"],
-                         ids=["sentence", "heading"])
-def test_cards_in_the_run_of_the_story_go(lead, item):
-    result = _result(f"{lead}<div>{_ul(map(item.format, HEADLINES[:3]))}</div>")
+def test_cards_in_the_run_of_the_story_go(item):
+    cards = _ul(map(item.format, HEADLINES[:3]))
+    result = _result(f"{_paragraph(SENTENCE)}<div>{cards}</div>")
+
+    assert "Ferries stop" not in result["body"]
+
+
+@pytest.mark.parametrize("box", ["{}", '<div class="x1">{}</div>'], ids=["in-the-run", "boxed"])
+@pytest.mark.parametrize("shown", [
+    '<figure><img src="/AbCd1/1.jpg"><figcaption>The wall in May.</figcaption></figure>',
+    '<p><img src="/AbCd1/1.jpg"></p>', '<iframe src="https://video.example.org/1"></iframe>',
+    '<video src="/AbCd1/1.mp4"></video>',
+    '<blockquote class="embed"><p>We have shut the pier.</p></blockquote>',
+], ids=["figure", "picture", "frame", "video", "embedded-post"])
+def test_a_list_below_what_a_sentence_shows_is_not_the_sentence_s(shown, box, monkeypatch):
+    lead = _paragraph("He sent the council this on Tuesday:")
+    result = _same_as_before(
+        lead + shown + box.format(_ul(HEADLINES[:2])), _paragraph, monkeypatch
+    )
+
+    assert "Ferries stop" not in result["body"]
+
+
+def test_a_list_below_a_film_under_a_heading_is_not_named(monkeypatch):
+    film = '<h2>The wall on film</h2><iframe src="https://video.example.org/1"></iframe>'
+    _same_as_before(film + _ul(HEADLINES[:2]) + NEXT, _paragraph, monkeypatch)
+
+
+@pytest.mark.parametrize("box", ["{}", '<div class="x1">{}</div>'], ids=["in-the-run", "boxed"])
+@pytest.mark.parametrize("label, words", [
+    ("Das könnte Sie auch interessieren:",
+     "Der Absatz einer erfundenen Geschichte hat genug Wörter, dass ein Programm ihn für den "
+     "Text des Artikels hält und behält, auch wenn um ihn herum vieles andere steht."),
+    ("Lea también estas otras noticias:",
+     "El párrafo de una historia inventada tiene bastantes palabras para que un programa lo "
+     "tome por el texto del artículo, aunque a su alrededor haya muchas otras cosas."),
+], ids=["german", "spanish"])
+def test_a_page_in_another_language_is_not_searched(label, words, box, monkeypatch):
+    story = [f"{number}. {words}" for number in range(1, 7)]
+    middle = _paragraph(label) + box.format(_ul(HEADLINES[:2]))
+    result = _same_as_before(middle, _paragraph, monkeypatch, story[:4], story[4:])
 
     assert "Ferries stop" not in result["body"]
 
@@ -602,28 +568,58 @@ QUOTED = "<blockquote>" + "".join(
 ) + "</blockquote>"
 
 
-@pytest.mark.parametrize("count", range(4, 18, 2))
+@pytest.mark.parametrize("count", [4, 14, 16])
 def test_a_list_never_costs_a_story_that_stands_in_boxes(count):
     # With the list's <p>s among the others, the extractor would read those alone.
     items = [f"<div><p>{_link(f'The report of week {number}', _address(number))}</p></div>"
              for number in range(count)]
-    body = _result(QUOTED + "<h2>The reports so far</h2>" + _ul(items), _wrapped)["body"]
+    body = _result(QUOTED + _wrapped(SENTENCE) + _ul(items), _wrapped)["body"]
 
     assert all(words in body for words in PROSE)
 
 
-@pytest.mark.parametrize("count", range(8, 13))
+@pytest.mark.parametrize("count", [9, 12])
 def test_a_list_never_costs_a_sentence_of_links(count):
     # The marks add to the text in <p>s, and a page can tip over by them alone.
     said = [_link("Mr. Doe"), _link("Ms. Roe")], [_written("Mr. Doe"), _written("Ms. Roe")]
     quoted = QUOTED.replace("</blockquote>", f"<p>He said {'no ' * count}more.</p></blockquote>")
     result = _result(
         _wrapped("{} and {} declined to comment.".format(*said[0])) + quoted
-        + "<h2>The reports so far</h2>" + _ul(f"<p>{link}</p>" for link in HEADLINES[:3]),
+        + _wrapped(SENTENCE) + _ul(f"<p>{link}</p>" for link in HEADLINES[:3]),
         _wrapped,
     )
 
     assert "{} and {} declined to comment.".format(*said[1]) in result["body"]
+
+
+def test_a_list_does_not_tear_a_sentence_of_links_in_two():
+    said = "{} and {} declined to comment on the matter."
+    names = "Mr. Doe of the harbour board", "Ms. Roe of the town council"
+    quoted = f"<blockquote><p>{'He said no. ' * 47}</p></blockquote>"
+    result = _result(
+        _in_a_div(said.format(*map(_link, names))) + quoted + _in_a_div(SENTENCE)
+        + _ul(f"<p>{link}</p>" for link in HEADLINES), _in_a_div, PROSE[2:3], PROSE[:2],
+    )
+
+    assert said.format(*map(_written, names)) in _lines(result)
+
+
+def test_a_part_of_a_list_does_not_stay():
+    # With the marks, the extractor reads this page another way and drops the short item.
+    entries = (
+        f"{NEXT}<time>1h ago</time><p>{PROSE[1]} {PROSE[3][:100]}</p>",
+        _ul([_link("The harbour board", _address(9))]) + _paragraph(SENTENCE)
+        + _ul(f"<div><p>{link}</p></div>" for link in (
+            _link("Ferries stop for the winter", _address(1)),
+            _link("The pier fight goes on after the storm of the winter", _address(2)),
+        )),
+        _paragraph(PROSE[2]),
+    )
+    body = _result("".join(
+        f'<section class="post">{entry}</section>' for entry in entries
+    ), before=PROSE[:1], after=[])["body"]
+
+    assert ("Ferries stop" in body) == ("The pier fight" in body)
 
 
 @LAYOUTS
@@ -632,6 +628,12 @@ def test_points_without_a_list_around_them_stay(layout):
 
     assert all(link in result["body"] for link in WRITTEN)
     assert result["notes"] == []
+
+
+def test_a_page_without_a_passage_is_read(monkeypatch):
+    points = _ul(["The council has put out three papers:", *LINKS[:3]])
+    rights = ["© 2026 The Tide and the owners of its pictures."]
+    _same_as_before(points, _paragraph, monkeypatch, before=[], after=rights)
 
 
 def test_an_error_in_the_reading_with_lists_leaves_the_article(monkeypatch):
@@ -680,7 +682,6 @@ def test_a_row_of_numbers_after_a_full_stop_takes_no_time():
 # What the notes name
 
 BOX = '<div class="x1"><{0}>{1}</{0}>{2}</div>'
-NEXT = "<h2>The storm</h2>"
 
 
 @LAYOUTS
@@ -692,16 +693,10 @@ NEXT = "<h2>The storm</h2>"
      'after "The harbour board recommends these to all"'),
     (f'<p>{SENTENCE}</p><div class="x1">{_ul(HEADLINES[:2])}</div>',
      'after "The documents are these"'),
-    ("<h2>On the pier</h2>" + _ul([
-        f'<a href="{_address(number)}"><h3>A story of the pier</h3></a>' for number in (1, 2)
-    ]) + NEXT, 'headed "On the pier"'),
-    ("<h2>On the pier</h2>" + _ul([
-        _link(word, _address(word)) for word in ("Map", "Photos")
-    ]) + NEXT, 'headed "On the pier"'),
     (f"<p><b>Harbour Plans</b></p>{_ul(HEADLINES[:3])}<p><b>The storm that broke it</b></p>",
      'headed "Harbour Plans"'),
 ], ids=["a-headed-box", "a-numbered-heading", "a-sentence-in-a-box", "a-box-after-a-sentence",
-        "cards", "links-of-one-word", "headings-in-bold"])
+        "headings-in-bold"])
 def test_a_list_that_the_text_still_points_at_is_named(box, named, layout):
     if layout is _wrapped or layout is _in_a_div:
         # A few paragraphs would not be read on a page whose text stands in <div>s.

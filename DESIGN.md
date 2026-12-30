@@ -620,30 +620,41 @@ them.
 
 A list of the site's own pages can belong to the article all the same: the
 documents a story rests on, or a reporter's earlier pieces. Trafilatura drops
-most of those lists too. The line above tells which list is the article's. A
-sentence that ends in a colon or points at a list ("Here are the letters.")
-keeps the list after it, if the sentence is set as the story's paragraphs are.
-A heading can as well be the label of a box, so it is asked for more. It has
-three words or more and looks like the story's other headings. The story stands
-before it and goes on after its list. The two share no box of their own, unless
-other parts of the story have boxes like it, and the links read as titles. Such
-a list gets the marks that links in sentences get.
+most of those lists too. Only a sentence keeps the list after it. The sentence
+ends in a colon or points at a list ("Here are the letters."), and it is set as
+the story's paragraphs are. The list stands where those paragraphs do and in no
+box of its own. A label with a colon has to have four words or more. The links of
+such a list get the marks that links in sentences get.
+
+The same list under a heading or under a line in bold gets no marks, and the
+Retrieval Notes name it where the rule below says so. A site sets boxes of its
+other stories under headings that read like the author's. In a test with 50
+made-up headings of that kind, a rule that kept headed lists let the box into the
+text under 29 of them.
 
 Any other list is left to Trafilatura as it stands, and so is a single link on a
 line of its own. A list under wording a paper uses for itself is one of these
 ("Related", "Our coverage", "What you need to know today"), wherever it stands.
-Rows of links to sections, authors or parts of the page are left too. Cards for
-other stories are known by a heading or a second line in an item, and under a
-heading by a date. A site that sets its other stories into the run of the text
-under a heading of three plain words still gets them kept.
+Rows of links to sections, authors or parts of the page are left too, and so are
+cards for other stories, known by a heading or a second line in an item. Where a
+picture, a player, an embedded post or a quotation stands between a line and a
+list, the line leads into that, and the list is passed over: it gets no marks
+and no note.
+
+The rules on wording are in English. On a page in another language every label
+would pass for the author's, so such a page is not searched for lists at all. A
+page counts as English when "the" and "and" make up more than one in fifty words
+of its sentences.
 
 A list that stays can change how the rest of the page is read. Trafilatura reads
 text in `<div>`s only while the page has little in `<p>`s, and a kept list can
 tip that balance and cost the story. So a page with such a list is read twice,
 without the list's marks and with them. The reading with the marks is returned
-only if it has every line of the other one. The second reading takes time, and a
-page of more than 6,000 elements goes without the search for lists. The saved
-pages this was built on have under 3,000.
+only if it has every line of the other one in one piece and the words of every
+link in the lists it was made for. A list with some of its items gone would pass
+for a whole one. The second reading takes time, and a page of more than 6,000
+elements goes without the search for lists. The saved pages this was built on
+have under 3,000.
 
 The rule for the end of the text would take a short sentence there along with
 its list. The list alone is given up in that place, so the sentence stays. A
@@ -1101,11 +1112,13 @@ Live pages are loaded sparingly and one at a time.
   headings and labels go without a note, and so does anything on a page without
   an `<article>` (5.18). A box of links set between a sentence with a colon and
   the reported speech it leads into is named as if the article had lost it. A
-  list of the site's other stories stays where the site sets it in the run of
-  the story under a heading that sounds like the author's (5.19). A picture that
-  stands apart from the text is named only when it has a caption (5.20). What a
-  site sets after its article is recognised by its shape, and a shape no trial
-  has shown stays in the text (5.19).
+  list the author set under a heading can be lost, and on a page that is not in
+  English no list is looked for or named. A list of the site's other stories can
+  still stay after a sentence with a colon in the run of the story, if the rules
+  do not know its wording (5.19). A picture that stands apart from the text is
+  named only when it has a caption (5.20). What a site sets after its article is
+  recognised by its shape, and a shape no trial has shown stays in the text
+  (5.19).
 
 ## 9. What I would change
 
