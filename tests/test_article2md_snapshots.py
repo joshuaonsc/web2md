@@ -153,6 +153,40 @@ def test_an_empty_saved_page_can_have_a_readable_predecessor(monkeypatch):
     assert "no article text" in " ".join(result["notes"])
 
 
+@pytest.mark.parametrize("title, body, reason", [
+    ("Page not found - The Example Post",
+     "<main><h1>We can’t find that page</h1><p>The page you are looking for may "
+     "have been moved or deleted. Please check the address and try again.</p></main>",
+     "an error page (title: Page not found)"),
+    ("502 Bad Gateway", "<h1>502 Bad Gateway</h1><hr>nginx",
+     "an error page (title: 502 Bad Gateway)"),
+    ("Before you continue",
+     "<h1>Before you continue</h1><p>We and our partners store and access "
+     "information on your device, such as cookies.</p>",
+     "a page asking for consent to cookies"),
+], ids=["site-error-page", "server-error", "consent-page"])
+def test_a_saved_error_or_consent_page_can_have_a_readable_predecessor(
+        monkeypatch, title, body, reason):
+    def bad():
+        page = _page(NEW, body, PRIOR)
+        return FakeResponse(chunks=[page.replace(
+            b"<title>Repairs agreed</title>", f"<title>{title}</title>".encode()
+        )])
+
+    _queue(monkeypatch, bad(), _saved(OLD))
+    result = _recover()
+    assert result["url"] == PRIOR and "handrails" in result["body"]
+    assert any(
+        note.startswith("Skipped archive copy:") and reason in note
+        and "2026-04-03 09:15:30 UTC" in note for note in result["notes"]
+    )
+
+    calls = _queue(monkeypatch, bad())
+    with pytest.raises(article.Article2MdError, match="the copy saved in archive.is holds") as e:
+        article.fetch_article(URL)
+    assert reason in str(e.value) and len(calls) == 2
+
+
 def test_history_links_in_the_saved_content_are_never_used(monkeypatch):
     spoof = f'<div id="HEADER"><a href="{PRIOR}">←prior</a></div>'
     calls = _queue(monkeypatch, _saved(NEW, CHECK + spoof))

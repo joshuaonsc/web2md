@@ -3,7 +3,8 @@
 Every page here is made up. archive.is can answer with a page that asks for a
 human check, and a copy it saved can itself be one, kept without the check's
 scripts and forms. Either way the call fails as a human-check page. A page
-saying the visitor was blocked fails as an error page. The reason says which
+saying the visitor was blocked fails as an error page, and so do a site's own
+error page and a page that asks for consent to cookies. The reason says which
 of the two happened: inside the archive's frame the page is what the copy
 holds, and without the frame the archive answered with it. Only the phrases
 the tool looks for are those pages' own words.
@@ -414,8 +415,208 @@ def test_the_call_fails_with_the_error_page_reason():
     assert str(failure.value) == SAVED_BLOCK
 
 
+# Error pages and consent pages that name themselves in a longer title. Each has
+# the part of the title the reason quotes. The stories around them are made up.
+STORY_CARDS = "".join(
+    f'<li><h3><a href="https://news.example.com/s/{number}">Harbour vote number '
+    f"{number} splits the council</a></h3><p>By A. Writer</p>"
+    f'<time datetime="2026-08-0{number}">{number} August</time></li>'
+    for number in range(1, 6)
+)
+TITLED_ERROR_PAGES = {
+    "site-name-after-a-dash": ("Page not found", _page(
+        "Page not found - The Example Post",
+        "<main><h1>We can’t find that page</h1><p>The page you are looking for "
+        "may have been moved or deleted, or its address may have been typed "
+        "incorrectly.</p><p>If you followed a link from another page, please let "
+        "us know so that we can repair it for others.</p></main>",
+    )),
+    "number-and-site-name": ("404 - Page Not Found", _page(
+        "404 - Page Not Found | The Example Post",
+        "<main><h1>404</h1><p>Sorry, the page you requested could not be found."
+        "</p></main>",
+    )),
+    "site-name-before-the-number": ("404", _page(
+        "The Example Post | 404",
+        "<main><h1>404</h1><div>We’re sorry, that page doesn’t exist: the page "
+        "you’re looking for is gone.</div></main>",
+    )),
+    "with-cards-of-other-stories": ("Page Not Found", _page(
+        "Page Not Found – The Example Post",
+        "<main><h1>Page not found</h1><p>The page you requested could not be "
+        f"found.</p><h2>Latest</h2><ul>{STORY_CARDS}</ul></main>",
+    )),
+    "nothing-but-its-title": ("503 Service Temporarily…", _page(
+        "503 Service Temporarily Unavailable",
+        "<center><h1>503 Service Temporarily Unavailable</h1></center><hr>"
+        "<center>nginx</center>",
+    )),
+    "access-denied-by-a-server": ("Access Denied", _page(
+        "Access Denied",
+        "<h1>Access Denied</h1><p>You don’t have permission to access this page "
+        "on this server.</p><p>Reference 18.2d351ab8</p>",
+    )),
+    "an-address-for-the-site-s-name": ("522: Connection timed out", _page(
+        "news.example.com | 522: Connection timed out",
+        "<h1>Connection timed out</h1><p>The connection to the origin web server "
+        "timed out.</p>",
+    )),
+}
+CONSENT = (
+    "<p>We and our partners store and access information on your device, such as "
+    "cookies, to provide personalised advertising and content.</p><p>By clicking "
+    "below you agree to this. You may change your preferences at any time.</p>"
+    "<button>Accept all</button>"
+)
+CONSENT_PAGES = {
+    "alone": _page("Before you continue", f"<h1>Before you continue</h1>{CONSENT}"),
+    "with-a-name": _page(
+        "Before you continue to The Example Post", f"<h1>Before you continue</h1>{CONSENT}"
+    ),
+    "beside-the-site-s-name": _page(
+        "We value your privacy | The Example Post", f"<h2>Your privacy</h2>{CONSENT}"
+    ),
+}
+SAVED_CONSENT = SAVED.format("a page asking for consent to cookies") + COPY_DATE
+
+
+def _outcome(page, copy=COPY):
+    pytest.importorskip("trafilatura")
+    result = _failure(page, copy)
+    return result["status"], result.get("error")
+
+
+@pytest.mark.parametrize(
+    "quoted, page", TITLED_ERROR_PAGES.values(), ids=TITLED_ERROR_PAGES.keys()
+)
+def test_an_error_page_whose_title_says_more_is_reported_as_one(quoted, page):
+    assert _outcome(page) == (
+        "error_page", SAVED.format(f"an error page (title: {quoted})") + COPY_DATE
+    )
+
+
+@pytest.mark.parametrize("page", CONSENT_PAGES.values(), ids=CONSENT_PAGES.keys())
+def test_a_page_that_asks_for_consent_is_reported_as_one(page):
+    assert _outcome(page) == ("error_page", SAVED_CONSENT)
+
+
+@pytest.mark.parametrize("title, content, reason", [
+    ("Page not found | The Archive", "<h1>Page not found</h1>",
+     "archive.is returned an error page (title: Page not found)"),
+    ("Before you continue", CONSENT,
+     "archive.is returned an error page instead of an article copy: "
+     "a page asking for consent to cookies"),
+], ids=["error", "consent"])
+def test_without_the_archive_s_frame_such_a_page_is_the_archive_s_answer(
+        title, content, reason):
+    assert _outcome(_page(title, content, banner="")) == ("error_page", reason)
+
+
+def test_an_error_page_with_no_text_is_still_reported_as_no_text():
+    result = _failure(_page("Page not found - The Example Post", ""))
+
+    assert result["status"] == "ok" and not result["body"]
+
+
+# Stories that carry such a page's words, in the headline and in the text.
+QUOTES = (
+    "<p>The page said: “The page you are looking for may have been moved.” Under "
+    "it stood a line about our partners and a button that read “Accept all”.</p>"
+)
+SENTENCE = (
+    "<p>This made-up paragraph adds enough ordinary words to the story that "
+    "nobody could take the page for a notice.</p>"
+)
+LOOK_ALIKE_HEADLINES = [
+    "Page Not Found: How the Web Forgets",
+    "Page Not Found – How the Web Forgets",
+    "Access Denied: Inside the Closed Reading Room",
+    "The 404 Error Turns 30",
+    "500 workers strike at the harbour",
+    "Before You Continue: A Short History of the Cookie Banner",
+    # The same words a real error page or consent page has for a title.
+    "Page Not Found | The Example Post",
+    "404",
+    "Access Denied",
+    "Before You Continue | The Example Post",
+]
+
+
+@pytest.mark.parametrize("headline", LOOK_ALIKE_HEADLINES)
+@pytest.mark.parametrize("content", [
+    f"<p>By A. Writer</p>{QUOTES}",
+    f'<p>By <a href="https://news.example.com/by/a-writer">A. Writer</a></p>{QUOTES}',
+    f'<time datetime="2026-08-20">20 August 2026</time>{QUOTES}',
+    QUOTES + SENTENCE * 8,
+    SENTENCE,
+], ids=["byline", "linked-byline", "date", "long", "no-such-wording"])
+@pytest.mark.parametrize("frame", ["article", "div"])
+def test_a_story_about_such_pages_comes_through(headline, content, frame):
+    """One sign of an article is enough, whatever the headline says."""
+    page = _page(headline, f"<{frame}><h1>{headline}</h1>{content}</{frame}>")
+
+    assert _outcome(page) == ("ok", None)
+
+
+@pytest.mark.parametrize("title", [
+    "Page Not Found: How the Web Forgets", "The 404 Error Turns 30",
+    "500 workers strike", "Before You Continue: A Short History",
+    "Tech | Page Not Found | The Example Post",
+])
+def test_a_headline_that_goes_on_is_never_an_error_page_s_title(title):
+    """Not even over a page that has every other mark of one."""
+    page = _page(title, "<h1>404</h1><p>The page you requested could not be found.</p>")
+
+    assert _outcome(page) == ("ok", None)
+
+
+def test_a_picture_under_such_a_headline_is_no_empty_page():
+    page = _page(
+        "Not Found | The Example Post",
+        '<article><h1>Not Found</h1><figure><img src="https://news.example.com/'
+        'cartoon.jpg" width="900" height="600"></figure></article>',
+    )
+
+    status, _ = _outcome(page)
+
+    assert status == "ok"
+
+
+# Written without spaces, so that a whole paragraph counts as one word.
+UNSPACED = "<p>" + "议会周二就港口计划进行了表决。" * 30 + "</p>"
+
+
+@pytest.mark.parametrize("page", [
+    _page("404 | The Example Post", f"<article><h1>404</h1>{UNSPACED * 3}</article>"),
+    _page("Error | The Example Post",
+          "<article><h1>Error</h1><p>" + "議会は火曜日に港の計画を採決した。" * 8
+          + "</p></article>"),
+    # A name for a place in the page is no link.
+    _page("Page Not Found | The Example Post",
+          f'<article><h1>Page Not Found</h1><a name="top">{QUOTES}{SENTENCE * 8}</a></article>'),
+    _page("Page Not Found | The Example Post",
+          f"<div><h2>Page Not Found</h2><p>By A. Writer</p>{QUOTES}</div>"),
+], ids=["unspaced", "short-unspaced", "inside-an-anchor", "second-level-headline"])
+def test_a_story_whose_text_or_byline_is_laid_out_otherwise_comes_through(page):
+    assert _outcome(page) == ("ok", None)
+
+
+@pytest.mark.parametrize("title, content", [
+    ("404 | The Example Post", "<h1>404</h1><p>找不到您请求的页面。</p>"),
+    ("404 | The Example Post", "<h1>404</h1><p>お探しのページは見つかりません。</p>"),
+], ids=["chinese", "japanese"])
+def test_a_short_error_page_without_spaces_is_still_one(title, content):
+    assert _outcome(_page(title, content))[0] == "error_page"
+
+
 FAILING_PAGES = {
     **SAVED_CHECK_PAGES, **SAVED_BLOCK_PAGES, "bot-check": BOT_CHECK,
+    **{name: page for name, (_, page) in TITLED_ERROR_PAGES.items()},
+    **{f"consent-{name}": page for name, page in CONSENT_PAGES.items()},
+    "longest-title": _page(
+        "Access to this page has been denied | The Example Post",
+        "<h1>Access to this page has been denied</h1>",
+    ),
     "the-archive-s-own-check": OWN_CHECK,
     "saved-error-page": _page("404 Not Found", "<h1>Nothing here</h1>"),
 }
@@ -436,7 +637,9 @@ def test_a_reason_is_one_short_line_and_holds_no_address(page, copy):
     article2md_extract._HUMAN_CHECK_PHRASES,
     article2md_extract._BLOCK_PAGE_PHRASES,
     article2md_extract._BOT_CHECK_PHRASES,
-], ids=["check-pages", "block-pages", "bot-checks"])
+    article2md_extract._ERROR_PAGE_PHRASES,
+    article2md_extract._CONSENT_PHRASES,
+], ids=["check-pages", "block-pages", "bot-checks", "error-pages", "consent-pages"])
 def test_the_phrases_are_lower_case_and_none_holds_another(phrases):
     assert all(phrase == phrase.lower() for phrase in phrases)
     assert not [
@@ -451,6 +654,8 @@ def test_the_lists_share_no_phrase():
         article2md_extract._HUMAN_CHECK_PHRASES,
         article2md_extract._BLOCK_PAGE_PHRASES,
         article2md_extract._BOT_CHECK_PHRASES,
+        article2md_extract._ERROR_PAGE_PHRASES,
+        article2md_extract._CONSENT_PHRASES,
     )
 
     assert len(set().union(*lists)) == sum(map(len, lists))
