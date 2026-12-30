@@ -58,5 +58,6 @@ async def _ask(page, state, script, *args):
     except asyncio.TimeoutError as e:
         raise PageStuck(
             f"the page stopped answering: a script in it had not come back "
-            f"after {limit:.0f}s"
+            f"after {limit:.0f}s",
+            kind="timeout",
         ) from e

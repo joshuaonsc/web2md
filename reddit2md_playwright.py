@@ -50,6 +50,7 @@ from reddit2md_expand import ExpansionPasses, _progress
 from reddit2md_listing import _build_listing, _comment_in, _thread_id
 from reddit2md_page_js import _EXTRACT_JS
 from reddit2md_time import PageStuck, _ask, _cap_ms, _hard_left, _soft_ms
+from web2md_outcomes import kind_of_http_status
 
 # Kept importable from here for the code and the tests that take them from
 # this module.
@@ -159,7 +160,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             if work in done:
                 return work.result()
             if crash in done:
-                raise Reddit2MdError("the browser tab crashed")
+                raise Reddit2MdError("the browser tab crashed", kind="internal")
             raise asyncio.TimeoutError
         finally:
             # Also when this call itself is cancelled: nothing may go on
@@ -243,23 +244,43 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         except ImportError as e:
             raise Reddit2MdError(
                 "the 'playwright' package is not installed. Install it with "
-                "`pip install playwright` and `playwright install chromium`."
+                "`pip install playwright` and `playwright install chromium`.",
+                kind="internal",
             ) from e
 
-        self._pw = await async_playwright().start()
-        self._browser = await self._pw.chromium.launch(
-            headless=True, args=settings.LAUNCH_ARGS
-        )
-        self._context = await self._browser.new_context(
-            viewport=settings.VIEWPORT,
-            locale=settings.LOCALE,
-            timezone_id=settings.TIMEZONE,
-            user_agent=settings.USER_AGENT,
-            extra_http_headers={"Accept-Language": settings.ACCEPT_LANGUAGE},
-        )
-        await self._context.add_init_script(settings._STEALTH_JS)
-        self._context.on("response", self._note_answer)
-        self._context.on("page", self._watch_tab)
+        driver = async_playwright()
+        try:
+            self._pw = await driver.start()
+            self._browser = await self._pw.chromium.launch(
+                headless=True, args=settings.LAUNCH_ARGS
+            )
+            self._context = await self._browser.new_context(
+                viewport=settings.VIEWPORT,
+                locale=settings.LOCALE,
+                timezone_id=settings.TIMEZONE,
+                user_agent=settings.USER_AGENT,
+                extra_http_headers={"Accept-Language": settings.ACCEPT_LANGUAGE},
+            )
+            await self._context.add_init_script(settings._STEALTH_JS)
+            self._context.on("response", self._note_answer)
+            self._context.on("page", self._watch_tab)
+        except BaseException:  # a withdrawn call included
+            # The driver is a process of its own. The next call starts another,
+            # so one left here would run until the server stops. It takes its
+            # browser along when it goes. __aexit__ is what stop() calls, and
+            # it is there before start() has returned. (In the first few
+            # milliseconds of a start it has nothing to stop yet, and a call
+            # withdrawn just then still leaves the driver behind.) A withdrawn
+            # call is cancelled again at each wait, which the shield keeps out.
+            self._context = self._browser = self._pw = None
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(driver.__aexit__(None, None, None)),
+                    settings.CLOSE_LIMIT_S,
+                )
+            except Exception:  # noqa: BLE001 - the first error is the one to report
+                pass
+            raise
 
     async def close(self):
         # Best-effort teardown; ignore errors so shutdown never raises. All of
@@ -289,7 +310,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         except asyncio.TimeoutError:
             await self.close()  # the next call starts from nothing
             raise Reddit2MdError(
-                f"the browser did not start within {settings.START_LIMIT_S:.0f}s"
+                f"the browser did not start within {settings.START_LIMIT_S:.0f}s",
+                kind="internal",
             ) from None
 
     async def fetch(self, url, expand_deep, expand_wide, delay, buffer,
@@ -415,7 +437,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         resolved_url = state.get("landed_on") or page.url or url
         if "/comments/" not in urlparse(resolved_url).path:
             raise Reddit2MdError(
-                f"URL did not resolve to a thread (landed on {resolved_url})"
+                f"URL did not resolve to a thread (landed on {resolved_url})",
+                kind="not_found",
             )
         # An address that is one comment's own page gives that comment and the
         # replies under it: one branch, to be reported as one, not as a thread
@@ -475,20 +498,20 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             )
         except asyncio.TimeoutError as e:
             self._page_broken = True  # cut off in the middle of something
-            raise Reddit2MdError(f"ran out of time on the page: {url}") from e
+            raise Reddit2MdError(f"ran out of time on the page: {url}", kind="timeout") from e
         except PageStuck as e:
             self._page_broken = True
-            raise PageStuck(f"{e}: {url}") from e
+            raise PageStuck(f"{e}: {url}", kind=e.kind) from e
         except PWError as e:
             self._page_broken = True
             what = ("the browser tab crashed" if "crashed" in str(e)
                     else "browser error on the page")
-            raise Reddit2MdError(f"{what}: {_first_line(e)} ({url})") from e
+            raise Reddit2MdError(f"{what}: {_first_line(e)} ({url})", kind="internal") from e
         except Reddit2MdError as e:
             if light and not await self._still_answers(page):
                 self._page_broken = True
             if str(e) == "the browser tab crashed":
-                raise Reddit2MdError(f"{e}: {url}") from e
+                raise Reddit2MdError(f"{e}: {url}", kind=e.kind) from e
             raise
 
     async def _read_page(
@@ -518,15 +541,15 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             )
         except PWTimeout as e:
             raise Reddit2MdError(f"page load timed out after "
-                                 f"{load_ms // 1000}s: {url}") from e
+                                 f"{load_ms // 1000}s: {url}", kind="timeout") from e
         except PWError as e:
             if "crashed" in str(e):
                 raise
-            raise Reddit2MdError(f"page navigation failed: {e} ({url})") from e
+            raise Reddit2MdError(f"page navigation failed: {e} ({url})", kind="unreachable") from e
 
         status = resp.status if resp is not None else None
         if status is not None and status >= 400:
-            raise Reddit2MdError(f"HTTP {status} loading {url}")
+            raise Reddit2MdError(f"HTTP {status} loading {url}", kind=kind_of_http_status(status))
 
         # --- Bot-wall / login / captcha detection (req. §5) -----------------
         await self._assert_not_blocked(page, status, url)
@@ -540,7 +563,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
             await self._assert_not_blocked(page, status, url)
             raise Reddit2MdError(
                 f"post content never rendered within "
-                f"{post_ms // 1000}s (possible bot wall or removed thread): {url}"
+                f"{post_ms // 1000}s (possible bot wall or removed thread): {url}",
+                kind="unreadable",
             )
         if not light and (await _progress(page, state)).get("reported") == 0:
             # The thread says it has none. Waiting the full minute for one
@@ -575,7 +599,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         except PWError as e:
             if "crashed" in str(e):
                 raise
-            raise Reddit2MdError(f"DOM extraction failed: {e} ({url})") from e
+            raise Reddit2MdError(f"DOM extraction failed: {e} ({url})", kind="unreadable") from e
 
         # What was read has to be the thread that was opened. If the page was
         # replaced by another thread's while it was being read, its post and
@@ -586,7 +610,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         if opened and read and read != opened:
             raise Reddit2MdError(
                 f"the page changed to another thread while it was being read "
-                f"(opened {opened}, ended on {read}); nothing from it is kept: {url}"
+                f"(opened {opened}, ended on {read}); nothing from it is kept: {url}",
+                kind="unreadable",
             )
 
         # A comment's own page has to show that comment. If it does not, the
@@ -604,12 +629,14 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                 # Not a page that fell short: its feed came, and it is empty.
                 raise Reddit2MdError(
                     f"Reddit shows nothing at this comment's own page; the "
-                    f"comment may have been removed: {url}"
+                    f"comment may have been removed: {url}",
+                    kind="not_found",
                 )
             raise Reddit2MdError(
                 f"the page does not show the comment it is for (it shows "
                 f"{len(names)} other comment(s)); that comment may have been "
-                f"removed: {url}"
+                f"removed: {url}",
+                kind="not_found",
             )
         if not light:
             if not read:
@@ -634,7 +661,7 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
         except PWError:
             current = ""
         if _is_login_address(current):
-            raise Reddit2MdError(f"redirected to a login wall: {current}")
+            raise Reddit2MdError(f"redirected to a login wall: {current}", kind="refused")
         try:
             # Playwright puts a limit on the second of these and none on the
             # first, which a page with a hung script would never answer.
@@ -654,7 +681,8 @@ class PlaywrightFetcher(ExpansionPasses, ContinuationWalk):
                     "IP/session-level block upstream of the browser (not fixable "
                     "by delay/buffer or an immediate retry, which can escalate "
                     "it); it is typically intermittent -- retry later from a "
-                    "different network, or use an authenticated/proxied egress."
+                    "different network, or use an authenticated/proxied egress.",
+                    kind="refused",
                 )
 
 
@@ -669,7 +697,8 @@ def _server_busy(waited, max_runtime):
         f"server busy: another scrape was running and this "
         f"call spent {waited:.0f}s of its {max_runtime:.0f}s "
         f"time budget waiting for it. Nothing was fetched; run "
-        f"this thread again once the other scrape has finished."
+        f"this thread again once the other scrape has finished.",
+        kind="busy",
     )
 
 
@@ -693,7 +722,8 @@ def _reject_json_endpoint_url(url):
             "'.json'). Reddit blocks that endpoint and the playwright backend "
             "renders the normal thread page instead -- pass the plain thread "
             "URL: drop the '.json' suffix and its query string, e.g. "
-            "https://www.reddit.com/r/<sub>/comments/<id>/<slug>/"
+            "https://www.reddit.com/r/<sub>/comments/<id>/<slug>/",
+            kind="bad_request",
         )
 
 

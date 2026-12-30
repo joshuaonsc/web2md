@@ -3107,6 +3107,8 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
         if status:
             if wsj_direct or wapo_direct or nyt_direct:
                 description = "a human-check page" if status == "human_check" else "an error page"
+                if "access was blocked" in message:
+                    description = "a page saying access was blocked"
                 message = f"the {source} returned {description} instead of an article"
             return {"status": status, "error": message, **details}
         if wsj_direct:

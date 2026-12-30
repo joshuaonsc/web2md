@@ -73,6 +73,8 @@ process of its own. The result ends with "## Retrieval Notes" and the same log.
 | `reddit2md_coverage.py` | What a scrape records as it runs, and the Coverage Notes written from it. |
 | `reddit2md.py` | Command line, the shared Markdown converter, and the legacy JSON backend. |
 | `server.py` | The MCP server and its Reddit and article tools. |
+| `web2md_outcomes.py` | The kinds of outcome a call can have, and what each one means (5.1). |
+| `web2md_version.py` | Which version of the code is running, and whether the folder has moved on since (5.12). |
 | `web2md_project_instructions.txt` | What the reading model is told: how to call the tool and how to read its output. |
 | `article2md.py` | The article side: command line, address check, archive fetch, and Markdown layout. |
 | `article2md_ft.py` | Renders one article in the FT web app and checks its identity (5.23). |
@@ -109,8 +111,9 @@ Each of these has one meaning in the rest of the document.
 
 This is a whole result, the tool's own output for a small made-up thread
 served to the scraper from memory. It shows the two layers of 5.15, the
-completeness phrase of 5.1 in the Coverage Notes, and the result's length on
-its last line (5.14). A test regenerates it and fails if this copy no longer
+completeness phrase of 5.1 in the Coverage Notes, the version of the code at the
+top of the log (5.12), and on the last two lines the outcome in one word (5.1)
+and the result's length (5.14). A test regenerates it and fails if this copy no longer
 matches what the tool writes.
 
 ````text
@@ -154,13 +157,15 @@ Two days and one car. Which would you do first?
 ---
 ## Processing Log
 ```
+[server] web2md 2.0, commit 455fa97, instructions 2026-12-17 16:20
 [load] cycle 1: 5 comments in DOM, clicked 0 stub(s)
 [load] cycle 2: 5 comments in DOM, clicked 0 stub(s)
 [load] cycle 3: 5 comments in DOM, clicked 0 stub(s)
 [main] thread page: 5 comments (1.4s)
 [deeplink] main page: 0 cutoff page(s) and 0 partly shown thread(s) to load
 [done] 5 comments, 0 continuation page(s), 1.4s
-[size] this result: 1467 characters, log included
+[outcome] complete
+[size] this result: 1553 characters, log included
 ```
 ````
 
@@ -244,6 +249,20 @@ told by the feed for that comment being there and empty, and by the comment
 being marked as deleted or removed in the thread. Pages of other comments also
 promise a reply and show none. One of them was watched for 25 seconds and
 nothing came, so those replies are ones Reddit counts and does not show.
+
+A program that calls the tools needs something it can match without reading a
+sentence that may be reworded. So each result of either tool also gives its
+outcome in one word from a fixed list. A failed call has it on the line below
+its reason, and a finished one above the size in its log. What a caller can do
+next is what sets the kinds apart: `busy` and `refused` both mean that nothing
+came back, and a call can be repeated soon after the first while a repeat soon
+after the second can lengthen a block. The list and the meaning of each kind
+are in `web2md_outcomes.py`.
+
+The kind of a finished result is read from the phrase above, or from the
+opening words of an article's Retrieval Notes, so that the word and the notes
+cannot disagree. A failure gets its kind where it is raised, and a test fails
+for a raise that names none.
 
 Commits: [`3c44279`][3c44279], [`06cafda`][06cafda].
 
@@ -393,6 +412,25 @@ beside it. The server also writes one line when a call starts and one when it
 ends, with the time taken and the outcome. That record exists because a result
 was once lost between the server and the model, and nothing could say whether
 the scrape had run.
+
+A failed call carries its log too, whether the failure is one the code foresaw
+or a fault in the code or the browser. Until 2026-12-30 a fault in the Reddit
+tool reached the caller as the bare text of the exception, without the
+`FAILED:` that the reading model looks for and without the log.
+
+Every log opens with a line naming the code that produced it: the version, the
+commit the server started from, whether tracked files differed from it then, and
+the date of the project instructions in the folder. The article workers are read
+from disk on every call while the server keeps the code it was started with, so
+an update without a restart leaves the two running together. The trials of
+section 7 depend on knowing which code answered. When the folder's commit is no
+longer the one the server started from, the line gives the new one. Whether a
+restart is owed is settled by the files themselves: it is when one that the
+server holds differs from what was there at the start, committed or not. An
+edited article worker needs no restart, and the line says that newer article
+code is in use. A commit that changes only documents owes nothing. The server
+asks git once, when it starts, and for each result reads the current commit from
+git's own files. The line holds no path, branch or name.
 
 Commits: [`26b9c70`][26b9c70], [`f0d3fa3`][f0d3fa3].
 

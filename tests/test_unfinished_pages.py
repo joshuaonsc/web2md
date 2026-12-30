@@ -313,6 +313,7 @@ def test_the_address_of_a_removed_comment_says_that_nothing_is_shown_there(short
         scrape({f"{BASE}/comment/zzz/": page(feed_of("zzz"))},
                start=f"https://www.reddit.com{BASE}/comment/zzz/")
     assert "Reddit shows nothing at this comment's own page" in str(failure.value)
+    assert failure.value.kind == "not_found"
 
 
 def test_an_address_whose_comment_is_gone_fails_instead_of_giving_others():
@@ -322,6 +323,7 @@ def test_an_address_whose_comment_is_gone_fails_instead_of_giving_others():
     assert "the page does not show the comment it is for (it shows 1 other comment(s))" in str(
         failure.value)
     assert _failure_kind(str(failure.value)) == "its comment was not on the page"
+    assert failure.value.kind == "not_found"
 
 
 def test_a_page_in_markup_the_scraper_cannot_read_is_not_complete(short_waits):
