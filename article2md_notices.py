@@ -15,7 +15,10 @@ How to write an entry:
   forms of one phrase that count once together, since some rules ask for two
   different phrases. A phrase should be one that only such a page says to its
   visitor, and never the plain title ("page not found"), which every story
-  about error pages quotes.
+  about error pages quotes. One phrase is enough under an error page's title,
+  and a story about a closed road can stand under "access denied". So let each
+  phrase of an error page name the page, the article, the address or the link:
+  "you have no permission" is what a guard says, too.
 """
 
 from typing import NamedTuple, Tuple
@@ -34,7 +37,7 @@ class Wording(NamedTuple):
     # The same for a page that asks for consent to cookies.
     consent_titles: Tuple[str, ...] = ()
     consent_text: Tuple[str, ...] = ()
-    # Cloudflare's check page: its title, and what it says.
+    # Cloudflare's check page: its title without the three dots, and what it says.
     waiting: str = ""
     check_text: Tuple[str, ...] = ()
     # A page saying the visitor was blocked, Cloudflare's or a firewall's.
@@ -69,19 +72,19 @@ GERMAN = Wording(
         r"zu viele anfragen", r"ungültige anfrage",
     ),
     error_text=(
-        "seite, die sie suchen|seite, die du suchst",
+        "seite, die sie suchen|seite, die du suchst|seite, die sie aufrufen"
+        "|seite, die du aufrufen",
         "angeforderte seite|gesuchte seite|gewünschte seite|aufgerufene seite",
         "angeforderte url|angeforderte ressource",
-        "gesuchte artikel|gesuchten artikel",
+        "von ihnen gesuchte artikel|von ihnen gesuchten artikel|artikel, den sie suchen"
+        "|artikel, den du suchst",
         "seite wurde nicht gefunden|seite konnte nicht gefunden"
         "|seite konnte leider nicht gefunden",
         "seite existiert nicht|seite existiert leider nicht|diese seite gibt es nicht",
         "seite ist nicht mehr verfügbar|seite ist leider nicht mehr verfügbar",
-        "an dieser stelle nichts gefunden|an dieser stelle wurde nichts gefunden",
         "keine berechtigung, um auf dies|keine berechtigung, auf dies"
         "|keine berechtigung, diese seite|keine berechtigung für diese seite"
         "|nicht berechtigt, auf dies|nicht berechtigt, diese seite",
-        "server ist vorübergehend",
         "wir die seite nicht finden|wir diese seite nicht finden",
         "link, dem sie gefolgt sind|link, dem du gefolgt bist",
         "seite wurde möglicherweise|seite wurde vermutlich",
@@ -118,7 +121,7 @@ GERMAN = Wording(
         "|javascript und cookies aktivieren, um fortzufahren",
     ),
     block_text=(
-        "sie wurden blockiert|sie wurden leider blockiert|sie wurden gesperrt"
+        "sie wurden blockiert|sie wurden leider blockiert"
         "|warum wurde ich blockiert|warum wurde ich gesperrt",
         "ihr zugriff wurde blockiert|ihr zugriff wurde gesperrt",
         "ihre ip-adresse wurde blockiert|ihre ip-adresse wurde gesperrt"
@@ -154,15 +157,15 @@ FRENCH = Wording(
         "page que vous recherchez|page que vous cherchez|page que vous demandez"
         "|page que vous avez demandée",
         "page demandée|page recherchée",
-        "url demandée|ressource demandée|adresse demandée",
+        "url demandée|ressource demandée",
         "page n'existe pas|page n'existe plus",
         "page est introuvable|page semble introuvable|page n'a pas été trouvée"
         "|page n'a pas pu être trouvée",
-        "article que vous recherchez|article que vous cherchez|article demandé",
-        "trouvé à cet emplacement|trouvé à cette adresse",
-        "n'avez pas la permission|n'avez pas l'autorisation|n'avez pas les droits"
-        "|n'êtes pas autorisé",
-        "serveur est temporairement|serveur est momentanément",
+        "article que vous recherchez|article que vous cherchez|article que vous avez demandé",
+        "rien n'ait été trouvé à cet",
+        "permission d'accéder à cette page|autorisation d'accéder à cette page"
+        "|droits pour accéder à cette page|autorisé à accéder à cette page"
+        "|autorisé à voir cette page",
         "ne trouvons pas la page|n'avons pas trouvé la page|impossible de trouver la page",
         "lien que vous avez suivi",
         "page a peut-être été",
@@ -233,18 +236,22 @@ SPANISH = Wording(
         r"demasiadas (?:peticiones|solicitudes)", r"(?:petición|solicitud) incorrecta",
     ),
     error_text=(
-        "página que busca|página que estás buscando|página que está buscando"
+        "página que buscas|página que busca no|página que estás buscando|página que está buscando"
         "|página que has solicitado|página que ha solicitado|página que intentas",
-        "página solicitada|url solicitada|recurso solicitado|dirección solicitada",
-        "página no existe|página ya no existe",
+        "página solicitada|url solicitada",
+        "página no existe|página ya no existe|página no está disponible"
+        "|página ya no está disponible",
+        "página a la que intenta|contenido que buscas|contenido que busca no",
         "no se encuentra la página|no se encontró la página|no se ha encontrado la página"
         "|no se ha podido encontrar la página|no se ha podido encontrar esta página"
         "|no encontramos la página|no hemos encontrado la página"
         "|no podemos encontrar la página",
         "página no se ha encontrado|página no ha sido encontrada|página no pudo ser encontrada"
         "|página no se puede encontrar",
-        "encontrado nada en esta ubicación",
-        "artículo que busca|artículo que estás buscando|artículo que está buscando",
+        "parece que no se ha encontrado nada en esta|parece que no hemos encontrado nada en esta"
+        "|parece que no se encontró nada en esta",
+        "artículo que buscas|artículo que busca no|artículo que estás buscando"
+        "|artículo que está buscando",
         "permiso para acceder a esta página|permiso para ver esta página"
         "|permisos para acceder a esta página|permisos para ver esta página"
         "|autorización para acceder a esta página|autorización para ver esta página"
@@ -315,18 +322,19 @@ PORTUGUESE = Wording(
         r"(?:pedido inválido|requisição inválida)",
     ),
     error_text=(
-        "página que procura|página que você procura|página que está procurando"
+        "página que procura não|página que você procura|página que está procurando"
         "|página que você está procurando|página que está a procurar|página que você busca"
-        "|página que você está buscando|página que tentou|página que você tentou"
+        "|página que você está buscando|página que tentou acessar|página que tentou aceder"
+        "|página que você tentou"
         "|página que solicitou|página que você solicitou",
         "página solicitada|página requisitada|página procurada",
-        "url solicitada|url solicitado|endereço solicitado|recurso solicitado",
+        "url solicitada|url solicitado|endereço solicitado|endereço digitado",
         "página não existe|página já não existe",
         "página não foi encontrada|página não pôde ser encontrada|não encontramos a página"
         "|não foi possível encontrar a página|não conseguimos encontrar a página",
-        "parece que nada foi encontrado",
-        "artigo que procura|conteúdo que você procura|matéria que você procura"
-        "|notícia que você procura",
+        "parece que nada foi encontrado neste|parece que nada foi encontrado nesta",
+        "artigo que procura não|artigo que você procura|conteúdo que você procura"
+        "|matéria que você procura|notícia que você procura",
         "permissão para acessar esta página|permissão para aceder a esta página"
         "|permissão para ver esta página|permissão para visualizar esta página"
         "|autorização para ver esta página|autorização para acessar esta página"
@@ -401,10 +409,12 @@ ITALIAN = Wording(
         "pagina non esiste",
         "pagina non è stata trovata|pagina non può essere trovata|impossibile trovare la pagina"
         "|non è stato possibile trovare la pagina|non è stato possibile trovare questa pagina",
-        "non è stato trovato nulla in questa posizione",
+        "non sia stato trovato nulla in questa posizione"
+        "|non è stato trovato nulla in questa posizione",
         "articolo che stai cercando|articolo che cerchi",
-        "non hai il permesso|non hai i permessi|non disponi dell'autorizzazione"
-        "|non sei autorizzato",
+        "permesso di accedere a questa pagina|permessi per accedere a questa pagina"
+        "|autorizzazione per accedere a questa pagina|autorizzato ad accedere a questa pagina"
+        "|autorizzato a visualizzare questa pagina",
         "non riusciamo a trovare la pagina|non abbiamo trovato la pagina",
         "link che hai seguito",
         "pagina potrebbe essere stata",
@@ -474,16 +484,16 @@ DUTCH = Wording(
         "pagina die je zoekt|pagina die u zoekt|pagina waar je naar zoekt"
         "|pagina waar u naar zoekt|pagina waarnaar je zoekt|pagina waarnaar u zoekt"
         "|pagina die je probeert|pagina die u probeert",
-        "gevraagde pagina|gezochte pagina|gevraagde url|gevraagde adres",
+        "gevraagde pagina|gezochte pagina|gevraagde url",
         "pagina bestaat niet|pagina niet bestaat",
         "pagina kan niet worden gevonden|pagina is niet gevonden|pagina werd niet gevonden"
         "|pagina niet vinden|pagina niet kunnen vinden|pagina is niet meer beschikbaar",
-        "niets gevonden te zijn op deze|niets gevonden is op deze|niets gevonden op deze",
+        "lijkt niets gevonden te zijn op deze|lijkt erop dat er niets gevonden is op deze",
         "artikel dat je zoekt|artikel dat u zoekt",
         "geen toestemming om deze pagina|geen rechten om deze pagina"
-        "|geen toegang tot deze pagina|geen toestemming om toegang",
+        "|geen toegang tot deze pagina",
         "link die je hebt gevolgd|link die u hebt gevolgd|link die je volgde",
-        "pagina is mogelijk",
+        "pagina is mogelijk verplaatst|pagina is mogelijk verwijderd",
     ),
     consent_titles=(
         r"voordat (?:je|u) (?:doorgaat|verder ?gaat)(?: naar [^|]{1,40}?)?",
@@ -614,17 +624,18 @@ DANISH = Wording(
         r"for mange (?:anmodninger|forespørgsler)",
     ),
     error_text=(
-        "siden du leder efter|siden, du leder efter|side du leder efter|siden du søger"
-        "|siden, du søger|siden du prøver|siden, du prøver",
+        "siden du leder efter|siden, du leder efter|side du leder efter|side, du leder efter"
+        "|siden, du søger|siden, du prøver",
         "ønskede side|søgte side|anmodede side|ønskede url",
         "siden findes ikke|siden findes desværre ikke|siden eksisterer ikke",
         "siden kunne ikke findes|siden kan ikke findes|ikke finde siden"
-        "|siden er ikke længere",
+        "|siden er ikke længere tilgængelig",
         "artiklen du leder efter|artiklen, du leder efter",
         "tilladelse til at se denne side|rettigheder til at se denne side"
         "|adgang til denne side",
         "linket, du fulgte|linket du fulgte",
-        "siden kan være flyttet|siden kan være slettet|siden kan være blevet",
+        "siden kan være flyttet|siden kan være slettet|siden kan være blevet flyttet"
+        "|siden kan være blevet slettet",
     ),
     consent_titles=(
         r"før du (?:fortsætter|går videre)(?: til [^|]{1,40}?)?",
@@ -685,17 +696,18 @@ NORWEGIAN = Wording(
         r"for mange forespørsler",
     ),
     error_text=(
-        "siden du leter etter|siden du ser etter|siden du søker|siden du spør etter"
-        "|siden du prøver|siden du forsøkte",
+        "siden du leter etter|siden du ser etter|siden du spør etter|siden du prøver å nå"
+        "|siden du prøver å åpne",
         "forespurte siden|ønskede siden|forespurte url",
         "siden finnes ikke|siden finnes dessverre ikke|siden eksisterer ikke",
         "siden kunne ikke finnes|siden kan ikke finnes|ikke finne siden"
-        "|siden er ikke lenger",
+        "|siden er ikke lenger tilgjengelig",
         "artikkelen du leter etter|saken du leter etter",
         "tillatelse til å se denne siden|rettigheter til å se denne siden"
         "|tilgang til denne siden",
         "lenken du fulgte|lenken du har fulgt",
-        "siden kan være flyttet|siden kan være slettet|siden kan ha blitt",
+        "siden kan være flyttet|siden kan være slettet|siden kan ha blitt flyttet"
+        "|siden kan ha blitt slettet",
     ),
     consent_titles=(
         r"før du (?:fortsetter|går videre)(?: til [^|]{1,40}?)?",
@@ -770,8 +782,9 @@ POLISH = Wording(
         "|nie możemy znaleźć strony|nie można znaleźć strony|nie udało się znaleźć strony"
         "|nie mogliśmy znaleźć strony",
         "artykuł, którego szukasz",
-        "nie masz uprawnień|nie posiadasz uprawnień|nie masz dostępu do",
-        "strona mogła zostać|strona została prawdopodobnie",
+        "uprawnień do tej strony|uprawnień do przeglądania tej strony|dostępu do tej strony",
+        "strona mogła zostać usunięta|strona mogła zostać przeniesiona"
+        "|strona została prawdopodobnie usunięta|strona została prawdopodobnie przeniesiona",
     ),
     consent_titles=(
         r"zanim przejdziesz (?:dalej|do [^|]{1,40}?)",
@@ -841,11 +854,13 @@ RUSSIAN = Wording(
         "страница не существует|страницы не существует|страница больше не существует"
         "|такой страницы нет",
         "возможно, она была удалена|возможно, она была перемещена|возможно, она удалена"
-        "|страница была удалена|страница удалена|страница была перемещена",
+        "|возможно, страница была удалена|страница была удалена или|страница удалена или"
+        "|страница была перемещена",
         "неправильно набран адрес|неправильно набрали адрес|неверно набран адрес"
-        "|ошиблись в адресе|ошибка в адресе|правильность введенного адреса",
+        "|вы ошиблись в адресе|правильность введенного адреса",
         "статья, которую вы ищете|материал, который вы ищете",
-        "у вас нет прав|у вас недостаточно прав|у вас нет доступа|нет доступа к этой странице",
+        "прав для просмотра этой страницы|прав для доступа к этой странице"
+        "|нет доступа к этой странице",
         "не удалось найти страницу|не можем найти страницу",
         "ссылка, по которой вы",
     ),
@@ -914,9 +929,9 @@ TURKISH = Wording(
         "|talep edilen sayfa",
         "istenen url|istenilen url",
         "sayfa mevcut değil|sayfa artık mevcut değil|böyle bir sayfa",
-        "sayfa kaldırılmış|sayfa silinmiş|sayfa taşınmış|taşınmış veya silinmiş"
-        "|silinmiş veya taşınmış|kaldırılmış veya taşınmış|taşınmış veya kaldırılmış",
-        "erişim izniniz|erişim yetkiniz|erişme izniniz|görüntüleme yetkiniz",
+        "sayfa kaldırılmış|sayfa silinmiş|sayfa taşınmış",
+        "bu sayfaya erişim izniniz|bu sayfaya erişim yetkiniz|bu sayfaya erişme izniniz"
+        "|bu sayfayı görüntüleme",
         "sayfayı bulamadık|sayfayı bulamıyoruz",
         "tıkladığınız bağlantı|takip ettiğiniz bağlantı",
     ),
@@ -972,17 +987,15 @@ JAPANESE = Wording(
     ),
     error_text=(
         "お探しのページ|お探しの記事|お探しのurl|お探しのコンテンツ",
-        "ご指定のページ|ご指定の記事|ご指定のurl|指定されたページ|指定された記事|指定されたurl"
-        "|指定したページ|指定した記事",
-        "アクセスしようとしたページ|アクセスしようとしている|ご覧になろうとしている"
+        "ご指定のページ|ご指定の記事|ご指定のurl|指定されたページ|指定されたurl|指定したページ",
+        "アクセスしようとしたページ|アクセスしようとしているページ|ご覧になろうとしているページ"
         "|リクエストされたページ|リクエストされたurl|要求されたurl",
         "ページは見つかりません|ページは存在しません|ページは存在しない",
-        "掲載期間が終了|掲載期間を過ぎ|掲載を終了|公開期間が終了|記事の公開を終了",
-        "移動または削除|削除または移動|移動もしくは削除|変更または削除|移動・削除|削除・移動",
-        "urlをご確認|urlを確認|アドレスをご確認|アドレスを確認|入力されたurl|入力したurl"
-        "|入力されたアドレス|urlに誤り|urlが間違",
-        "表示する権限がありません|アクセスする権限がありません|アクセス権限がありません",
-        "一時的にアクセスできない|一時的にご利用いただけ|一時的に利用できない",
+        "掲載期間が終了|掲載期間を過ぎ|記事の掲載を終了|記事の公開期間が終了|記事の公開を終了",
+        "ページが移動|ページは移動|ページが削除|ページは削除",
+        "urlをご確認|urlを確認してください|アドレスをご確認|アドレスを確認してください"
+        "|入力されたurl|入力したurl|入力されたアドレス",
+        "ページを表示する権限|ページにアクセスする権限|ページへのアクセス権",
     ),
     consent_titles=(
         r"[^|]{1,40}?に(?:アクセスする|移動する|進む)前に|続(?:行する|ける)前に",
@@ -1009,9 +1022,9 @@ JAPANESE = Wording(
         "javascriptとcookieを有効に",
     ),
     block_text=(
-        "ブロックされました|ブロックされています|アクセスが制限されています"
+        "アクセスがブロックされました|アクセスはブロックされました|アクセスがブロックされています"
         "|アクセスを制限しています|ブロックされたのはなぜ",
-        "お客様のipアドレス|ご利用のipアドレス|お使いのipアドレス|あなたのipアドレス",
+        "お客様のipアドレス|ご利用のipアドレスからの|お使いのipアドレスからの",
     ),
     author="文|文・写真|取材・文|執筆|筆者|著者|構成",
 )
@@ -1021,7 +1034,7 @@ SIMPLIFIED_CHINESE = Wording(
     sorry="(?:很|非常)?抱歉|对不起|哎呀|啊哦",
     error_titles=(
         r"(?:(?:您|你)所?要?(?:查看|查找|打开|访问|浏览|请求|寻找|找)的)?(?:本|此|该|这个)?"
-        r"(?:内容|地址|文件|文章|新闻|网页|网址|资源|链接|页面)"
+        r"(?:内容|文件|文章|新闻|网页|网址|资源|链接|页面)"
         r"(?:不可用|不存在|未找到|没有找到|没找到|找不到了?|无法找到|无法显示|无法访问"
         r"|不见了|已不存在|已失效|已被?删除)(?:或已被?删除)?",
         r"(?:找不到|未找到|没有找到|无法找到)(?:(?:您|你)所?要?(?:访问的|请求的|的))?"
@@ -1035,13 +1048,13 @@ SIMPLIFIED_CHINESE = Wording(
     error_text=(
         "您访问的页面|你访问的页面|您访问的网页|您访问的文章|您访问的内容|您请求的页面|您请求的网页"
         "|您查找的页面|您浏览的页面|您打开的页面|您所访问的|您所请求的|您所查找的",
-        "您要访问的|你要访问的|您要找的|你要找的|您要查找的|您要查看的|您想访问的"
-        "|您正在寻找的|您正在查找的",
-        "所请求的url|请求的url|请求的资源",
-        "页面可能已|网页可能已|文章可能已被删除|内容可能已被删除|已被删除或更|已被删除或移"
-        "|已被删除、更|已删除或移",
-        "检查网址|检查您输入的|检查输入的|网址是否正确|地址是否正确|输入的网址|输入的地址",
-        "您没有权限|你没有权限|您没有访问权限|您无权访问",
+        "您要访问的|你要访问的|您要查找的|您要查看的|您想访问的|您要找的页面|你要找的页面"
+        "|您要找的网页|你要找的网页|您要找的内容|您要找的文章|您正在寻找的页面|您正在查找的页面",
+        "所请求的url|请求的url|所请求的资源",
+        "页面可能已|网页可能已",
+        "请检查网址|请检查您输入的|您输入的网址|您输入的地址|网址有错误|网址已失效",
+        "没有权限访问此|没有权限访问该|没有权限查看此|没有权限查看该|没有访问此|没有访问该"
+        "|无权访问此|无权访问该",
         "您点击的链接|你点击的链接",
     ),
     consent_titles=(
@@ -1058,7 +1071,7 @@ SIMPLIFIED_CHINESE = Wording(
         "全部拒绝|拒绝所有|拒绝全部",
         "个性化广告",
         "设备上的信息",
-        "正当利益|合法利益|合法权益",
+        "正当利益|合法利益",
         "撤回同意|撤回您的同意|撤销同意",
         "精确的地理位置|精确地理位置",
     ),
@@ -1072,7 +1085,7 @@ SIMPLIFIED_CHINESE = Wording(
     block_text=(
         "您已被阻止|您已被封锁|您已被拦截|您的访问被拦截|您的访问被阻止|您的访问被阻断"
         "|您的访问已被拦截|您的请求被拦截|您的访问过于频繁|为什么我被阻止|为什么我会被阻止",
-        "您的ip地址",
+        "您的ip地址:|您的ip地址已|您的ip地址被|您的ip:|您的ip已|您的ip被",
         # The firewalls of two large hosting services.
         "对网站造成安全威胁",
         "请求带有不合法参数",
@@ -1103,13 +1116,13 @@ TRADITIONAL_CHINESE = Wording(
         "您所查詢的|您查詢的頁面|您查詢的網頁|您欲瀏覽的|您所瀏覽的|您瀏覽的頁面|您瀏覽的網頁"
         "|您請求的頁面|您請求的網頁|您要求的頁面|您要求的網頁|您訪問的頁面|您造訪的頁面"
         "|您造訪的網頁|您尋找的頁面|您所尋找的",
-        "您要找的|你要找的|您要瀏覽的|您要訪問的|您要造訪的|您要查看的|您想瀏覽的"
-        "|您正在尋找的",
+        "您要瀏覽的|您要訪問的|您要造訪的|您要查看的|您想瀏覽的|您要找的頁面|你要找的頁面"
+        "|您要找的網頁|你要找的網頁|您要找的內容|您要找的文章|您正在尋找的頁面",
         "所要求的url|要求的url|請求的url|要求的網頁",
-        "頁面可能已|網頁可能已|文章可能已被移除|文章可能已被刪除|已經移除或不|已被移除或不"
-        "|已被移除或更|已被刪除或更|已被移除、更|已被刪除、更",
-        "檢查網址|確認網址|檢查您輸入的|網址是否正確|輸入的網址|網址輸入錯誤",
-        "您沒有權限|你沒有權限|您沒有存取權限|您無權存取|您未獲得授權",
+        "頁面可能已|網頁可能已",
+        "請檢查網址|請確認網址|請檢查您輸入的|您輸入的網址|網址輸入錯誤",
+        "沒有權限存取此|沒有權限存取這|沒有權限檢視此|沒有權限檢視這|沒有權限瀏覽此"
+        "|無權存取此|無權存取這",
         "您點擊的連結|您點選的連結",
     ),
     consent_titles=(
@@ -1127,7 +1140,7 @@ TRADITIONAL_CHINESE = Wording(
         "全部拒絕|拒絕所有|拒絕全部",
         "個人化廣告|個性化廣告",
         "裝置上的資訊",
-        "正當利益|合法利益|合法權益",
+        "正當利益|合法利益",
         "撤回同意|撤回您的同意|撤銷同意",
         "精確的地理位置|精確地理位置",
     ),
@@ -1142,7 +1155,7 @@ TRADITIONAL_CHINESE = Wording(
     block_text=(
         "您已被封鎖|您已被阻擋|您的存取已被封鎖|您的連線已被封鎖|您的存取遭到封鎖"
         "|您的存取過於頻繁|為什麼我被封鎖|為什麼我會被封鎖",
-        "您的ip位址|您的ip地址",
+        "您的ip位址:|您的ip位址已|您的ip位址被|您的ip地址:|您的ip地址已|您的ip地址被",
     ),
     author="作者|文|撰文|撰稿|來源|採訪|編譯|編輯|責編|責任編輯",
 )
@@ -1153,9 +1166,9 @@ KOREAN = Wording(
     error_titles=(
         r"(?:(?:방문하시려는|요청하신|요청한|원하시는|이|접속하신|찾고 계신|찾으시는|해당) )?(?:웹 ?)?"
         r"(?:게시물|기사|뉴스|문서|콘텐츠|파일|페이지)(?:가|는|를|은|을|이)? ?"
-        r"(?:(?:이용할|찾을|표시할) ?수 ?(?:없습니다|없음)|없습니다|삭제되었습니다"
+        r"(?:(?:이용할|찾을|표시할) ?수 ?(?:없습니다|없어요|없음)|없습니다|삭제되었습니다"
         r"|존재하지 ?않(?:습니다|음))",
-        r"(?:삭제된|잘못된|없는|존재하지 ?않는) (?:게시물|기사|뉴스|문서|주소|페이지|url)(?:입니다)?",
+        r"(?:삭제된|잘못된|(?:찾을 ?수 ?)?없는|존재하지 ?않는) (?:게시물|기사|뉴스|문서|주소|페이지|url)(?:입니다)?",
         r"찾을 ?수 ?(?:없습니다|없음)",
         r"(?:액세스|접근|접속)(?:가|이)? ?(?:거부|금지|제한|차단)(?:되었습니다|됐습니다|됨)?",
         r"접근 ?권한(?:이)? ?(?:없습니다|없음)",
@@ -1171,12 +1184,12 @@ KOREAN = Wording(
         "찾으시는 페이지|찾고 계신 페이지|찾으려는 페이지|찾으시는 기사|찾고 계신 기사",
         "방문하시려는 페이지|방문하신 페이지|접속하려는 페이지|접속하신 페이지|이동하려는 페이지"
         "|접근하려는 페이지",
-        "주소가 잘못 입력|주소를 잘못 입력|주소가 정확한지|입력하신 주소|입력하신 url",
-        "주소가 변경|변경 혹은 삭제|변경 또는 삭제|변경되었거나 삭제|삭제되었거나 변경"
-        "|이동되었거나 삭제|삭제되었거나 이동|페이지가 삭제|기사가 삭제",
-        "존재하지 않는 페이지|페이지가 존재하지 않|페이지는 존재하지 않|삭제된 기사|존재하지 않는 기사",
+        "페이지의 주소가 잘못|페이지 주소가 잘못|입력하신 주소|입력하신 url",
+        "페이지의 주소가 변경|페이지 주소가 변경|페이지가 삭제|페이지가 이동",
+        "존재하지 않는 페이지|페이지가 존재하지 않|페이지는 존재하지 않|삭제된 기사입니다"
+        "|존재하지 않는 기사입니다",
         "페이지에 접근할|페이지에 대한 접근|페이지를 볼 수 있는 권한|페이지 접근 권한",
-        "일시적으로 사용할 수 없|일시적으로 이용할 수 없",
+        "페이지를 일시적으로",
         "페이지를 찾지 못했",
         "클릭하신 링크",
     ),
@@ -1206,9 +1219,9 @@ KOREAN = Wording(
         "javascript와 쿠키를 활성화|javascript 및 쿠키를 활성화",
     ),
     block_text=(
-        "차단되었습니다|차단되셨습니다|차단됐습니다|비정상적인 접근|비정상적인 접속"
-        "|너무 많은 요청|왜 차단되었",
-        "귀하의 ip|고객님의 ip|사용자의 ip",
+        "접근이 차단되었습니다|접속이 차단되었습니다|접근이 차단됐습니다|접속이 차단됐습니다"
+        "|차단되셨습니다|왜 차단되었",
+        "귀하의 ip|고객님의 ip",
     ),
     author="글|글쓴이|작성자|취재|편집",
 )

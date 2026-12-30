@@ -205,6 +205,13 @@ _ERROR_NAMES = (
     r"bad request", r"too many requests", r"forbidden", r"unauthori[sz]ed",
     r"unavailable (?:for|due to) legal reasons", r"error",
 )
+_STATUS_NUMBER = r"(?:http )?(?:error )?[45]\d\d(?: error)?"
+_ERROR_JOIN = r"(?: ?[-:,.|] ?| )"
+_ERROR_NAME = (
+    rf"(?:(?:{_STATUS_NUMBER}{_ERROR_JOIN})?(?:(?:sorry|oops|error)[,.!:]? )?"
+    rf"(?:{'|'.join(_ERROR_NAMES)})(?:{_ERROR_JOIN}\(?{_STATUS_NUMBER}\)?)?"
+    rf"|{_STATUS_NUMBER}(?:{_ERROR_JOIN}gone)?)"
+)
 # What a page that asks for consent to cookies calls itself.
 _CONSENT_NAME = (
     r"(?:before you (?:continue|proceed)(?: to [^|]{1,40}?)?"
@@ -213,6 +220,22 @@ _CONSENT_NAME = (
     r" (?:consent|settings|preferences|choices|options))"
 )
 
+
+def _standing_alone(name):
+    """The pattern of a title that is `name`, alone or beside the site's name.
+
+    A dash or a bar parts the two. A colon does not count, because it is how a
+    headline goes on: "Page Not Found: How the Web Forgets".
+    """
+    part, site = r"(?: - | ?[|·•»] ?)", r"(?:(?! - )[^|·•»]){1,60}"
+    return re.compile(
+        rf"(?P<first>{name})[.!]?(?:{part}{site})?|{site}{part}(?P<last>{name})[.!]?",
+        re.IGNORECASE,
+    )
+
+
+_ERROR_TITLE_RE = _standing_alone(_ERROR_NAME)
+_CONSENT_TITLE_RE = _standing_alone(_CONSENT_NAME)
 # What an error page tells its visitor, as _comparable() gives it. No phrase
 # holds another.
 _ERROR_PAGE_PHRASES = (
@@ -258,30 +281,45 @@ _CONSENT_PHRASES = (
     "precise geolocation",
     "withdraw your consent",
 )
-# The same tables as one entry beside those of the other languages.
-_ENGLISH = Wording(
-    fault="error",
-    sorry="sorry|oops",
-    error_titles=_ERROR_NAMES,
-    error_text=_ERROR_PAGE_PHRASES,
-    consent_titles=(_CONSENT_NAME,),
-    consent_text=_CONSENT_PHRASES,
-    waiting="just a moment",
-    check_text=_HUMAN_CHECK_PHRASES,
-    block_text=_BLOCK_PAGE_PHRASES,
-    months="january february march april may june july august september october november "
-           "december jan feb mar apr jun jul aug sep sept oct nov dec",
+# How a byline opens: "By" and a capital, or "By" alone before a linked name.
+_BYLINE_OPENING_RE = re.compile(r"(?:By|BY)(?::?\s+[^\W\d_a-z]|:?$)")
+# An error page or a consent page says no more than this outside its links.
+_MAX_NOTICE_WORDS = 150
+# The same for a language written without spaces, where a paragraph counts as
+# one word.
+_MAX_NOTICE_CHARS = 1000
+# A page with no more words than this besides its title's is only its title:
+# a bare server error adds the server's name.
+_MAX_SPARE_WORDS = 5
+_MAX_SPARE_CHARS = 60
+# With a longer title the reason would run past the 160 characters of it that
+# server.py writes to the call log.
+_MAX_QUOTED_TITLE_CHARS = 33
+# The English wording as one entry beside those of the other languages.
+_LANGUAGES = (
+    Wording(
+        fault="error",
+        sorry="sorry|oops",
+        error_titles=_ERROR_NAMES,
+        error_text=_ERROR_PAGE_PHRASES,
+        consent_titles=(_CONSENT_NAME,),
+        consent_text=_CONSENT_PHRASES,
+        waiting="just a moment",
+        check_text=_HUMAN_CHECK_PHRASES,
+        block_text=_BLOCK_PAGE_PHRASES,
+        months="january february march april may june july august september october november "
+               "december jan feb mar apr jun jul aug sep sept oct nov dec",
+    ),
+    *OTHER_LANGUAGES,
 )
-_LANGUAGES = (_ENGLISH, *OTHER_LANGUAGES)
 # Marks that are not shown: soft hyphens, joiners, and the marks that turn the
 # direction of the text. Spanish opens a phrase with the last two signs.
 _UNSHOWN_MARKS_RE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff¡¿]")
 _ACCENTS_RE = re.compile("[\u0300-\u036f]")
-# Letters whose accent is part of their shape, and further forms of the bar and
-# the dash.
+# Letters whose accent is part of their shape, and further forms of the dash.
 _FOLDED_LETTERS = str.maketrans({
     "ı": "i", "ł": "l", "ø": "o", "đ": "d", "æ": "ae", "œ": "oe",
-    "│": "|", "‐": "-", "―": "-", "−": "-",
+    "‐": "-", "―": "-", "−": "-",
 })
 # Chinese and Japanese are written without spaces. A site may still set one
 # beside a word in Latin letters or a number.
@@ -289,12 +327,10 @@ _UNSPACED = "\u3005-\u3007\u3041-\u30ff\u3400-\u9fff"
 _UNSPACED_RE = re.compile(f"[{_UNSPACED}]")
 _LOOSE_SPACE_RE = re.compile(rf"(?<=[{_UNSPACED}]) (?=\w)|(?<=\w) (?=[{_UNSPACED}])")
 # What parts the site's name from the rest of a title, and what a site's name
-# does not hold.
-_TITLE_PART_RE = re.compile(r" - | ?[|·•»_] ?")
-_SITE_PART_RE = re.compile(r" - |[|·•»]")
+# does not hold. Chinese sites use the low line.
+_TITLE_PART_RE = re.compile(r" [-‐‑–—―−－] | ?[|│｜·•»_＿] ?")
+_SITE_PART_RE = re.compile(r" [-‐‑–—―−－] |[|│｜·•»]")
 _MAX_SITE_NAME_CHARS = 60
-# How a byline opens: "By" and a capital, or "By" alone before a linked name.
-_BYLINE_OPENING_RE = re.compile(r"(?:By|BY)(?::?\s+[^\W\d_a-z]|:?$)")
 # How a news agency's report opens: "BERLIN (dpa) -", "(ANSA) - ROMA",
 # "(서울=연합뉴스)", "【ベルリン共同】". The agency's name is one word, or in capitals.
 _AGENCY = r"(?:[^\W\d_][\w./]{1,20}|[A-Z][A-Z ]{1,20})"
@@ -306,25 +342,15 @@ _DATELINE_RE = re.compile(
 # the name is all there is.
 _LINE_OPENING_CHARS = 80
 _MAX_REPORTER_LINK_CHARS = 12
-# An error page or a consent page says no more than this outside its links.
-_MAX_NOTICE_WORDS = 150
-# The same for a language written without spaces, where a paragraph counts as
-# one word.
-_MAX_NOTICE_CHARS = 1000
-# A request for consent can run to twice that length, and then has to use this
-# many of its phrases, where a short one needs two.
+# No page has more headlines than this to look below.
+_MAX_HEADLINES = 5
+# A request for consent can run to twice the length of a notice, and then has to
+# use this many of its phrases, where a short one needs two.
 _LONG_CONSENT_PHRASES = 4
-# A page with no more words than this besides its title's is only its title:
-# a bare server error adds the server's name.
-_MAX_SPARE_WORDS = 5
-_MAX_SPARE_CHARS = 60
-# With a longer title the reason would run past the 160 characters of it that
-# server.py writes to the call log.
-_MAX_QUOTED_TITLE_CHARS = 33
 
 
 def _folded(words):
-    """Words in the form in which the tables of notices are compared.
+    """Words in the form in which the wording of all languages is compared.
 
     Case, accents, full-width forms, curly quotes, dashes and marks that are
     not shown make no difference. Turkish has two letters i and German two ways
@@ -337,41 +363,23 @@ def _folded(words):
     return _LOOSE_SPACE_RE.sub("", " ".join(words.split()))
 
 
-def _named_part(title, name):
-    """Where a _folded() title is the pattern `name`, as (start, end), or None.
-
-    The name stands alone or beside the site's name. A dash or a bar parts the
-    two, or the low line of Chinese sites. A colon does not count, because it is
-    how a headline goes on: "Page Not Found: How the Web Forgets".
-    """
-    parts = [(0, len(title), "")]
-    for mark in _TITLE_PART_RE.finditer(title):
-        parts.append((0, mark.start(), title[mark.end():]))
-        parts.append((mark.end(), len(title), title[:mark.start()]))
-    for start, end, site in parts:
-        # What is left beside the name is one part, and no longer than a name.
-        if len(site) > _MAX_SITE_NAME_CHARS or _SITE_PART_RE.search(site):
-            continue
-        end = start + len(title[start:end].rstrip(" .!。"))
-        if name.fullmatch(title, start, end):
-            return start, end
-    return None
-
-
 def _printed_date(months, english_months):
     """The pattern of a date in words or in numbers, in _folded() text.
 
-    A date with a time in UTC does not count: Cloudflare prints one on its
-    error pages.
+    A date with a time in UTC does not count: servers print one on their error
+    pages.
     """
     day, year = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:19|20)\d\d"
-    machine = r"[t ,]{0,3}\d{1,2}:\d\d(?::\d\d)?(?:\.\d+)? ?(?:utc|gmt|z\b|[+-]\d\d)"
+    machine = (
+        r"[t ,]{0,3}\d{1,2}:\d\d(?::\d\d)?(?:\.\d+)? ?(?:utc|gmt|z\b|[+-]\d\d)"
+    )
     return re.compile(
-        rf"(?<!\d){day}(?:\.|er|st|nd|rd|th|o)? ?(?:de |di |of )?(?:{months})\b"
-        rf"|\b(?:{english_months})\.? {day}(?:st|nd|rd|th)?(?!\d)"
+        rf"(?:(?<!\d){day}(?:\.|er|st|nd|rd|th|o)? ?(?:de |di |of )?(?:{months})\b"
+        rf"|\b(?:{english_months})\.? {day}(?:st|nd|rd|th)?(?!\d))(?!\.?,? ?{year}{machine})"
         rf"|(?<![\d.]){year}(?P<ymd>[-/.]) ?\d\d?(?P=ymd) ?{day}(?!\d)(?!{machine})"
         rf"|(?<![\d.])\d\d?(?P<dmy>[-/.]) ?\d\d?(?P=dmy) ?{year}(?!\d)(?!{machine})"
         r"|(?<!\d)\d\d?月\d\d?日|(?<!\d)\d\d?월 ?\d\d?일|(?<!\d)\d\d?日[電电]"
+        r"|(?<!\d)\d\d?/\d\d? ?\([月火水木金土日]\)"
     )
 
 
@@ -408,16 +416,17 @@ def _notice_tables():
     return SimpleNamespace(
         error_title=re.compile(error),
         consent_title=re.compile(either("consent_titles")),
-        waiting_title=re.compile(rf"(?:{either('waiting')})[ .!]*"),
+        # The company's title ends in three dots, which a headline seldom does.
+        waiting_title=re.compile(rf"(?:{either('waiting')}) ?\.\.\."),
         error_text=phrases("error_text"),
         consent_text=phrases("consent_text"),
         check_text=phrases("check_text"),
         block_text=phrases("block_text"),
         # Read in the page's own spelling, where a capital can tell a name.
         by=re.compile(rf"(?:{either('by')})(?=[ :]|$)", re.IGNORECASE),
-        author=re.compile(rf"(?:{either('author')}) ?(?:[:/|=・]|$)"),
+        author=re.compile(rf"(?:{either('author')}) ?(?P<ends>[:/|=・]|$)"),
         date=_printed_date(
-            either("months").replace(" ", "|"), _ENGLISH.months.replace(" ", "|")
+            either("months").replace(" ", "|"), _LANGUAGES[0].months.replace(" ", "|")
         ),
     )
 
@@ -430,12 +439,51 @@ def _most_said(text, tables):
     )
 
 
+def _named_part(title, name):
+    """The part of a title that is the pattern `name`, and the site's name beside it.
+
+    The name stands alone or beside the site's name. A dash or a bar parts the
+    two. A colon does not count, because it is how a headline goes on: "Page Not
+    Found: How the Web Forgets". Both are "" when no part fits.
+    """
+    title = _UNSHOWN_MARKS_RE.sub("", title).strip()
+    parts = [(title, "")]
+    for mark in _TITLE_PART_RE.finditer(title):
+        before, after = title[:mark.start()], title[mark.end():]
+        parts += [(before, after), (after, before)]
+    for part, site in parts:
+        # What is left beside the name is one part, and no longer than a name.
+        if len(site) <= _MAX_SITE_NAME_CHARS and not _SITE_PART_RE.search(site):
+            part = part.rstrip(" .!…。！｡")
+            if name.fullmatch(_folded(part)):
+                return part, site
+    return "", ""
+
+
 def _word_count(words):
     """How many words a list holds, where some languages part none by spaces.
 
     Two Chinese or Japanese characters say about as much as an English word.
     """
     return sum(max(1, len(_UNSPACED_RE.findall(word)) // 2) for word in words)
+
+
+def _own_texts(page):
+    """What a page says outside its links, buttons, menus and footers."""
+    return page.xpath(
+        ".//text()[normalize-space()][ancestor::body][not(ancestor::a[@href] "
+        "or ancestor::nav or ancestor::footer or ancestor::aside or ancestor::button "
+        "or ancestor::script or ancestor::style or ancestor::noscript)]"
+    )
+
+
+def _notice_lengths(texts):
+    """How many times the length of a short notice these texts have, rounded up."""
+    words = unicodedata.normalize("NFC", " ".join(texts)).split()
+    return max(
+        -(-_word_count(words) // _MAX_NOTICE_WORDS),
+        -(-sum(map(len, words)) // _MAX_NOTICE_CHARS),
+    )
 
 
 def _page_signals(tree):
@@ -517,12 +565,9 @@ def _archive_error(title, sample, challenge_markup, copy=False, copy_date=None,
     visitor was blocked has no markup to go by, so two of its phrases on a
     short page mark it. A page with an article's worth of text is never one:
     an article can quote the wording, and any link address can hold the word
-    "challenge". Nor is a page with a byline or a date under its headline, when
-    `page` is given to look for them in.
-
-    The phrases are known in many languages, and two have to be of the same one.
-    Cloudflare's check page has a title of its own in each, "Just a moment...",
-    which marks it together with the company's name.
+    "challenge". When `page` is given, a page that says more than two notices
+    do outside its links is never one either. The wording of other languages is
+    read more carefully, by _check_or_block_elsewhere().
 
     The message says where the page was found. Inside a copy it is what the
     site showed the archive when the copy was made: the archive has a copy, and
@@ -536,20 +581,22 @@ def _archive_error(title, sample, challenge_markup, copy=False, copy_date=None,
     if copy and saved_timeout:
         return found("error_page", "a capture timeout error page", None)
 
-    check_page = block_page = False
-    if len(sample) < _SAMPLE_CHARS:
-        tables = _notice_tables()
-        opening = _folded(f"{title} {sample[:1200]}")
-        whole = _folded(f"{title} {sample}")
-        check_page = (
-            (challenge_markup and _most_said(opening, tables.check_text) >= 1)
-            or _most_said(whole, tables.check_text) >= 2
-            or any(phrase in whole for phrase in _BOT_CHECK_PHRASES)
-            or ("cloudflare" in whole
-                and tables.waiting_title.fullmatch(_folded(title)) is not None)
+    opening = f"{title} {sample[:1200]}".lower()
+    whole = f"{title} {sample}".lower()
+    short_page = len(sample) < _SAMPLE_CHARS
+    check_page = short_page and (
+        (
+            challenge_markup
+            and any(phrase in opening for phrase in _HUMAN_CHECK_PHRASES)
         )
-        block_page = _most_said(whole, tables.block_text) >= 2
-        if (check_page or block_page) and page is not None and _signed_or_dated(page):
+        or sum(phrase in whole for phrase in _HUMAN_CHECK_PHRASES) >= 2
+        or any(phrase in whole for phrase in _BOT_CHECK_PHRASES)
+    )
+    block_page = short_page and sum(phrase in whole for phrase in _BLOCK_PAGE_PHRASES) >= 2
+    if short_page and page is not None:
+        if not (check_page or block_page):
+            check_page, block_page = _check_or_block_elsewhere(page, title)
+        elif _notice_lengths(_own_texts(page)) > 2:
             check_page = block_page = False
     if check_page:
         return found(
@@ -574,93 +621,118 @@ def _archive_error(title, sample, challenge_markup, copy=False, copy_date=None,
     return None, None
 
 
-def _opens_a_byline(words, following, holder):
-    """Whether a line opens as a byline does in a language other than English.
+def _check_or_block_elsewhere(page, title):
+    """Whether a page is a check page or a block page in any known language.
 
-    "Von", "Par", "Di" and their like also open sentences and stand in names, so
-    what could be a person's name has to come next, in the line or in the text
-    after it. It has two words, or one after a capital. A story's link can open
-    with such a word too, and there the name has to be all that follows. In
-    lower case the word has to open its line, unlike that of "the front page of
-    The Example Post", which stands after a link.
+    Two answers, for the two kinds. The page has to be as short as a notice and
+    show no sign of an article, and two phrases of one language have to stand in
+    what it says itself. Cloudflare's check page is also known by its title,
+    "Just a moment..." in the visitor's language, beside the company's name.
     """
+    texts = _own_texts(page)
+    if _notice_lengths(texts) > 1:
+        return False, False
     tables = _notice_tables()
-    in_link = bool(holder.xpath("ancestor-or-self::a[@href]"))
-    lead = tables.by.match(words)
-    if lead and not words[:1].isupper():
-        line = _own_line(holder)
-        if line is not None and not _line_words(line.text_content()).startswith(words):
-            lead = None
-    if lead:
-        rest = words[lead.end():].strip(" :")
-        if in_link:
-            return _is_name(rest)
-        name = " ".join((rest or following).split()[:2]).strip(" ,;:|")
-        return _is_name(name) and (" " in name or words[:1].isupper())
-    if in_link:
-        return len(words) <= _MAX_REPORTER_LINK_CHARS and words.endswith(
-            tuple(REPORTERS.split("|"))
-        )
-    return bool(
-        tables.author.match(_folded(words))
-        or re.search(REPORTERS, words[:_LINE_OPENING_CHARS])
-        or _DATELINE_RE.match(words)
+    said = _folded(" ".join([title, *texts]))
+    check_page = _most_said(said, tables.check_text) >= 2 or (
+        tables.waiting_title.fullmatch(_folded(title)) is not None
+        and "cloudflare" in page.text_content().lower()
     )
+    block_page = _most_said(said, tables.block_text) >= 2
+    if (check_page or block_page) and _signed_or_dated_elsewhere(page):
+        return False, False
+    return check_page, block_page
 
 
-def _headlines(page):
-    """What stands as the page's headline: its <h1>, or without one the first <h2>."""
-    return list(page.iter("h1")) or list(page.iter("h2"))[:1]
+def _below(headline, axis="following"):
+    """The times and the pieces of text that stand closely under a headline.
+
+    They end at a heading that is a link: from there on the bylines and times
+    are other stories'. With the axis "descendant" it is the opening of the
+    element itself.
+    """
+    passed = 0
+    for node in headline.xpath(
+        f"{axis}::time | {axis}::text()[normalize-space()]"
+        f" | {axis}::*[self::h2 or self::h3 or self::h4]"
+        "[ancestor::a or descendant::a[@href]]"
+    ):
+        if not isinstance(node, str):
+            if node.tag != "time":
+                return
+        elif _text_holder(node).tag in _UNSHOWN_TEXT_TAGS:
+            continue
+        else:
+            passed += len(" ".join(node.split()))
+        yield node
+        if passed > _MAX_BEFORE_BYLINE_CHARS:
+            return
 
 
-def _signed_or_dated(page):
+def _signed_or_dated(tree):
     """Whether a byline or a time stands under a headline, as an article's does.
 
     A looser look than the one that reads the author, because a miss here could
     refuse an article. "By" has to lead to a capital, since a request for
-    consent can open with "By clicking". The look ends at a heading that is a
-    link: from there on the bylines and times are other stories'.
+    consent can open with "By clicking". Without an <h1>, the first <h2> is the
+    headline.
+    """
+    return any(
+        not isinstance(node, str) or _BYLINE_OPENING_RE.match(" ".join(node.split()))
+        for headline in list(tree.iter("h1")) or list(tree.iter("h2"))[:1]
+        for node in _below(headline)
+    )
 
-    A date in plain words or numbers counts near the start of a line, as in
-    "BERLIN, 20. August -", until a line speaks as one of these pages does. A
-    list of other stories can follow such a line, or the time of the visit.
+
+def _headlines(page, site):
+    """The headings that can be a page's headline: each <h1>, or else the first <h2>.
+
+    A heading that only gives the site's name is the masthead, which can carry
+    the day's date.
+    """
+    def besides_the_site(tag):
+        return [
+            line for line in page.iter(tag) if _folded(line.text_content()) != _folded(site)
+        ]
+
+    return besides_the_site("h1")[:_MAX_HEADLINES] or besides_the_site("h2")[:1]
+
+
+def _signed_or_dated_elsewhere(page, site=""):
+    """Whether a page shows the signs an article has in any known language.
+
+    Besides those of _signed_or_dated(), a byline in another language counts,
+    and so does a date in plain words or numbers near the start of a line, as in
+    "BERLIN, 20. August -". Such a date counts until a line speaks as a notice
+    does: a list of other stories can follow, or the time of the visit. An
+    English notice is not asked for these signs, because a topic's link such as
+    "Di Maria" reads as an Italian byline.
     """
     tables = _notice_tables()
-    for headline in _headlines(page):
-        passed, notice = 0, False
-        nodes = headline.xpath(
-            "following::time | following::text()[normalize-space()]"
-            " | following::*[self::h2 or self::h3 or self::h4]"
-            "[ancestor::a or descendant::a[@href]]"
-        )
-        for index, node in enumerate(nodes):
+    # A page without a heading for it has its headline somewhere in its opening.
+    openings = [list(_below(headline)) for headline in _headlines(page, site)] or [
+        list(_below(next(page.iter("body"), page), "descendant"))
+    ]
+    for below in openings:
+        spoken = False
+        for node, following in zip(below, [*below[1:], ""]):
             if not isinstance(node, str):
-                if node.tag == "time":
-                    return True
-                break
-            holder = _text_holder(node)
-            if holder.tag in _UNSHOWN_TEXT_TAGS:
-                continue
-            words = _line_words(node)
-            following = nodes[index + 1] if index + 1 < len(nodes) else ""
-            if _BYLINE_OPENING_RE.match(words) or _opens_a_byline(
-                words, _line_words(following) if isinstance(following, str) else "", holder
-            ):
+                return True
+            words, holder = _line_words(node), _text_holder(node)
+            following = _line_words(following) if isinstance(following, str) else ""
+            if _BYLINE_OPENING_RE.match(words) or _opens_a_byline(words, following, holder):
                 return True
             plain = _folded(words)
-            notice = notice or any(
+            spoken = spoken or any(
                 _most_said(plain, wording) for wording in (
                     tables.error_text, tables.consent_text, tables.check_text, tables.block_text,
                 )
             )
             if (
-                not notice and tables.date.search(plain[:_LINE_OPENING_CHARS])
+                not spoken and tables.date.search(plain[:_LINE_OPENING_CHARS])
                 and not holder.xpath("ancestor-or-self::a[@href]")
             ):
                 return True
-            passed += len(words)
-            if passed > _MAX_BEFORE_BYLINE_CHARS:
-                break
     return False
 
 
@@ -670,69 +742,121 @@ def _line_words(text):
     return " ".join(text.translate(_COMPARABLE_CHARACTERS).split())
 
 
-def _as_spelled(title, plain, start, end):
-    """The part of a title that is plain[start:end] once folded, as the page has it.
+def _opens_a_byline(words, following, holder):
+    """Whether a line opens as a byline does in a language other than English.
 
-    Folding can change the number of characters, so each end is found by folding
-    what lies on one side of it.
+    "Von", "Par", "Di" and their like also open sentences and stand in names, so
+    what could be a person's name has to come next, in the line or in the text
+    after it. It has two words, or one after a capital. A story's link can open
+    with such a word too, and there the name has to be all that follows. In
+    lower case the word has to open its line, unlike that of "the front page of
+    The Example Post", which stands after a link. A label such as "Text" can
+    also belong to a button, so alone on its line it needs the name after it.
     """
-    title = _UNSHOWN_MARKS_RE.sub("", title)
-    left = min(
-        (at for at in range(len(title)) if _folded(title[at:]) == plain[start:]), default=0
-    )
-    right = max(
-        (at for at in range(len(title) + 1) if _folded(title[:at]) == plain[:end]),
-        default=len(title),
-    )
-    return title[left:right].strip()
+    tables = _notice_tables()
+    in_link = bool(holder.xpath("ancestor-or-self::a[@href]"))
+    name = " ".join(following.split()[:2]).strip(" ,;:|")
+    lead = tables.by.match(words)
+    if lead and not words[:1].isupper():
+        line = _own_line(holder)
+        if line is not None and not _line_words(line.text_content()).startswith(words):
+            lead = None
+    if lead:
+        rest = words[lead.end():].strip(" :")
+        if in_link:
+            return _is_name(rest)
+        if rest:
+            name = " ".join(rest.split()[:2]).strip(" ,;:|")
+        return _is_name(name) and (" " in name or words[:1].isupper())
+    if in_link:
+        return len(words) <= _MAX_REPORTER_LINK_CHARS and words.endswith(
+            tuple(REPORTERS.split("|"))
+        )
+    label = tables.author.match(_folded(words))
+    if label and (
+        # Chinese, Japanese and Korean have no capitals to tell a name by.
+        label["ends"] or words.upper() == words.lower() or (" " in name and _is_name(name))
+    ):
+        return True
+    return bool(re.search(REPORTERS, words[:_LINE_OPENING_CHARS]) or _DATELINE_RE.match(words))
 
 
 def _notice_page(tree, title, body, author, published):
     """An error or consent page's two descriptions for _failure_reason(), or None.
 
     For a page whose title says what it is with the site's name or a status
-    number beside it, in any language of the tables. Articles are written about
-    such pages and can carry the same words as their headline, so the title only
-    raises the question. The page has to have no author, no date and few words,
-    and it has to speak as such a page does, add nothing to the title, or give
-    the error a second name in its headline.
+    number beside it. Articles are written about such pages and can carry the
+    same words as their headline, so the title only raises the question. The
+    page has to have no author, no date and few words, and the text taken from
+    it has to speak as such a page does, or add nothing to the title.
     """
-    texts = tree.xpath(
-        "//body//text()[not(ancestor::a[@href] or ancestor::nav or ancestor::footer "
-        "or ancestor::aside or ancestor::button or ancestor::script "
-        "or ancestor::style or ancestor::noscript)][normalize-space()]"
-    )
-    words = unicodedata.normalize("NFC", " ".join(texts)).split()
-    # How many times the length of a short notice the page has, rounded up.
-    size = max(
-        -(-_word_count(words) // _MAX_NOTICE_WORDS),
-        -(-sum(map(len, words)) // _MAX_NOTICE_CHARS),
-    )
-    if size > 2:
-        return None
-    tables, plain_title = _notice_tables(), _folded(title)
-    error = _named_part(plain_title, tables.error_title)
-    if not error and not _named_part(plain_title, tables.consent_title):
+    plain_title = title.translate(_COMPARABLE_CHARACTERS)
+    error = _ERROR_TITLE_RE.fullmatch(plain_title)
+    if not error and not _CONSENT_TITLE_RE.fullmatch(plain_title):
         return None
     if author or published or _signed_or_dated(tree):
         return None
-    text = _folded(_comparable(_MARKDOWN_LINK_PARTS_RE.sub(r"\1", body)))
-    if not error:
-        said = _most_said(text, tables.consent_text)
-        if said < (2 if size < 2 else _LONG_CONSENT_PHRASES):
-            return None
-        held = "a page asking for consent to cookies"
-        return held, (
-            f"archive.is returned an error page instead of an article copy: {held}"
-        )
-    if size > 1:
+    words = _comparable(" ".join(_own_texts(tree))).split()
+    if len(words) > _MAX_NOTICE_WORDS or sum(map(len, words)) > _MAX_NOTICE_CHARS:
         return None
-    # A line that is itself such a title adds nothing to this one.
-    texts = [_folded(_comparable(text)) for text in texts]
-    spare = {
-        word for text in texts if not tables.error_title.fullmatch(text.rstrip("。"))
-        for word in text.split()
-    } - set(_folded(_comparable(title)).split())
+    text = _comparable(_MARKDOWN_LINK_PARTS_RE.sub(r"\1", body))
+    if not error:
+        if sum(phrase in text for phrase in _CONSENT_PHRASES) < 2:
+            return None
+        return _consent_reason()
+    spare = set(words) - set(_comparable(title).split())
+    only_title = (
+        len(spare) <= _MAX_SPARE_WORDS
+        and sum(map(len, spare)) <= _MAX_SPARE_CHARS
+        and len(text.split()) <= _MAX_NOTICE_WORDS
+        and not _PICTURE_MARK_RE.search(body)
+    )
+    if not only_title and not any(phrase in text for phrase in _ERROR_PAGE_PHRASES):
+        return None
+    part = "first" if error["first"] else "last"
+    return _error_reason(title[error.start(part):error.end(part)])
+
+
+def _notice_page_elsewhere(tree, title, body):
+    """The same two descriptions for a page in any known language, or None.
+
+    No trial has met such a page outside English, so more signs spare an
+    article here: see _signed_or_dated_elsewhere(). Below its title the page has
+    to use a phrase of an error page or add nothing. It can also give the
+    error's number in its title and a name for it in the headline, or the other
+    way round. A page that asks for consent has to use two phrases, and four if
+    it is longer than a notice.
+    """
+    # An article's worth of text, or a title longer than a headline, is no
+    # notice's, and most pages end here.
+    if len(title) > _MAX_HEADLINE_CHARS or len(
+        _MARKDOWN_LINK_RE.sub("", body)
+    ) > _SAMPLE_CHARS:
+        return None
+    texts = _own_texts(tree)
+    lengths = _notice_lengths(texts)
+    if lengths > 2:
+        return None
+    tables = _notice_tables()
+    name, site = _named_part(title, tables.error_title)
+    asks_for_consent = not name
+    if asks_for_consent:
+        name, site = _named_part(title, tables.consent_title)
+    if not name or _signed_or_dated_elsewhere(tree, site):
+        return None
+    plain_name = _plain_line(name)
+    # A headline that repeats the title says nothing more than it does.
+    text = " ".join(
+        line for line in map(
+            _plain_line, _MARKDOWN_LINK_PARTS_RE.sub(r"\1", body).split("\n")
+        ) if line != plain_name
+    )
+    if asks_for_consent:
+        needed = 2 if lengths < 2 else _LONG_CONSENT_PHRASES
+        return _consent_reason() if _most_said(text, tables.consent_text) >= needed else None
+    if lengths > 1:
+        return None
+    spare = set(_plain_line(" ".join(texts)).split()) - set(_plain_line(title).split())
     only_title = (
         _word_count(spare) <= _MAX_SPARE_WORDS
         and sum(map(len, spare)) <= _MAX_SPARE_CHARS
@@ -740,19 +864,30 @@ def _notice_page(tree, title, body, author, published):
         and not _PICTURE_MARK_RE.search(body)
     )
     # An article's headline is its title. An error page can have another name for
-    # the error there: "404" in the title and "Page not found" above the text.
-    headlines = [_folded(_comparable(line.text_content())).rstrip("。") for line in _headlines(tree)]
+    # the error there, one of the two with its number: "404" and "Page not found".
     named_twice = any(
-        tables.error_title.fullmatch(headline) and headline != plain_title[slice(*error)]
-        for headline in headlines
+        tables.error_title.fullmatch(line) and line != plain_name
+        and re.search(r"[45]\d\d", line + plain_name)
+        for line in (_plain_line(heading.text_content()) for heading in _headlines(tree, site))
     )
-    if not (
-        only_title or named_twice
-        or _most_said(text, tables.error_text) or _most_said(text, tables.block_text)
-    ):
-        return None
-    # The site's name stays out of the reason: it can be the site's address.
-    name = _as_spelled(title, plain_title, *error)
+    if only_title or named_twice or _most_said(text, tables.error_text):
+        return _error_reason(name)
+    return None
+
+
+def _plain_line(line):
+    """A line of the page or of its Markdown, as a title is compared with it."""
+    return _folded(_comparable(line.lstrip("# "))).rstrip("。")
+
+
+def _consent_reason():
+    held = "a page asking for consent to cookies"
+    return held, f"archive.is returned an error page instead of an article copy: {held}"
+
+
+def _error_reason(name):
+    """The two descriptions of an error page. The site's name stays out of them:
+    it can be the site's address."""
     quoted = textwrap.shorten(name, _MAX_QUOTED_TITLE_CHARS, placeholder="…")
     if quoted == "…":
         # A title without spaces is all one word to textwrap.
@@ -2632,10 +2767,11 @@ def _extract(html, archived_url, requested_url, content_type=None, *, ft_metadat
     # A page read from its publisher had to identify the article already. A page
     # that gave no text or a likely preview is reported as that.
     if body and not (is_ft or preview or wsj_direct or wapo_direct or nyt_direct):
-        notice = _notice_page(
-            tree, page_title, body, _plain(getattr(metadata, "author", None)),
-            _article_published_date(tree, evidence_url, requested_url),
-        )
+        author = _plain(getattr(metadata, "author", None))
+        published = _article_published_date(tree, evidence_url, requested_url)
+        notice = _notice_page(tree, page_title, body, author, published)
+        if not (notice or author or published):
+            notice = _notice_page_elsewhere(tree, page_title, body)
         if notice:
             return {
                 "status": "error_page",

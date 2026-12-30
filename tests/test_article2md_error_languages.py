@@ -4,7 +4,8 @@ Every page, person, paper and place here is made up. Only the phrases the tool
 looks for are such pages' own words. Each language has the four kinds of page
 and a story that carries the same words, and the story has to come through on
 one sign of an article alone: a byline, a date, its length, or a headline that
-goes on.
+goes on. The rules for English wording stand apart, and what they refuse stays
+refused whatever sign of another language the page shows.
 """
 
 import re
@@ -14,6 +15,7 @@ import pytest
 
 import article2md_extract
 import article2md_notices
+from lxml import html as lxml_html
 from test_article2md_check_pages import (
     BANNER, COPY, CODED_COPY, COPY_DATE, SAVED, _failure, _outcome, _page,
     forbid_test_network,
@@ -356,17 +358,6 @@ def test_a_check_page_is_known_in_every_language(words, banner):
 
 
 @EVERY_LANGUAGE
-def test_a_check_s_markup_and_one_phrase_mark_a_check_page(words):
-    sentence = re.split(r"(?<=[.。])", words["check"][1])[0]
-    form = '<form id="challenge-form"></form>'
-
-    assert _failure(_page("news.example.com", f"<p>{sentence}</p>"))["status"] == "ok"
-    assert _failure(
-        _page("news.example.com", f"<p>{sentence}</p>{form}")
-    )["status"] == "human_check"
-
-
-@EVERY_LANGUAGE
 @WHERE
 def test_a_block_page_is_known_in_every_language(words, banner):
     title, text = words["block"]
@@ -526,13 +517,62 @@ MORE_PAGES = {
         "에러 페이지 | 보기신문",
         "<h1>에러</h1><p>방문하시려는 페이지의 주소가 잘못 입력되었거나, 페이지의 주소가 변경 "
         "혹은 삭제되어 찾을 수 없습니다.</p>"),
-    # The time of the visit stands under what the page says.
+    # Titles, sentences and spellings that such pages commonly have.
+    "german-called-up": _page(
+        "Diese Seite wurde nicht gefunden | Bote",
+        "<h1>Ups, da ist etwas schiefgelaufen</h1><p>Die Seite, die Sie aufrufen wollten, ist "
+        "nicht mehr verfügbar oder wurde umbenannt.</p>"),
+    "spanish-moved": _told(
+        "Página no encontrada | Diario",
+        "Lo sentimos, la página a la que intenta acceder no existe o ha cambiado de dirección. "
+        "Puede volver a la portada."),
+    "spanish-not-available": _told(
+        "Error 404 | Diario",
+        "La página no está disponible. Es posible que el enlace esté roto o que la noticia haya "
+        "sido eliminada de nuestro archivo."),
+    "spanish-content": _page(
+        "404 - No encontrado",
+        "<h1>¡Ups!</h1><p>El contenido que buscas no está disponible. Prueba con el buscador o "
+        "visita nuestras secciones principales.</p>"),
+    "portuguese-typed-address": _told(
+        "Página não encontrada | Folha",
+        "O endereço digitado não existe ou a página foi removida. Use a busca do site para achar "
+        "o que procura."),
+    "danish-comma": _told(
+        "Siden findes ikke | Bladet",
+        "Vi kan desværre ikke finde den side, du leder efter. Prøv at søge i stedet, eller gå "
+        "til forsiden."),
+    "korean-not-findable": _told(
+        "찾을 수 없는 페이지입니다 | 보기신문",
+        "요청하신 페이지가 사라졌거나, 잘못된 경로를 이용하셨습니다. 입력하신 주소를 다시 한번 "
+        "확인해 주세요."),
+    "korean-informal": _told(
+        "페이지를 찾을 수 없어요 | 보기신문",
+        "요청하신 페이지가 삭제되었거나 주소가 바뀌었어요. 홈으로 돌아가 다시 찾아 주세요."),
+    # Some sites set their name as an <h1>, with the day's date under it.
+    "german-masthead": _page(
+        "Seite nicht gefunden | Der Bote",
+        "<h1>Der Bote</h1><p>Samstag, 29. August 2026</p><h2>Seite nicht gefunden</h2>"
+        "<p>Die gesuchte Seite wurde verschoben oder gelöscht.</p>"),
+    # The time of the visit stands under what the page says, or above it in UTC.
+    "german-server-time": _page(
+        "403 | Bote",
+        "<h1>Zugriff verweigert</h1><p>Sat, 29 Aug 2026 23:16:57 GMT</p><p>Sie haben keine "
+        "Berechtigung, auf diese Seite zuzugreifen.</p>"),
+    "german-text-size": _page(
+        "Seite nicht gefunden | Bote",
+        "<h1>Seite nicht gefunden</h1><div><span>Text</span> <button>A</button>"
+        "<button>A+</button></div><p>Die gesuchte Seite wurde verschoben oder gelöscht.</p>"),
     "spanish-time": _told(
         "Página no encontrada | Diario", "La página que busca no existe.", "29/08/2026"),
     "chinese-firewall-time": _page(
         "405",
         "<h1>405</h1><p>很抱歉，由于您访问的URL有可能对网站造成安全威胁，您的访问被阻断。</p>"
         "<p>时间：2026-08-29 23:16:57</p>"),
+    "english-second-name": _page(
+        "404 | The Example Post",
+        "<h1>Page not found</h1><p>Our staff has moved many old stories to another part of the "
+        "building, so try the search box above.</p>"),
     "english-block-time": _page(
         "Notice",
         "<h1>Sorry, you have been blocked</h1><p>You are unable to access this site.</p>"
@@ -546,6 +586,92 @@ def test_more_layouts_of_an_error_page_are_known(page):
 
 
 # --- Stories that carry the same words
+
+
+# English notices that show what counts as a sign of an article elsewhere: a date
+# in plain words, a <time>, a label, and a word that opens a byline in another
+# language. Each has the kind of failure it is.
+MESSAGE = "<p>Sorry, the page you requested could not be found. Try the search.</p>"
+CHECK = "<p>Verify you are human by ticking the box.</p><p>Verifying you are human.</p>"
+MASTHEAD = "<h1>The Example Post</h1><div>Saturday, August 29, 2026</div>"
+ENGLISH_NOTICES = {
+    "masthead": (
+        "error_page", f"Page not found | {SITE}", f"{MASTHEAD}<h2>Page not found</h2>{MESSAGE}"),
+    "server-time": (
+        "error_page", "403 Forbidden",
+        "<h1>403 Forbidden</h1><p>Sat, 29 Aug 2026 23:16:57 GMT</p><p>You don't have permission "
+        "to access this resource.</p>"),
+    "text-size": (
+        "error_page", f"Page not found | {SITE}",
+        f"<h1>Page not found</h1><div><span>Text:</span> <button>A</button></div>{MESSAGE}"),
+    "may-1": (
+        "error_page", f"Page not found | {SITE}",
+        "<h1>Page not found</h1><p>You may 1) check the address or 2) search the site.</p>"
+        "<p>The page you requested could not be found.</p>"),
+    "dated-stories-first": (
+        "error_page", f"Page not found | {SITE}",
+        '<h1>Page not found</h1><ul><li>Aug. 20, 2026 <a href="/s/1">The harbour is built</a>'
+        f"</li></ul>{MESSAGE}"),
+    "message-in-parts": (
+        "error_page", f"Page not found | {SITE}",
+        "<h1>Page not found</h1><p>The page <b>you requested</b> could not be found on our site "
+        'today.</p><ul><li>Aug. 20, 2026 <a href="/s/1">The harbour is built</a></li></ul>'),
+    "a-topic": (
+        "error_page", f"Page not found | {SITE}",
+        f'<h1>Page not found</h1>{MESSAGE}<ul><li><a href="/t/2">Di Maria</a></li></ul>'),
+    "check-masthead": ("human_check", SITE, MASTHEAD + CHECK),
+    "check-markup-masthead": (
+        "human_check", f"{SITE} - Are you a robot?",
+        f'{MASTHEAD}<p>Tick the box to go on.</p><form id="captcha-form"></form>'),
+    "check-script-masthead": (
+        "human_check", "news.example.com",
+        f"{MASTHEAD}<p>Please enable JS and disable any ad blocker</p>"),
+    "check-time": (
+        "human_check", "Just a moment...",
+        '<h1>news.example.com</h1><time datetime="2026-08-29T23:16:57Z">29 Aug</time>' + CHECK),
+    "check-signed": (
+        "human_check", "One more step",
+        f"<article><h1>One more step</h1>{CHECK}<p>By Example Shield</p></article>"),
+    "block-signed": (
+        "error_page", "Attention Required!",
+        "<article><h1>Attention Required!</h1><p>By Example Shield</p><p>Sorry, you have been "
+        "blocked.</p><p>You are unable to access this site.</p></article>"),
+    "check-topic": (
+        "human_check", SITE, f'<h1>{SITE}</h1><a href="/t/2">Di Maria</a>{CHECK}'),
+    "block-masthead": (
+        "error_page", SITE,
+        f"{MASTHEAD}<p>Sorry, you have been blocked.</p><p>You are unable to access this site.</p>"),
+    # Without spaces the sentence is one word to the rule for English titles.
+    "japanese-text": (
+        "error_page", "404 | 例日新聞", "<h1>404</h1><p>記事はもう読めません。</p>"),
+}
+
+
+@pytest.mark.parametrize(
+    "status, title, content", ENGLISH_NOTICES.values(), ids=ENGLISH_NOTICES.keys()
+)
+@WHERE
+def test_no_sign_of_another_language_spares_an_english_notice(status, title, content, banner):
+    assert _outcome(_page(title, content, banner))[0] == status
+
+
+QUOTES = (
+    "<p>“Verify you are human,” says the screen. “Checking your browser,” it adds. Another reads "
+    "“Sorry, you have been blocked”, and under it “You are unable to access this site.”</p>"
+)
+
+
+def _desk_story(sentences):
+    told = "<p>The clerk of the invented town reads one more letter aloud and files it.</p>"
+    return _page(
+        f"A Day at the Desk | {SITE}",
+        f"<article><h1>A Day at the Desk</h1>{QUOTES}{told * sentences}</article>",
+    )
+
+
+def test_a_story_longer_than_two_notices_can_quote_a_check_page_and_a_block_page():
+    assert _outcome(_desk_story(24)) == ("ok", None)
+    assert _outcome(_desk_story(5))[0] == "human_check"
 
 
 FORM = '<form class="g-recaptcha"></form>'
@@ -636,7 +762,146 @@ CLOSE_STORIES = {
     "korean-form": _told(
         "연결 보안 | 보기신문",
         "전문가는 연결 보안을 강화해야 한다고 말했다. 가상의 도시가 새 망을 연다.", more=FORM),
+    # Plain speech under a headline that is also an error page's title.
+    "german-trails": _told(
+        "Zugang verboten | Bote",
+        "Zwei Wege am erfundenen See sind nach dem Sturm nicht mehr sicher. Sie wurden gesperrt, "
+        "wie die Gemeinde am Abend mitteilte."),
+    "german-dig": _told(
+        "Nicht gefunden | Bote",
+        "Drei Tage lang gruben die Forscher im erfundenen Tal. An dieser Stelle wurde nichts "
+        "gefunden, nun ziehen sie weiter nach Norden."),
+    "german-outage": _told(
+        "Server nicht erreichbar | Bote",
+        "Der Server ist vorübergehend abgeschaltet, teilte die erfundene Stadt mit. Anträge "
+        "nimmt sie bis Freitag nur auf Papier an."),
+    "german-shop": _told(
+        "Artikel nicht verfügbar | Bote",
+        "In drei von vier Läden fehlte der gesuchte Artikel, ergab ein Test der erfundenen "
+        "Verbraucherzentrale."),
+    "german-blocked": _told(
+        "Zugriff verweigert | Bote",
+        "„Warum wurde ich blockiert?“, fragt die erfundene Kundin seit Wochen. Eine Antwort bekam "
+        "sie von dem Netzwerk bis heute nicht."),
+    "french-guard": _told(
+        "Accès interdit | Matin",
+        "« Vous n’êtes pas autorisé à entrer », répète le gardien du musée imaginaire. Les "
+        "visiteurs avaient acheté leurs billets en juin."),
+    "french-search": _told(
+        "Introuvable | Matin",
+        "Rien n’a été trouvé à cette adresse, a dit la police de la ville imaginaire. Les "
+        "recherches reprennent demain au bord du lac."),
+    "french-outage": _told(
+        "Service indisponible | Matin",
+        "Le serveur est temporairement à l’arrêt, a indiqué la mairie de la ville imaginaire. "
+        "Les demandes se font sur papier."),
+    "spanish-search": _told(
+        "No encontrado | Diario",
+        "La policía no ha encontrado nada en esta ubicación, dijo el portavoz inventado. La "
+        "búsqueda del barco sigue el lunes."),
+    "spanish-appeal": _told(
+        "Acceso denegado | Diario",
+        "El tribunal inventado rechazó el recurso solicitado por los vecinos, que querían una "
+        "página que busca explicar el plan."),
+    "portuguese-search": _told(
+        "Não encontrado | Diário",
+        "Parece que nada foi encontrado nas buscas de ontem, disse a polícia da cidade "
+        "inventada, que volta ao lago na segunda."),
+    "italian-guard": _told(
+        "Accesso negato | Mattino",
+        "«Non hai il permesso», le ha detto la guardia del museo inventato. La visitatrice aveva "
+        "comprato il biglietto due mesi fa."),
+    "dutch-search": _told(
+        "Niet gevonden | Krant",
+        "Er is niets gevonden op deze plek, zei de verzonnen politie. De zoektocht naar de boot "
+        "gaat maandag verder bij het meer."),
+    "norwegian-since": _told(
+        "Ingen tilgang | Avisen",
+        "Avtalen som ble inngått for ti år siden er ikke lenger gyldig, sa den oppdiktede "
+        "ordføreren til de frammøtte på torget."),
+    "polish-party": _told(
+        "Odmowa dostępu | Poranek",
+        "Sąd uznał, że strona mogła zostać wprowadzona w błąd, i odesłał sprawę zmyślonego muzeum "
+        "do urzędu."),
+    "polish-guard": _told(
+        "Odmowa dostępu | Poranek",
+        "„Nie masz uprawnień”, usłyszała od strażnika zmyślonego muzeum. Bilet kupiła dwa miesiące "
+        "wcześniej i czekała przed bramą."),
+    "russian-guard": _told(
+        "Доступ запрещён | Вестник",
+        "«У вас нет прав», — сказал охранник вымышленного музея. Посетители купили билеты ещё "
+        "в июне и ждали у ворот два часа."),
+    "russian-courier": _told(
+        "Ошибка | Вестник",
+        "Ошибка в адресе стоила курьеру вымышленной службы целого дня: посылку ждали на другом "
+        "конце города."),
+    "turkish-signs": _told(
+        "Erişim engellendi | Posta",
+        "Uydurma kentte eski levhalar taşınmış veya kaldırılmış, köprüye giden yol da iki gündür "
+        "kapalı tutuluyor."),
+    "japanese-bridge": _told(
+        "アクセス禁止 | 例日新聞",
+        "架空の島へ続く橋は、嵐のあと通行止めになった。島の宿の予約サイトも市の判断で"
+        "ブロックされました。住民は船で行き来している。"),
+    "japanese-intruder": _told(
+        "アクセス禁止 | 例日新聞",
+        "架空の市の倉庫に不正にアクセスしようとしている人物がいると通報があり、市が指定した記事や"
+        "記録が移動または削除された疑いも出ている。"),
+    "simplified-chinese-parcel": _told(
+        "禁止访问 | 样例网",
+        "快递员在虚构城市的门口核对地址是否正确，保安只说“你没有权限，你要找的人不在”，他等了"
+        "两个小时才离开。"),
+    "traditional-chinese-guard": _told(
+        "禁止存取 | 樣例網",
+        "「你沒有權限」，虛構博物館的警衛對她說。她兩個月前就買了票，在門口等了兩個小時，"
+        "最後只好離開。"),
+    "korean-road": _told(
+        "접근 금지 | 보기신문",
+        "산사태로 가상의 마을 입구 도로가 차단되었습니다. 주민 서른 명은 학교 강당으로 옮겨 밤을 "
+        "보냈습니다."),
+    "korean-records": _told(
+        "접근 금지 | 보기신문",
+        "가상의 시청 기록이 변경 또는 삭제된 정황이 나왔다. 자료실은 일시적으로 이용할 수 없고, "
+        "조사는 다음 주에 끝난다."),
+    # Two names without a number are two headlines.
+    "german-two-names": _page(
+        "Zugang verboten | Bote",
+        "<h1>Nicht gefunden</h1><p>Drei Tage lang suchten die Leute der erfundenen Stadt nach dem "
+        "Schlüssel zum alten Turm.</p>"),
+    # A headline that an error page also uses as a sentence.
+    "danish-headline": _told(
+        "Siden findes ikke | Bladet",
+        "Den opdigtede forfatter skrev om et leksikon, hvor et helt blad mangler, og ingen har "
+        "opdaget det i hundrede år."),
+    "french-headline": _told(
+        "Cette page n’existe plus | Matin",
+        "Le musée imaginaire montre des sites disparus, dont le premier journal en ligne de la "
+        "ville, fermé il y a vingt ans."),
+    # Blocked sites and hacked companies, as the news tells of them.
+    "korean-hack": _told(
+        "통신사 해킹 | 보기신문",
+        "회사는 비정상적인 접근이 감지됐고 공격자가 사용자의 IP 주소를 노렸다고 밝혔다. 시의회는 "
+        "다음 달 대책을 논의한다."),
+    "japanese-censorship": _told(
+        "架空の国、交流サイトを遮断 | 例日新聞",
+        "多くのサービスが政府の指示でブロックされました。専門家は、あなたのIPアドレスから国が"
+        "分かると説明する。議会では野党が説明を求めた。"),
+    "simplified-chinese-shop": _told(
+        "网店为何被误判 | 样例网",
+        "虚构城市的店主只看到一行字：“您的访问过于频繁。”客服告诉他，系统会记录您的IP地址，并按"
+        "次数自动判断。"),
     # Signed or dated in other ways, and quoting the page.
+    "japanese-portal-date": _told(
+        "アクセス禁止 | 例日新聞", "8/20(木) 15:30配信",
+        "「お探しのページ」という展覧会が架空の市で開かれている。"),
+    "german-no-heading": _page(
+        "Zugriff verweigert | Bote",
+        "<div>Zugriff verweigert</div><div>Von Anna Beispiel</div>"
+        "<p>„Die gesuchte Seite“, steht auf dem Schild vor dem Amt.</p>"),
+    "german-masthead-byline": _page(
+        "Zugriff verweigert | Bote",
+        "<h1>Bote</h1><p>Samstag, 29. August 2026</p><h2>Zugriff verweigert</h2>"
+        "<p>20. August 2026</p><p>„Die gesuchte Seite“, steht auf dem Schild vor dem Amt.</p>"),
     "german-subheading": _told(
         "404 | Bote", "Eine Ausstellung zeigt verlorene Seiten",
         "Von Anna Beispiel und Max Muster", "„Die gesuchte Seite“, steht da."),
@@ -647,9 +912,13 @@ CLOSE_STORIES = {
         "404 | Mattino", '<span>di</span> <a href="/by/one">Anna Esempio</a>',
         "«La pagina che cerchi» è il titolo della mostra."),
     "japanese-label": _told(
-        "404 | 例日新聞", "文・山田例子", "「お探しのページ」という展覧会が開かれている。"),
+        "アクセス禁止 | 例日新聞", "文・山田例子",
+        "「お探しのページ」という展覧会が開かれている。"),
+    "simplified-chinese-label": _told(
+        "禁止访问 | 样例网", "<span>作者</span> <span>王小例</span>",
+        "“您访问的页面”是虚构城市一个展览的名字。"),
     "korean-linked-reporter": _told(
-        "404 | 보기신문", '<a href="/by/one">홍길동 기자</a>',
+        "접근 금지 | 보기신문", '<a href="/by/one">홍길동 기자</a>',
         "‘요청하신 페이지’라는 제목의 전시가 열린다."),
 }
 
@@ -657,6 +926,20 @@ CLOSE_STORIES = {
 @pytest.mark.parametrize("page", CLOSE_STORIES.values(), ids=CLOSE_STORIES.keys())
 def test_a_story_in_words_close_to_a_notice_s_comes_through(page):
     assert _outcome(page) == ("ok", None)
+
+
+@pytest.mark.parametrize("name, value", [
+    ("author", "Anna Beispiel"), ("article:published_time", "2026-08-20T15:30:00Z"),
+])
+def test_an_author_or_a_date_in_the_page_s_details_is_enough(name, value):
+    page = _page(
+        "Zugriff verweigert | Bote",
+        "<article><h1>Zugriff verweigert</h1><p>„Die gesuchte Seite“, steht auf dem Schild vor dem "
+        "erfundenen Amt.</p></article>", "")
+    details = f'<meta property="{name}" name="{name}" content="{value}"></head>'.encode()
+
+    assert _outcome(page)[0] == "error_page"
+    assert _outcome(page.replace(b"</head>", details)) == ("ok", None)
 
 
 def _quotes(words):
@@ -702,7 +985,9 @@ def test_a_headline_that_goes_on_is_never_a_notice_s_title(words):
 @EVERY_LANGUAGE
 def test_a_story_with_none_of_the_wording_comes_through(words):
     """Unsigned, undated, and one sentence long, under a notice's own title."""
-    for headline in (words["name"], "404", words["consent"][0], words["check"][0]):
+    # The rule for English titles takes a sentence without spaces for one word.
+    number = ["404"] if " " in words["story"] else []
+    for headline in (words["name"], *number, words["consent"][0], words["check"][0]):
         page = _page(
             f"{headline} | {SITE}",
             f"<article><h1>{headline}</h1><p>{words['story']}</p></article>",
@@ -729,10 +1014,49 @@ def test_one_phrase_of_a_check_page_or_a_block_page_is_not_enough(words):
         assert _outcome(page) == ("ok", None), kind
 
 
+@EVERY_LANGUAGE
+def test_a_check_in_a_comment_form_is_not_a_check_page(words):
+    sentence = re.split(r"(?<=[.。])", words["check"][1])[0]
+    page = _page(
+        "A Story", f"<h1>A Story</h1><p>{words['story']}</p>"
+        f'<form class="g-recaptcha"><p>{sentence}</p></form>')
+
+    assert _outcome(page) == ("ok", None)
+
+
+@EVERY_LANGUAGE
+def test_a_story_longer_than_a_notice_can_quote_every_phrase(words):
+    """No byline and no date, at a third of what the rule for English allows."""
+    story = f"<p>{words['story']}</p>" * (12 if " " in words["story"] else 8)
+    page = _page("A Story", f"<h1>A Story</h1>{_quotes(words)}{story}")
+
+    assert len(re.sub("<[^>]+>", "", page.decode())) < 4096 / 2
+    assert _outcome(page) == ("ok", None)
+
+
+def test_phrases_of_two_languages_do_not_add_up():
+    page = _page(
+        "news.example.com",
+        "<h1>news.example.com</h1><p>Bestätigen Sie, dass Sie ein Mensch sind.</p>"
+        "<p>Vérifiez que vous êtes humain.</p>")
+
+    assert _outcome(page) == ("ok", None)
+
+
 def test_a_waiting_page_s_title_needs_the_company_s_name():
     page = _page("Un momento…", "<h1>Un momento</h1><p>Una historia breve de un pueblo.</p>")
 
     assert _outcome(page) == ("ok", None)
+
+
+@pytest.mark.parametrize("dots, status", [("", "ok"), ("…", "human_check"), ("...", "human_check")])
+def test_a_waiting_page_s_title_ends_in_three_dots(dots, status):
+    page = _page(
+        f"Just a moment{dots}",
+        "<h1>Just a moment</h1><p>The mayor of the invented town waited an hour for a page that "
+        "Cloudflare held back.</p>")
+
+    assert _outcome(page)[0] == status
 
 
 # --- Spelling
@@ -783,7 +1107,8 @@ def test_a_byline_and_a_date_are_known_in_any_spelling():
         unicodedata.normalize("NFD", "Par Édith Exemple"), "Par \u200eAnne Exemple",
         "DI ANNA ESEMPIO", "Von <b>Anna Beispiel</b>", "20.08.2026", "20/08/2026", "2026-08-20",
         _wide("2026") + "年" + _wide("8") + "月" + _wide("20") + "日", "1er août 2026",
-        "20 AĞUSTOS 2026", "20 АВГУСТА 2026", "Aug. 20, 2026",
+        "20 AĞUSTOS 2026", "20 АВГУСТА 2026", "Aug. 20, 2026", "8/20(木) 15:30",
+        "Autor <b>Anna Beispiel</b>", "20.08.2026 15:30",
     ):
         page = _page(
             f"Seite nicht gefunden | {SITE}",
@@ -813,6 +1138,45 @@ def test_what_an_error_page_shows_besides_is_no_byline_and_no_date(extra):
     )
 
     assert _outcome(page)[0] == "error_page"
+
+
+@pytest.mark.parametrize("extra", [
+    '<p><a href="/s/4">20.08.2026 Der Hafen wird gebaut</a></p>',
+    "<p>Unsere Leute haben im ganzen Haus und im Hafen gesucht und dann noch einmal im alten "
+    "Archiv, zuletzt am 20. August 2026.</p>",
+    "<p>Unsere Leute haben im ganzen Haus und im Hafen gesucht und dann noch einmal im alten "
+    "Archiv nebenan, mit 記者 Beispiel.</p>",
+    "<p>Text</p>", "<p>Sat, 29 Aug 2026 23:16:57 GMT</p>", "<p>Stand: Aug 29, 2026 23:16 UTC</p>",
+    "<p>29.08.2026 23:16 UTC</p>", "<p>2026-08-29T23:16:57Z</p>",
+    "<noscript>Von Anna Beispiel</noscript>",
+], ids=["a-dated-link", "a-late-date", "a-late-reporter", "a-button-s-label", "a-server-s-time",
+        "months-first", "in-numbers", "year-first", "text-that-is-not-shown"])
+def test_nor_does_what_stands_before_the_message(extra):
+    page = _page(
+        f"Seite nicht gefunden | {SITE}",
+        f"<h1>Seite nicht gefunden</h1>{extra}<p>{PAGES['german']['error']}</p>",
+    )
+
+    assert _outcome(page)[0] == "error_page"
+
+
+def test_only_the_first_of_the_lower_headings_is_a_headline():
+    page = _page(
+        f"Seite nicht gefunden | {SITE}",
+        f"<h2>Seite nicht gefunden</h2><p>{PAGES['german']['error']}</p>"
+        + f"<p>{PAGES['german']['story']}</p>" * 7
+        + "<h2>Aus dem Rat</h2><p>20. August 2026</p>",
+    )
+
+    assert _outcome(page)[0] == "error_page"
+
+
+def test_a_long_name_beside_the_error_is_a_headline():
+    headline = "Wie eine kleine Stadt in einem erfundenen Land ihre eigene Seite verlor"
+    page = _page(
+        f"Fehler 404 - {headline}", f"<h1>404</h1><p>{PAGES['german']['error']}</p>")
+
+    assert _outcome(page) == ("ok", None)
 
 
 def test_cloudflare_s_own_time_does_not_date_its_error_page():
@@ -872,6 +1236,29 @@ def test_a_long_request_for_consent_needs_more_of_its_phrases(language):
         _page(title, f"<h1>{title}</h1><p>{sentences[1]}</p>{filler}")
     ) == ("ok", None)
     assert _outcome(_page(title, f"<h1>{title}</h1>{full}{filler * 3}")) == ("ok", None)
+
+
+# --- Pages that cost time
+
+
+def test_no_page_is_looked_at_below_every_one_of_many_headings():
+    tree = lxml_html.fromstring("<body>" + "<h1>a b</h1>" * 400 + "</body>")
+
+    assert len(article2md_extract._headlines(tree, "")) == 5
+
+
+@pytest.mark.parametrize("title", [
+    f"Seite nicht gefunden | {SITE}", "Seite nicht gefunden" + "\u0301" * 4000,
+], ids=["long-text", "long-title"])
+def test_a_page_too_long_to_be_a_notice_is_not_searched(title, monkeypatch):
+    def unwanted(*args):
+        raise AssertionError("the search costs time on every article")
+
+    monkeypatch.setattr(article2md_extract, "_notice_tables", unwanted)
+    monkeypatch.setattr(article2md_extract, "_own_texts", unwanted)
+    body = f"{PAGES['german']['story']}\n\n" * (70 if len(title) < 100 else 1)
+
+    assert article2md_extract._notice_page_elsewhere(None, title, body) is None
 
 
 # --- The reason and the tables
