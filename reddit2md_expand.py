@@ -16,7 +16,14 @@ from reddit2md_coverage import (
     _log,
     _report,
 )
-from reddit2md_page_js import _COUNT_JS, _EXPAND_JS, _PROGRESS_JS, _SCROLL_JS
+from reddit2md_listing import _comment_in
+from reddit2md_page_js import (
+    _COUNT_JS,
+    _EXPAND_JS,
+    _NAMES_JS,
+    _PROGRESS_JS,
+    _SCROLL_JS,
+)
 from reddit2md_time import _ask, _soft_ms
 
 
@@ -115,6 +122,13 @@ class ExpansionPasses:
                 await _ask(page, state, _SCROLL_JS)
             except PWError:
                 pass  # scrolling is best-effort; keep going
+            if not light and not cycle and _comment_in(state.get("landed_on")):
+                # What a comment's own page shows by itself. After the first
+                # click it can hold comments that only the click brought.
+                try:
+                    state["shown_at_first"] = set(await _ask(page, state, _NAMES_JS))
+                except PWError:
+                    pass
 
             clicked = 0
             if deep or wide:

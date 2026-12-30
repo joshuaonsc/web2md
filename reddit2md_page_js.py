@@ -598,6 +598,12 @@ async () => {
 }
 """
 
+# Which comments are on the page, by their ids.
+_NAMES_JS = """
+() => Array.from(document.querySelectorAll("shreddit-comment"),
+                 (el) => (el.getAttribute("thingid") || "").toLowerCase())
+"""
+
 _COUNT_JS = "() => document.querySelectorAll('shreddit-comment').length"
 
 # What the page itself says about how far it has got: the comments Reddit
