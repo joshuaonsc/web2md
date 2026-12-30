@@ -340,10 +340,14 @@ def test_a_paragraph_with_another_style_counts_where_one_like_it_came_through():
     assert not _left_alone(_page("".join([parts[0], wide(3, PROSE[5]), *parts[1:]])))
 
 
-def test_a_sentence_above_the_first_section_is_counted():
-    page = f"<main>{TITLE}{_paragraph(TIMED)}<h2>The Harbour</h2>{_around_it('')}</main>"
+def test_a_line_above_a_heading_of_the_story_is_the_site_s():
+    # Here the first heading is the site's name and the second the story's title.
+    page = f"<h1>The Tide</h1>{_paragraph(TIMED)}<h2>A Story</h2>{_around_it('')}"
 
-    assert len(_missing(_result(page))) == 1
+    assert _left_alone(page)
+    assert not _left_alone(page.replace(_paragraph(TIMED), "").replace(
+        "</h2>", f"</h2>{_paragraph(TIMED)}"
+    ))
 
 
 def test_notices_beside_the_story_do_not_widen_it():
@@ -472,10 +476,24 @@ def test_one_line_of_a_box_with_a_style_does_not_make_it_the_story_s(line):
     'Not a member? <a href="#">Join</a> or <a href="#">log in</a>.',
     'Have a tip? <a href="https://tips.news.example.com/">Tell us</a> or <a href="/call">call</a>.',
     'In <a href="/boats">Boats</a>, <a href="/piers">Piers</a>, <a href="/town">Town</a>.',
-], ids=["read-on", "not-a-member", "a-tip", "sections"])
+    'Find us on <a href="https://www.facebook.com/tide">Facebook</a> and '
+    '<a href="https://twitter.com/tide">Twitter</a>.',
+    'Siga-nos no <a href="https://www.facebook.com/tide">Facebook</a> e no '
+    '<a href="https://www.instagram.com/tide">Instagram</a>.',
+    'Write to <a href="mailto:jo@example.com">Jo Poe</a> or <a href="/call">call</a>.',
+], ids=["read-on", "not-a-member", "a-tip", "sections", "sharing", "siga-nos", "mail"])
 @pytest.mark.parametrize("layout", [_paragraph, _wrapped], ids=["paragraph", "wrapped"])
-def test_a_closing_line_with_links_to_the_site_alone_is_no_part_of_the_story(layout, line):
+def test_a_line_with_links_to_no_other_site_opens_or_closes_no_story(layout, line):
     assert _left_alone(_page(_around_it("", layout) + layout(line)))
+    assert _left_alone(_page(layout(line) + _around_it("", layout)))
+
+
+@pytest.mark.parametrize("tag", ["noindex", "amp-ad", "newsletter-form", "fieldset"])
+def test_a_box_with_a_tag_of_another_kind_is_no_part_of_the_story(tag):
+    box = f"<{tag}><p>{TIMED}</p></{tag}>"
+
+    assert _left_alone(_page(_around_it(box)))
+    assert not _left_alone(_page(_around_it(box.replace(tag, "div"))))
 
 
 @pytest.mark.parametrize("words", [TIMED, f"<i>{TIMED}</i>"], ids=["loose", "italic"])
@@ -727,6 +745,7 @@ LONG = {
     "times-in-one-block": "".join(
         f"Boat {n} left at <time>{n} p.m.</time><br><time>Pier {n}</time><br>" for n in range(800)
     ),
+    "a-row-of-numbers": "<pre>Cod..... " + "861 866 216 393 " * 8 + "tons</pre>",
     "elements-like-the-holder": '</div><div class="story"><b>x</b></div>' * 3000,
 }
 

@@ -234,10 +234,11 @@ _UNSEEN_RE = re.compile(
 )
 # The end of a sentence, or of the words that lead into a quotation or a list.
 # A footnote mark or an end sign may follow a full stop, except after a digit,
-# where it would be the rest of a number.
+# where it would be the rest of a number. The digits are taken one at a time: in
+# groups, a row of numbers could be split in more ways than there is time to try.
 _SENTENCE_END_RE = re.compile(
     r"[.!?…:][\"'”’)\]]*$|"
-    r"(?<!\d)[.!?…][\"'”’)\]]*(?:\s*(?:\[?\d{1,3}\]?|[*†‡■♦]))+$"
+    r"(?<!\d)[.!?…][\"'”’)\]]*(?:\s*(?:\[?\d\]?|[*†‡■♦]))+$"
 )
 # What stands between the names in a row of links or a byline.
 _JOINING_WORDS_RE = re.compile(r"(?:[\W_]|\b(?:and|by|or)\b)*", re.IGNORECASE)
@@ -2778,9 +2779,13 @@ def _holds_one_line(box, lines, place):
 
 
 def _is_a_plain_box(box, lines, place):
-    """Whether a box without a name or a style holds this line and nothing else."""
+    """Whether a box without a name or a style holds this line and nothing else.
+
+    A tag of a site's own, as <newsletter-form>, or one like <noindex> is a name.
+    """
     return (
-        _holds_one_line(box, lines, place)
+        box.tag in {"blockquote", "div", "p", "section"}
+        and _holds_one_line(box, lines, place)
         and not any(element.get(name) for element in box.iter("blockquote", "div", "p", "section")
                     for name in ("class", "id", "style"))
         and next(box.iter("button", "iframe", "img", "input", "svg", "video"), None) is None
@@ -2813,11 +2818,11 @@ def _words_after_rules(holder):
 
 
 def _leads_nowhere_else(line, site):
-    """Whether a line has links and all lead to the site itself, as in "Log in or join."."""
-    targets = [_link_target(link, f"https://{site}/") for link in line.links]
-    return bool(targets) and all(
-        target is None or _on_site(target, site) for target in targets
-    )
+    """Whether a line has links and none leads to another site, as in "Log in or join.".
+
+    A sharing service and a mail address are none, as in "Find us on Facebook.".
+    """
+    return bool(line.links) and not any(_leads_away(link, site) for link in line.links)
 
 
 def _lost_passages(story, whole, site):
@@ -2828,8 +2833,8 @@ def _lost_passages(story, whole, site):
     words, stand in a plain box of its own or be an item in a list of sentences.
     Before the first and after the last, where a site sets what is no part of
     the story, only the passages that follow on without another line between
-    them count. After the last, a rule ends the story, and so does a line whose
-    links all lead to the site itself.
+    them count. There, a line whose links lead to no other site is the site's
+    own, and after the last passage a rule ends the story.
     """
     lines, holder = story.lines, story.holder
     unseen = _partly_unseen(holder)
@@ -2872,9 +2877,9 @@ def _lost_passages(story, whole, site):
 
     lost = [place for place in story.text[first:last] if is_lost(place, between=True)]
     for place in reversed(story.text[:first]):
-        if is_lost(place):
+        if is_lost(place) and not _leads_nowhere_else(lines[place], site):
             lost.append(place)
-        elif place not in came and not re.fullmatch(r"h[2-6]", lines[place].block.tag):
+        elif place not in came:
             break
     for place in story.text[last + 1:]:
         if is_lost(place) and not opens_after_a_rule(place) and not (

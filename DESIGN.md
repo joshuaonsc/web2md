@@ -567,10 +567,11 @@ A missing passage counts there if it stands in the same kind of box as the
 others. Between two of them it also counts as loose words, in a plain box of
 its own or in a list of sentences. Above the first passage and below the last a
 site sets things of its own, so a missing passage counts there only where it
-follows on from the others. Below the last, any other line ends the search, a
-heading too, and a closing section that loses its only sentence is not noted. A
-rule (`<hr>`) ends the search there, and so does a line whose links all lead to
-the site itself, as an invitation to sign in has them.
+follows on from the others. Any other line ends the search, a heading too, so
+an opening or a closing section that loses its only sentence is not noted. A
+line whose links lead to no other site ends it as well, as an invitation to
+sign in has them; a link to a sharing service counts as one of the site's own.
+Below the last passage a rule (`<hr>`) also ends the search.
 
 The page is left alone when fewer than three passages came through, and when
 the passages look like posts or like several stories. A thread or a front page
