@@ -1884,7 +1884,7 @@ def _opens_with_an_author(line, site):
     if not line.links:
         return False
     first = line.links[0]
-    address = urljoin(f"https://{site}/", first.get("href") or "")
+    address = _link_target(first, f"https://{site}/")
     return line.words.startswith(" ".join(first.text_content().split())) and (
         _is_author_link(first)
         or bool(_on_site(address, site) and _AUTHOR_PAGE_RE.search(address))
