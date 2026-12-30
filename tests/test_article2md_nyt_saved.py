@@ -84,6 +84,27 @@ def test_saved_page_formatting_keeps_metadata_paragraphs_and_figure_in_order():
     assert "The future bridge." in body and "Example credit." in body
 
 
+def test_matching_structured_article_can_supply_publication_date_without_meta_date():
+    page = saved_page().replace(
+        b'<meta property="article:published_time" content="2026-12-17T12:00:00Z">',
+        b"",
+    )
+    tree = html.fromstring(page)
+    assert extract._article_published_date(tree, URL, URL) == "2026-12-17"
+
+
+def test_conflicting_structured_article_cannot_supply_publication_date():
+    page = saved_page().replace(
+        b'<meta property="article:published_time" content="2026-12-17T12:00:00Z">',
+        b"",
+    ).replace(
+        f'"url": "{URL}"'.encode(),
+        b'"url": "https://www.nytimes.com/2026/12/17/business/another-story.html"',
+    )
+    tree = html.fromstring(page)
+    assert extract._article_published_date(tree, URL, URL) is None
+
+
 def test_author_initial_keeps_its_period_in_verified_publisher_metadata():
     page = saved_page().replace(b"Jane Sample", b"A. Writer")
     result = extract._extract(page, URL, URL, "text/html; charset=utf-8")

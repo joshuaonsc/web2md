@@ -958,15 +958,25 @@ def _article_published_date(tree, archived_url=None, requested_url=None):
                 element.get("content") or element.get("datetime")
                 or " ".join(element.itertext())
             )
-    for script in tree.xpath(
-        "//script[translate(@type, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
-        "'abcdefghijklmnopqrstuvwxyz')='application/ld+json']"
-    ):
-        try:
-            data = json.loads(script.text or "")
-        except (TypeError, ValueError):
-            continue
-        candidates.extend(_json_ld_publication_dates(data))
+    if _host(requested_url) == "nytimes.com":
+        # A saved page can carry JSON-LD for related stories as well as the
+        # article being read. Use a Times date only when its Article node
+        # identifies the requested page, as with the paid marker and byline.
+        candidates.extend(
+            node["datePublished"]
+            for node in _structured_articles(tree, requested_url)
+            if node.get("datePublished")
+        )
+    else:
+        for script in tree.xpath(
+            "//script[translate(@type, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
+            "'abcdefghijklmnopqrstuvwxyz')='application/ld+json']"
+        ):
+            try:
+                data = json.loads(script.text or "")
+            except (TypeError, ValueError):
+                continue
+            candidates.extend(_json_ld_publication_dates(data))
     published = next(
         (normalised for candidate in candidates
          if not (saved_at and re.sub(r"\D", "", str(candidate))[:14] == saved_at)
