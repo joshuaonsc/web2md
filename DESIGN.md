@@ -1250,12 +1250,15 @@ Commits: [`524f4fe`][524f4fe],
 
 ### 5.27 A New York Times BPC path can render the publisher page
 
-BPC's NYT rule uses a Googlebot user agent, allows cookies and blocks the
-publisher's metering scripts. The source applies those browser settings in a
-fresh headless Chromium context. It does not load the extension or the
-reader's browser profile. Browser requests stay on NYT first-party hosts; the
-metering requests in BPC's rule are blocked. The source is selected as
-`nyt_bpc` and does not switch to the archive on failure.
+The local BPC 4.5.1.5 rule allows cookies, sends the custom
+`Google-InspectionTool/1.0` request user agent on non-static requests and
+blocks the publisher's metering requests. BPC changes the HTTP request header
+while the browser retains its ordinary JavaScript identity. The source uses
+Chromium's desktop Chrome user agent and matching client hints for requests
+and page JavaScript, and blocks selected metering requests from the BPC rule.
+It does not apply BPC's current request-only user agent, load the extension or
+use the reader's browser profile. The source is selected as `nyt_bpc` and does
+not switch to the archive on failure.
 
 Two saved pages supplied by the reader identify the same article, headline,
 author and publication date. The BPC-rendered page has 37 article-body
@@ -1273,11 +1276,14 @@ This establishes a useful distinction for one article. Shared extraction
 verified the headline, author and date and retained the article-body image
 links and both captions. It does not establish that a fresh automated
 Chromium session can reproduce the BPC-rendered page or that every full page
-lacks this marker. The current environment could not resolve NYT for a live
-render attempt; an earlier direct request encountered a bot check. Keep the
-pull request in draft until a live browser returns the full example and rejects
-the preview. Offline tests use invented article text with the observed NYT
-markup.
+lacks this marker. A later live MCP request reached NYT but got a 403 response
+with a DataDome server header and a JavaScript challenge message. The reader
+confirmed the same article opens in a browser with BPC enabled. The 403 does
+not identify which request or browser attributes DataDome evaluated, and it
+does not establish whether changing any one attribute would affect the
+response. The source has not been shown to reproduce the full article or
+distinguish every preview. Offline tests use invented article text with the
+observed NYT markup.
 
 ## 6. Testing
 
