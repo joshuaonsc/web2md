@@ -643,8 +643,18 @@ no scheme. Each such link is now given its destination, with `http://` put
 back where the archive left it out.
 
 There is no completeness phrase (5.1). The program that picks the main text out
-of a page cannot say what text it left behind, and the reading model is told
-not to call an article complete.
+of a page does not say what text it left behind, so the sentences of the page's
+`<article>` are looked up in the text it gave. The Retrieval Notes count the
+passages that are missing or cut and give the opening words of up to three. The
+lookup passes over headings, labels, lines of nothing but links, lines that
+are partly hidden from view and whatever the site sets beside or after the
+story, because a warning on a good page would teach the reader to ignore it.
+After the last passage that came through, it stops where the page leaves the
+box that holds the story; a second column built like the first still belongs to
+it. A page without an `<article>` is not checked, nor is one whose `<article>`
+is a reader's comment or a card for another story, and a Post page read directly
+has a stricter check of its own (5.26). The reading model is still told not to
+call an article complete.
 
 Commits: [`b6e7614`][b6e7614], [`613e2e1`][613e2e1], [`5cbe042`][5cbe042].
 
@@ -692,6 +702,28 @@ supporting content (`role="complementary"`) is taken out before extraction, as
 an `<aside>` is. The Retrieval Notes name what went from the end. A label
 beside the headline that only says how long the article takes to read or to
 hear ("9 min", "Listen · 9:36 min") is taken out of the opening of the text.
+
+Trafilatura also drops text. It takes a short block that is mostly links for a
+menu. On a page built of `<div>`s that block can be a sentence that names two
+people with a link on each, or the whole column the sentence stands in, and a
+plain list of links went the same way. A link in a sentence, and a link in a
+list whose links mostly lead to other sites, is now written as its words
+between two signs with a number before the text is picked out. It is turned
+back into a link before the rules for the end of the text run. The tags stay as
+they are, because `<div>`s made into paragraphs would cost the page its
+pictures (5.20). Bylines, rows of links, share buttons, offers to sign up and
+lists of the site's own stories are given no marks, and Trafilatura still drops
+them. It also drops a list of links to the site's own pages that belongs to the
+article, which can leave a heading in the middle of the text with nothing under
+it.
+
+A review of this step found that the marks could do what they were there to
+prevent. A long link in a sentence can be all that keeps Trafilatura from taking
+a box for a menu, when the same box ends in a row of tags or share links. With
+that link hidden, the box went, sentence and all. The links in a box are now
+left as they are where hiding them would have it dropped, by Trafilatura's own
+measure, and so are links in loose words after a picture, which Trafilatura
+finds only by the link.
 
 A copy's markup is indented, and Trafilatura keeps the line breaks and spaces
 it finds inside a line of text. In trial 13 the byline stood at the top of the
@@ -1137,10 +1169,12 @@ Live pages are loaded sparingly and one at a time.
   are checked, and only when requested (5.24). A failure to find readable text
   tells us about those copies alone. A check page
   is known by its wording, and one in other words comes back as a few words
-  that the Retrieval Notes call very short. What text was left out of an article is not known (5.18), and a
-  picture that stands apart from the text is named only when it has a caption
-  (5.20). What a site sets after its article is recognised by its shape, and a
-  shape no trial has shown stays in the text (5.19).
+  that the Retrieval Notes call very short. Text left out of an article is noted
+  when it reads as a sentence. A lost heading, label or list of links is not, and
+  neither is anything on a page without an `<article>` (5.18). A picture that
+  stands apart from the text is named only when it has a caption (5.20). What a
+  site sets after its article is recognised by its shape, and a shape no trial
+  has shown stays in the text (5.19).
 
 ## 9. What I would change
 
