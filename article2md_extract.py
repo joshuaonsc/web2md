@@ -138,6 +138,8 @@ _INLINE_TAGS = {
 _TYPED_HEADING_RE = re.compile(r"#{1,6}(?:\s|$)")
 _TYPED_RULE_RE = re.compile(r"-{3,}")
 _HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+# The extractor writes all four as code in the line.
+_INLINE_CODE_TAGS = {"code", "kbd", "samp", "tt"}
 _SPACING_STYLE_RE = re.compile(
     r"(?:^|;)\s*(display|white-space)\s*:\s*([a-z-]+)", re.IGNORECASE
 )
@@ -1532,7 +1534,7 @@ def _escape_typed_lines(tree):
                 text = getattr(element, part)
                 opens = len(text) - len(text.lstrip())
                 setattr(element, part, text[:opens] + "\\" + text[opens:])
-        line, after_break = [], broken
+        line, after_break = [], broken or (after_break and not words)
 
     def add(element, part):
         if getattr(element, part):
@@ -1544,12 +1546,12 @@ def _escape_typed_lines(tree):
         if event == "start":
             is_break = element.tag == "br"
             runs_on = is_break or (
-                element.tag in _INLINE_TAGS | {"code"}
+                element.tag in _INLINE_TAGS | _INLINE_CODE_TAGS
                 and _spacing_style(element).get("display", "inline") == "inline"
             )
             if is_break or not runs_on:
                 end_line(broken=is_break)
-            alone = element.tag in _SPACING_KEPT_TAGS | _HEADING_TAGS
+            alone = element.tag in _SPACING_KEPT_TAGS | _HEADING_TAGS | _INLINE_CODE_TAGS
             open_elements.append((alone or open_elements[-1][0], runs_on))
             add(element, "text")
             continue

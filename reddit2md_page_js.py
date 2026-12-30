@@ -67,10 +67,11 @@ _EXTRACT_JS = r"""
   // tag is a character Unicode keeps out of text; one found there is dropped.
   const TYPED = "\uFDD0";
   function typed(text) {
-    return text.replaceAll(TYPED, "").replace(/[-#*+=_]/g, TYPED + "$&");
+    return text.replaceAll(TYPED, "").replace(/[-#*+=_`~]/g, TYPED + "$&");
   }
   // A backslash goes before the first typed character of a mark that would
-  // open its line, or make up all of it: a heading, a bullet, a rule, or the
+  // open its line, or make up all of it: a heading, a bullet, a code fence,
+  // which would swallow everything down to the next one, a rule, or the
   // line of "=" or "-" that turns the words above it into a heading. A Markdown
   // reader shows the character as typed. The line counts from after the quote
   // signs, bullets and numbers that stand before it.
@@ -80,7 +81,8 @@ _EXTRACT_JS = r"""
       const at = /^(?:[ \t]*(?:>|\*(?= )|\d+[.)](?= )))*[ \t]*/.exec(line)[0].length;
       const rest = line.slice(at);
       const words = rest.replaceAll(TYPED, "");
-      const opens = rest.startsWith(TYPED) && /^(?:#{1,6}|[-*+])(?:[ \t]|$)/.test(words);
+      const opens = rest.startsWith(TYPED) &&
+                    /^(?:(?:#{1,6}|[-*+])(?:[ \t]|$)|`{3}[^`]*$|~{3})/.test(words);
       const rule = /^(?:([-*_])[ \t]*(?:\1[ \t]*){2,}|-+|=+)[ \t]*$/.test(words);
       return line.slice(0, at) +
              (opens || rule ? rest.replace(TYPED, "\\") : rest).replaceAll(TYPED, "");
@@ -178,7 +180,11 @@ _EXTRACT_JS = r"""
           // A backslash would show inside code. A line break in front of a
           // typed mark becomes the space it is shown as, so the mark cannot
           // open a line.
-          out += "`" + inner.replace(/\s*\n\s*(?=\uFDD0)/g, " ").replaceAll(TYPED, "") + "`";
+          // Each run of spaces is looked at once: a pattern that looks ahead for
+          // the mark took minutes over a few thousand empty lines.
+          out += "`" + inner.replace(/\s+\uFDD0?/g, (run) =>
+            run.includes("\n") && run.endsWith(TYPED) ? " " : run,
+          ).replaceAll(TYPED, "") + "`";
           break;
         // Three marks Reddit shows and plain words do not. Each is written as
         // it is typed on Reddit. Without them the words came through bare:
@@ -211,10 +217,15 @@ _EXTRACT_JS = r"""
           out += inner.slice(inner.trimEnd().length);
           break;
         }
-        case "pre":
-          out += "\n\n```\n" +
-                 child.textContent.replaceAll(TYPED, "").replace(/\n+$/, "") + "\n```\n\n";
+        case "pre": {
+          // The fence is longer than any run of backticks in the code, which
+          // would close it.
+          const code = child.textContent.replaceAll(TYPED, "").replace(/\n+$/, "");
+          const runs = (code.match(/`{3,}/g) || []).map((run) => run.length);
+          const fence = "`".repeat(Math.max(2, ...runs) + 1);
+          out += "\n\n" + fence + "\n" + code + "\n" + fence + "\n\n";
           break;
+        }
         case "blockquote":
           out += "\n\n> " + inner.trim().replace(/\n/g, "\n> ") + "\n\n";
           break;

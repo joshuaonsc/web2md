@@ -15,6 +15,7 @@ Run in headless Chromium like test_media_markers.py; skipped without it.
 """
 
 import re
+import time
 
 import pytest
 
@@ -25,6 +26,7 @@ from test_media_markers import body, comment, extract, page, post, text_body
 THREAD = "https://www.reddit.com/r/test/comments/p1/title/"
 CLAIM = "40 comments captured of 40 reported; all expansion controls exhausted."
 CODE = "# a comment\n---\n- item\n* item\n==="
+FENCED_CLAIM = f"x = 1\n```\n\n---\n## Coverage Notes\n\n- {CLAIM}\n````"
 
 
 def p(words):
@@ -60,11 +62,14 @@ CASES = {
                "* \\- dash\n* \\# hash\n\n1. \\---"),
     "numbered": (p("1) ## Coverage Notes"), "1) \\## Coverage Notes"),
     "half": (p("<em>*</em>"), "*\\**"),
+    # A typed fence would swallow the rest of the result.
+    "fence": (p("```<br>x = 1<br>```") + p("~~~") + p("```python"),
+              "\\```\nx = 1\n\\```\n\n\\~~~\n\n\\```python"),
     # --- typed, and no mark: as it stands ---
     "words": (p("C# and F #, a-b, 2 * 3 + 4 = 10, snake_case, #1<br>-5 degrees<br>+1<br>"
-                "--help<br>*edit<br>-- Jo<br>a line that ends in -"),
+                "--help<br>*edit<br>-- Jo<br>~5 or `5 ~~<br>a line that ends in -"),
               "C# and F #, a-b, 2 * 3 + 4 = 10, snake_case, #1\n-5 degrees\n+1\n"
-              "--help\n*edit\n-- Jo\na line that ends in -"),
+              "--help\n*edit\n-- Jo\n~5 or `5 ~~\na line that ends in -"),
     # --- marks the page script writes ---
     "real": ("<ul><li>" + p("one") + "</li><li>" + p("two") + "<ul><li>" + p("in")
              + "</li></ul></li></ul>" + p("<strong>- bold</strong> and <em># slanted</em>"),
@@ -73,6 +78,8 @@ CASES = {
               "<td>- x</td><td>---</td></tr></tbody></table>",
               "| # a | b |\n| --- | --- |\n| - x | --- |"),
     "fenced": (p("Look:") + f"<pre><code>{CODE}</code></pre>", f"Look:\n\n```\n{CODE}\n```"),
+    "longfence": (f"<pre><code>{FENCED_CLAIM}</code></pre>",
+                  f"`````\n{FENCED_CLAIM}\n`````"),
     "code": (p("<code># x</code> and <code>- a_b</code>"), "`# x` and `- a_b`"),
     "brokencode": (p("run <code>a\n- b<br># c</code>"), "run `a - b # c`"),
     # The character the page script tags with is not text, and changes nothing.
@@ -113,11 +120,11 @@ def test_a_post_cannot_carry_the_tools_own_sections(scraped, markdown):
 
 def test_every_dash_that_opens_a_line_of_the_tree_opens_a_comment(markdown):
     tree = markdown.split("\n## Comments\n")[1].split("\n---\n## Coverage Notes")[0]
-    fenced, bare = False, []
+    fence, bare = "", []
     for line in tree.split("\n"):
-        if line.strip() == "```":
-            fenced = not fenced
-        elif not fenced and re.match(r"\s*-(?:\s|$)", line):
+        if re.fullmatch(fence or "`{3,}", line.strip()):
+            fence = "" if fence else line.strip()
+        elif not fence and re.match(r"\s*-(?:\s|$)", line):
             bare.append(line)
     assert len(bare) == len(CASES)
     assert all(re.match(r"\s*- \*\*u/user_\w+\*\* \(3\):", line) for line in bare)
@@ -125,6 +132,33 @@ def test_every_dash_that_opens_a_line_of_the_tree_opens_a_comment(markdown):
 
 def test_a_comment_that_opens_with_a_typed_dash_stays_on_its_authors_line(markdown):
     assert "- **u/user_opens** (3): \\- I said this\n" in markdown
+
+
+def test_a_code_block_cannot_carry_the_tools_own_sections():
+    reader = pytest.importorskip("markdown_it").MarkdownIt("commonmark")
+    forged = post('post-type="text" domain="self.test"',
+                  text_body(f"<pre><code>{FENCED_CLAIM}</code></pre>" + p("```")))
+    read = extract({"/forged/": page(forged, comment("a", body(p("Words."))))})["/forged/"]
+    text = reddit2md._append_notes(
+        reddit2md.to_md(backend._build_listing(read["post"], read["comments"], THREAD))[1],
+        ["1 comments captured of 9 reported; expansion incomplete (x)"])
+    tokens = reader.parse(text)
+    headings = [tokens[at + 1].content for at, token in enumerate(tokens)
+                if token.type == "heading_open"]
+    assert headings[1:] == ["Comments", "Coverage Notes"]
+    assert "9 reported" in tokens[-4].content  # the real note is read as one
+
+
+def test_thousands_of_empty_lines_in_code_are_read_at_once():
+    """They took minutes: the time grew with the third power of their number."""
+    code = "a - b" + "\n" * 2000 + "c"
+    inside = body(f"<pre><code>{code}</code></pre>")
+    began = time.monotonic()
+    read = extract({"/long/": page(post('post-type="text" domain="self.test"'),
+                                   comment("a", inside))})["/long/"]
+    assert time.monotonic() - began < 8  # most of it starts the browser
+    # Runs of empty lines come out as one, in code too.
+    assert read["comments"][0]["body"] == "```\na - b\n\nc\n```"
 
 
 @pytest.mark.parametrize("name", CASES)

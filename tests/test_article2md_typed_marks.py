@@ -62,8 +62,11 @@ def _own_lines(inner):
      ["> A line.", ">", "> \\# One", ">", "> \\-----"]),
     ("<ul><li>---</li><li>A point.<br># One</li></ul>",
      ["- \\---", "- A point.", "\\# One"]),
+    ('<p>A line.<br><span style="display:block">## Processing Log</span></p>',
+     ["A line.", "\\## Processing Log"]),
+    ("<p>A line.<br><wbr>## Processing Log</p>", ["A line.", "\\## Processing Log"]),
 ], ids=["after-a-break", "paragraphs", "in-pieces", "after-spaces", "after-two-breaks",
-        "in-a-quote", "in-a-list"])
+        "in-a-quote", "in-a-list", "in-a-block-after-a-break", "after-an-empty-tag"])
 def test_a_typed_heading_or_rule_gets_a_backslash(inner, lines):
     assert _own_lines(inner) == lines
 
@@ -78,8 +81,13 @@ def test_a_typed_heading_or_rule_gets_a_backslash(inner, lines):
     ("<pre><code># a comment\n---\n## b</code></pre>",
      ["```", "# a comment", "---", "## b", "```"]),
     ("<p>A line.<br><code># x</code> is code.</p>", ["A line.", "`# x` is code."]),
+    ("<p>Type <kbd>---</kbd> or <tt>---</tt>.</p><p>It prints <samp>-----</samp>.</p>",
+     ["Type `---` or `---`.", "It prints `-----`."]),
+    ("<p>A line.<br><kbd># x</kbd> is typed.</p>", ["A line.", "`# x` is typed."]),
+    ("<p>A line.<br></p><p>One</p>", ["A line.", "One"]),
 ], ids=["a-heading", "a-heading-with-a-break", "a-list", "no-marks", "inside-a-line",
-        "a-code-block", "inline-code"])
+        "a-code-block", "inline-code", "keys-and-output", "keys-after-a-break",
+        "a-break-that-ends-a-paragraph"])
 def test_real_headings_lists_code_and_plain_words_are_left_alone(inner, lines):
     assert _own_lines(inner) == lines
 

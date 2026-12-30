@@ -411,12 +411,15 @@ now stands before a typed heading mark, rule or bullet where it would open a
 line, and a Markdown reader shows the character as it was typed. Typed and
 written marks can be told apart only while the page's text is read, so the page
 script tags the typed ones there and settles them once the lines are final.
-Code is left as it stands. A thread's title is written on one line, and a `#`
+Code is left as it stands, and its fence is made longer than any run of
+backticks in it, which would otherwise end the block early. A thread's title is written on one line, and a `#`
 that ends it gets the backslash too, because a reader would drop it.
 
 An article had the same gap in two places that the extractor does not escape:
 a `#` after a line break, and a line of dashes. Both get the backslash before
-the text is picked out. An article's real heading is kept as it is, so one that
+the text is picked out. Three rare forms still get through: a `<pre>` without
+`<code>`, a line break inside inline code, and bare text styled to keep its line
+breaks. An article's real heading is kept as it is, so one that
 reads "Retrieval Notes" still looks like the tool's. The tool's own sections
 are the last in a result.
 
