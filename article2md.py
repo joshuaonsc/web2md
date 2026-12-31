@@ -1,4 +1,4 @@
-"""Fetch one article through archive.is, the FT app, WSJ or the Washington Post.
+"""Fetch one article from archive.is or a supported publisher.
 
 Usage: python article2md.py URL [-o DIR] [--vault SOURCE] [--snapshot COPY]
 """
@@ -805,6 +805,30 @@ def _same_nyt_page(first, second):
     )
 
 
+def _nyt_browser():
+    """Only the server owner can opt in to opening NYT links in regular Chrome."""
+    browser = os.environ.get("WEB2MD_NYT_BROWSER", "").strip().lower() or "chromium"
+    if browser not in {"chromium", "chrome"}:
+        raise Article2MdError("WEB2MD_NYT_BROWSER must be chromium or chrome", kind="internal")
+    return browser
+
+
+def _nyt_chrome_url(url):
+    """Restrict what a caller can open in the owner's ordinary browser session."""
+    address = _nyt_url(url)
+    parts = urlsplit(address)
+    if (len(address) > 2048 or not re.fullmatch(r"(?:/[a-zA-Z0-9_-]+)+\.html", parts.path)
+            or (parts.query and not all(
+                re.fullmatch(r"[a-zA-Z0-9._~-]+=[a-zA-Z0-9._~-]*", field)
+                for field in parts.query.split("&")
+            ))):
+        raise Article2MdError(
+            "Regular Chrome requires a direct dated NYT article link with a simple path and query",
+            kind="bad_request",
+        )
+    return address
+
+
 def _same_wsj_page(first, second):
     """Identify the same WSJ article across its section and /articles/ URLs."""
     first, second = urlsplit(first), urlsplit(second)
@@ -885,10 +909,22 @@ def _read_wsj(url, cancel_event, browser):
     return body, result["metadata"], source_url, notes
 
 
-def _read_nyt(url, cancel_event):
-    print("[article2md] nyt_bpc using headless Chromium", file=sys.stderr, flush=True)
+def _read_nyt(url, address, cancel_event, browser):
+    if browser == "chrome":
+        worker = "article2md_nyt_chrome.py"
+        label = "regular Google Chrome on macOS"
+        note = ("The page was read from a new window in the server owner's regular "
+                "Google Chrome session on macOS.")
+    else:
+        worker = "article2md_nyt.py"
+        label = "headless Chromium"
+        note = ("The page was rendered in a fresh headless Chromium session using "
+                "Chromium's desktop Chrome user agent and matching client hints, with "
+                "selected NYT metering blocks from BPC's rule. BPC's request-only "
+                "Google-InspectionTool user agent is not applied.")
+    print(f"[article2md] nyt_bpc using {label}", file=sys.stderr, flush=True)
     rendered = _run_worker(
-        "article2md_nyt.py", {"url": _nyt_url(url)}, b"",
+        worker, {"url": address}, b"",
         _MAX_FETCH_SECONDS, "NYT browser rendering", cancel_event,
     )
     if rendered.get("status") != "ok":
@@ -905,7 +941,8 @@ def _read_nyt(url, cancel_event):
         )
     source_url = rendered.get("url")
     content = rendered.get("html")
-    if (not _same_nyt_page(source_url, url)
+    if (not _same_nyt_page(source_url, address)
+            or (browser == "chrome" and source_url not in (address, address.partition("?")[0]))
             or not isinstance(content, str) or not content):
         raise Article2MdError("NYT browser returned an invalid article result", kind="internal")
     html = content.encode("utf-8")
@@ -914,7 +951,7 @@ def _read_nyt(url, cancel_event):
             "NYT browser returned an article that is too large to read", kind="unreadable"
         )
     result = _extract_content(
-        html, source_url, _nyt_url(url), cancel_event,
+        html, source_url, address, cancel_event,
         content_type="text/html; charset=utf-8", nyt_direct=True,
     )
     if not result.get("metadata_verified"):
@@ -934,10 +971,7 @@ def _read_nyt(url, cancel_event):
         "Vault used: nyt_bpc.",
         f"Original article URL: {url}",
         f"Read directly from The New York Times at {source_url}",
-        "The page was rendered in a fresh headless Chromium session using "
-        "Chromium's desktop Chrome user agent and matching client hints, with "
-        "selected NYT metering blocks from BPC's rule. BPC's request-only "
-        "Google-InspectionTool user agent is not applied.",
+        note,
         "Link and image URLs are extracted from the publisher's HTML.",
         *_extraction_notes(rendered), *_extraction_notes(result),
     ]
@@ -1268,7 +1302,10 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
     if wsj_browser:
         wsj_url = _wsj_chrome_url(url) if wsj_browser == "chrome" else _wsj_url(url)
     wapo_url = _wapo_url(url) if vault == "wapo_crawler" else None
-    nyt_url = _nyt_url(url) if vault == "nyt_bpc" else None
+    nyt_browser = _nyt_browser() if vault == "nyt_bpc" else None
+    nyt_url = None
+    if nyt_browser:
+        nyt_url = _nyt_chrome_url(url) if nyt_browser == "chrome" else _nyt_url(url)
     direct_url = app_url or wsj_url or wapo_url or nyt_url
     validate_url(direct_url or url,
                  allow_local=allow_local and not direct_url)
@@ -1288,7 +1325,7 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
         elif wapo_url:
             body, metadata, source_url, notes = _read_wapo(url, cancel_event)
         elif nyt_url:
-            body, metadata, source_url, notes = _read_nyt(url, cancel_event)
+            body, metadata, source_url, notes = _read_nyt(url, nyt_url, cancel_event, nyt_browser)
         else:
             body, metadata, source_url, notes = _read_archive(url, cancel_event, snapshot)
         if len(body) > _MAX_BODY_CHARS:
@@ -1420,7 +1457,8 @@ def slugify(title):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Read an article through archive.is, the FT web app, WSJ or the Washington Post as Markdown.",
+        description=("Read an article from archive.is, the FT web app, WSJ, "
+                     "the Washington Post or The New York Times as Markdown."),
         epilog='example: python article2md.py "https://example.com/news/a-story" -o ~/notes',
     )
     parser.add_argument("url", help="article URL (http or https)")

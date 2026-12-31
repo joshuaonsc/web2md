@@ -480,25 +480,17 @@ async def article_to_markdown(
             fresh signed-out browser. `wsj_referrer` reads a WSJ article
             directly in fresh headless Chromium by default, or in regular
             Google Chrome on macOS if the server owner has enabled it.
-            `nyt_bpc` renders a New York Times article in fresh
-            headless Chromium using Chromium's desktop Chrome user agent and
-            matching client hints, plus selected NYT metering blocks from
-            BPC's rule. It does not apply BPC's request-only
-            `Google-InspectionTool/1.0` user agent. A publisher check or
-            possible preview may still stop it. Sources do not switch
-            automatically.
+            `nyt_bpc` reads a dated New York Times article directly in
+            fresh headless Chromium by default, or in regular Google Chrome
+            on macOS if the server owner enabled it for NYT. A publisher
+            check or possible preview may still stop it. The tool does not
+            switch browsers or sources on failure.
         snapshot: For archive.is, use newest (default), latest_readable to
             check up to three copies newest first, or an exact 14-digit UTC
             timestamp (YYYYMMDDhhmmss). Omit for direct publisher sources.
 
     `wapo_crawler` reads a Washington Post article directly with the crawler
     headers identified by BPC. A publisher check may still block it.
-
-    `nyt_bpc` uses Chromium's desktop Chrome user agent and matching client
-    hints, and applies selected NYT metering blocks from BPC's rule in an
-    isolated session. It does not apply BPC's request-only
-    `Google-InspectionTool/1.0` user agent or use a browser profile or
-    installed extension.
 
     The tool returns Markdown with article metadata, retrieval notes, a
     processing log, and the total result size. Article calls are serialized.

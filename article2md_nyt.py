@@ -43,13 +43,17 @@ _DIAGNOSTIC_HEADERS = (
 class NYTHTTPError(Article2MdError):
     """HTTP failure with a bounded, sanitized response diagnostic."""
 
-    def __init__(self, status, diagnostic):
-        super().__init__(f"NYT browser returned HTTP {status}", kind=kind_of_http_status(status))
-        self.diagnostic = diagnostic
+    def __init__(self, response):
+        status = response.status
+        self.diagnostic, verification = _response_details(response)
+        detail = " (publisher verification page)" if verification else ""
+        super().__init__(
+            f"NYT browser returned HTTP {status}{detail}", kind=kind_of_http_status(status)
+        )
 
 
-def _response_diagnostic(response):
-    """Return safe response headers and a short visible-text prefix."""
+def _response_details(response):
+    """Identify a verification response without logging its challenge payload."""
     try:
         headers = response.headers
     except Exception:
@@ -76,6 +80,7 @@ def _response_diagnostic(response):
 
     content_type = str(headers.get("content-type", "")).lower()
     body_prefix = "unavailable"
+    verification = False
     if any(kind in content_type for kind in ("text/", "application/json", "+json")):
         try:
             length = headers.get("content-length")
@@ -85,6 +90,7 @@ def _response_diagnostic(response):
                 raw = response.body()
                 truncated = len(raw) > _MAX_DIAGNOSTIC_BODY_BYTES
                 text = raw[:_MAX_DIAGNOSTIC_BODY_BYTES].decode("utf-8", errors="replace")
+                challenge = ".captcha-delivery.com/" in text.lower()
                 text = re.sub(
                     r"(?is)<(script|style|noscript)\b[^>]*>.*?</\1\s*>",
                     " ", text,
@@ -93,7 +99,12 @@ def _response_diagnostic(response):
                 text = re.sub(r"(?s)<[^>]*>", " ", text)
                 text = " ".join(html_unescape(text).split())
                 body_prefix = text[:_MAX_DIAGNOSTIC_BODY_CHARS]
-                if len(text) > _MAX_DIAGNOSTIC_BODY_CHARS or truncated:
+                if response.status in (401, 403) and (
+                    challenge or "please enable js and disable any ad blocker" in body_prefix.lower()
+                ):
+                    verification = True
+                    body_prefix = "(verification page omitted)"
+                elif len(text) > _MAX_DIAGNOSTIC_BODY_CHARS or truncated:
                     body_prefix += "…"
                 if not body_prefix:
                     body_prefix = "(empty)"
@@ -104,7 +115,8 @@ def _response_diagnostic(response):
         f"status={response.status}; url={address}; "
         f"headers={json.dumps(safe_headers, sort_keys=True)}; "
         f"body_prefix={json.dumps(body_prefix, ensure_ascii=False)}"
-    )
+    ), verification
+
 
 _ARTICLE_STATE = r"""
 () => {
@@ -117,7 +129,8 @@ _ARTICLE_STATE = r"""
     const text = document.body?.innerText?.toLowerCase() || '';
     const checks = [
         'verify you are human', 'are you a robot', 'complete the captcha',
-        'unusual activity', 'access denied', 'we need to make sure you are human'
+        'unusual activity', 'access denied', 'we need to make sure you are human',
+        'please enable js and disable any ad blocker'
     ];
     return {
         canonical: document.querySelector('head link[rel="canonical"]')?.href || null,
@@ -125,7 +138,9 @@ _ARTICLE_STATE = r"""
         bodies: bodies.length,
         paragraphs: paragraphs.length,
         words: paragraphs.join(' ').split(/\s+/).filter(Boolean).length,
-        humanCheck: checks.some(phrase => text.includes(phrase))
+        humanCheck: !!document.querySelector('iframe[src*=".captcha-delivery.com/"]') ||
+            (!paragraphs.length && checks.some(phrase => text.includes(phrase))),
+        login: !!document.querySelector('input[type="password"], #gateway-content')
     };
 }
 """
@@ -242,13 +257,12 @@ def _read_page(page, article_url):
             "NYT browser returned no response", kind=kind_of_http_status(None)
         )
     if response.status != 200:
-        raise NYTHTTPError(response.status, _response_diagnostic(response))
+        raise NYTHTTPError(response)
 
     started = time.monotonic()
     deadline = started + _RENDER_SECONDS
     previous = None
     stable_since = None
-    saw_human_check = False
     while time.monotonic() < deadline:
         if not _same_nyt_page(page.url, article_url):
             raise Article2MdError(
@@ -256,7 +270,9 @@ def _read_page(page, article_url):
             )
         state = page.evaluate(_ARTICLE_STATE)
         if state.get("humanCheck"):
-            saw_human_check = True
+            raise Article2MdError("NYT browser returned a publisher verification page", kind="refused")
+        if state.get("login"):
+            raise Article2MdError("NYT browser returned a sign-in or subscription page", kind="refused")
         canonical = state.get("canonical")
         if canonical and not _same_nyt_page(canonical, article_url):
             raise Article2MdError("NYT browser returned a different article", kind="unreadable")
@@ -282,8 +298,6 @@ def _read_page(page, article_url):
             previous, stable_since = None, None
         page.wait_for_timeout(250)
 
-    if saw_human_check:
-        raise Article2MdError("NYT browser returned a human-check page", kind="refused")
     raise Article2MdError("NYT browser did not render the requested article", kind="unreadable")
 
 
@@ -350,10 +364,10 @@ def render(url):
         ) from exc
 
 
-def main():
+def main(renderer=None):
     try:
         url = _nyt_url(json.load(sys.stdin)["url"])
-        result = {"status": "ok", **render(url)}
+        result = {"status": "ok", **(renderer or render)(url)}
     except NYTHTTPError as exc:
         result = {
             "status": "error", "error": str(exc), "kind": exc.kind,

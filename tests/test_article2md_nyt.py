@@ -1,6 +1,7 @@
 """Offline tests for the explicit NYT BPC-style browser source."""
 
 import socket
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +29,8 @@ PAGE = """<!doctype html><html><head>
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
+    monkeypatch.delenv("WEB2MD_NYT_BROWSER", raising=False)
+
     def denied(*args, **kwargs):
         raise AssertionError("NYT source tests must not access the network")
 
@@ -202,13 +205,84 @@ def test_403_response_diagnostic_keeps_safe_headers_and_visible_prefix():
                 b"</body></html>"
             )
 
-    diagnostic = nyt._response_diagnostic(Response())
+    error = nyt.NYTHTTPError(Response())
+    diagnostic = error.diagnostic
+    assert str(error) == "NYT browser returned HTTP 403"
     assert "status=403" in diagnostic
     assert "content-type" in diagnostic and "edge-proxy" in diagnostic
     assert "safe-request-id" in diagnostic and "Access denied." in diagnostic
     assert "private-script-value" not in diagnostic
     assert "session=do-not-log" not in diagnostic
     assert "private=tracking-value" not in diagnostic
+
+
+@pytest.mark.parametrize("body", [
+    b"<title>nytimes.com</title><p>Please enable JS and disable any ad blocker</p>",
+    b'<iframe src="https://geo.captcha-delivery.com/check"></iframe>',
+])
+def test_verification_response_reports_http_status_and_redacts_challenge(body):
+    response = SimpleNamespace(
+        status=403, url=URL + "?private-query",
+        headers={"server": "DataDome", "content-type": "text/html;charset=utf-8"},
+        body=lambda: body + b" private-value",
+    )
+    calls = []
+
+    def goto(url, **kwargs):
+        calls.append(url)
+        return response
+
+    with pytest.raises(nyt.NYTHTTPError, match="HTTP 403 .*verification page") as caught:
+        nyt._read_page(SimpleNamespace(goto=goto), URL)
+    assert caught.value.kind == "refused"
+    assert "DataDome" in caught.value.diagnostic
+    assert "private-" not in caught.value.diagnostic
+    assert calls == [URL]
+
+
+@pytest.fixture(scope="module")
+def browser():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        try:
+            chromium = pw.chromium.launch(headless=True)
+        except playwright.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
+        try:
+            yield chromium
+        finally:
+            chromium.close()
+
+
+@pytest.mark.parametrize("markup, reason", [
+    ("<p>nytimes.com Please enable JS and disable any ad blocker</p>", "verification"),
+    (PAGE.replace("<main>", '<iframe src="https://geo.captcha-delivery.com/check"></iframe><main>'),
+     "verification"),
+    (PAGE.replace("<main>", '<div id="gateway-content">Sign in</div><main>'), "sign-in"),
+    ('<form><input type="password"></form>', "sign-in"),
+], ids=["challenge", "challenge-overlay", "subscription", "login"])
+def test_http_200_access_checks_stop_before_accepting_any_article_text(browser, markup, reason):
+    page = browser.new_page(service_workers="block")
+    try:
+        page.route("**/*", lambda route: route.abort())
+        page.route(URL, lambda route: route.fulfill(status=200, content_type="text/html", body=markup))
+        with pytest.raises(article.Article2MdError, match=reason) as caught:
+            nyt._read_page(page, URL)
+        assert caught.value.kind == "refused"
+    finally:
+        page.close()
+
+
+def test_an_article_quoting_the_challenge_is_not_itself_a_challenge(browser):
+    page = browser.new_page(service_workers="block")
+    try:
+        page.route("**/*", lambda route: route.abort())
+        page.set_content(PAGE.replace("The town approved", "Please enable JS and disable any ad blocker"))
+        assert not page.evaluate(nyt._ARTICLE_STATE)["humanCheck"]
+    finally:
+        page.close()
 
 
 def test_nyt_403_diagnostic_reaches_tool_log_without_retry_or_fallback(monkeypatch, capsys):

@@ -1288,7 +1288,7 @@ Commits: [`524f4fe`][524f4fe],
 The local BPC 4.5.1.5 rule allows cookies, sends the custom
 `Google-InspectionTool/1.0` request user agent on non-static requests and
 blocks the publisher's metering requests. BPC changes the HTTP request header
-while the browser retains its ordinary JavaScript identity. The source uses
+while the browser retains its ordinary JavaScript identity. The default reader uses
 Chromium's desktop Chrome user agent and matching client hints for requests
 and page JavaScript, and blocks selected metering requests from the BPC rule.
 It does not apply BPC's current request-only user agent, load the extension or
@@ -1316,9 +1316,41 @@ with a DataDome server header and a JavaScript challenge message. The reader
 confirmed the same article opens in a browser with BPC enabled. The 403 does
 not identify which request or browser attributes DataDome evaluated, and it
 does not establish whether changing any one attribute would affect the
-response. The source has not been shown to reproduce the full article or
-distinguish every preview. Offline tests use invented article text with the
-observed NYT markup.
+response.
+
+On 2026-12-31 the unmodified headless reader again received a DataDome
+HTTP 403 for the December 13 rare-earths story. The refusal came on the
+article navigation, before the extractor ran. The reader now labels the
+recognizable verification response and omits the challenge payload from
+its diagnostic. A refusal ends the call.
+
+Two live calls through the local MCP handler with regular Chrome on the
+same Mac returned all 37 article-body paragraphs in order and both in-body
+images and captions. The first lacked a byline. Chrome saved no JSON-LD,
+and the `article:author` field held a profile link. Reading the printed name
+from the Times' `byl` metadata restored the author on the second call.
+The final comparison also verified the headline, date, summary, lead image
+and lead caption. The CLI also returned the story with the author, date
+and three image links. These results establish what worked for that page
+and session. The cause of the 403 and the completeness of other articles
+remain uncertain.
+
+As with WSJ, regular Chrome requires a separate, local opt-in. Only enable
+`WEB2MD_NYT_BROWSER=chrome` if every caller can be trusted with the article
+access of the Mac owner's browser. Chrome controls redirects, extensions
+and network requests. The worker accepts only simple dated NYT article
+links, addresses its own window and tab by ID and checks the full story
+path before saving or closing. It checks the snapshot and first HTML part
+against the requested URL, then verifies a single canonical link, headline
+and article body. The private capture is removed after reading.
+
+The worker keeps the headline, summary, lead figures, article body and
+selected public metadata. It rejects verification and sign-in pages and
+looks for the truncator before discarding hidden elements. Without the
+paid marker from JSON-LD, it conservatively rejects a body of at most two
+paragraphs totaling 100 words or fewer. This may reject a complete short
+story. Offline tests use invented text and simulated Chrome captures,
+including a 37-paragraph story and a 12-paragraph preview.
 
 ## 6. Testing
 
@@ -1452,11 +1484,8 @@ Live pages are loaded sparingly and one at a time.
 ## 11. Not yet decided
 
 - What to do with a result larger than the client's limit (5.14).
-- Reproduce the reader's BPC-rendered NYT page in fresh headless Chromium and
-  verify it against the full-page and preview examples (5.27). The source is
-  implemented as `nyt_bpc`, but live source validation remains open; the pull
-  request stays a draft until the browser returns the full example and rejects
-  the preview.
+- Whether fresh headless Chromium can reliably read the NYT example (5.27).
+  The successful live checks used the opt-in regular Chrome session.
 
 [archive.is]: https://archive.is/
 [8743c8a]: https://github.com/joshuaonsc/web2md/commit/8743c8a80e9ecc75feaee8a8ec1e992bfa49ccd3

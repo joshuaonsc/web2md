@@ -38,7 +38,7 @@ No session cookies, API keys, or Reddit account credentials are required.
 
 ## Setup
 
-For `ft_app`, `wsj_referrer` or `nyt_bpc`, run `playwright install chromium` after upgrading Playwright. These browser sources use [WebSocket routing](https://playwright.dev/python/docs/api/class-browsercontext#browser-context-route-web-socket), available from Playwright 1.48, to block WebSocket connections.
+For `ft_app` and the default browsers for `wsj_referrer` and `nyt_bpc`, run `playwright install chromium` after upgrading Playwright. These isolated browsers use [WebSocket routing](https://playwright.dev/python/docs/api/class-browsercontext#browser-context-route-web-socket), available from Playwright 1.48, to block WebSocket connections.
 
 The Playwright backend needs the Chromium binary, downloaded once via `playwright install chromium` (see above). Nothing else to configure — page loads use a realistic 1280×800 viewport and a browser-like locale/timezone to reduce bot-detection signals.
 
@@ -74,7 +74,7 @@ Both the CLI and `article_to_markdown` read exactly one source per call.
 | `ft_app` | The article in the Financial Times web app, in a fresh signed-out Chromium session. |
 | `wsj_referrer` | A direct WSJ read in isolated Chromium or, by local opt-in, regular Google Chrome on macOS. |
 | `wapo_crawler` | A direct Washington Post request with the crawler headers identified by BPC. |
-| `nyt_bpc` | A New York Times article rendered in fresh headless Chromium with Chromium's desktop Chrome user agent and matching client hints, plus selected NYT metering blocks from BPC's rule. |
+| `nyt_bpc` | A dated New York Times article in fresh headless Chromium by default, or regular Google Chrome on macOS by local opt-in. |
 
 Choose an archive copy with `--snapshot` on the CLI or `snapshot` on
 `article_to_markdown`. Omit it for direct publisher sources.
@@ -152,17 +152,40 @@ an installed extension or a saved archive copy. The project instructions
 select this source for Post links unless another source is requested. A
 failure does not automatically switch to the archive.
 
-`nyt_bpc` opens a dated New York Times article in a fresh headless Chromium
-session using Chromium's desktop Chrome user agent and matching client hints,
-and blocks selected NYT metering requests from BPC's rule. The local BPC
-rule's request-only `Google-InspectionTool/1.0` user agent is not applied. The
-source does not use an installed extension or the user's browser profile.
-The source checks that the canonical page identifies the requested article
-and rejects a human-check page or a possible preview, including the NYT
-optimistic-truncator marker. The preview check cannot prove that every
-returned article is complete. A
-publisher check or changed page may stop the read, and a failure does not
-switch to the archive.
+`nyt_bpc` reads a dated New York Times article directly. The default
+(`WEB2MD_NYT_BROWSER=chromium`) uses fresh, signed-out headless Chromium,
+a desktop Chrome user agent and matching client hints, and selected NYT
+metering blocks from BPC's rule. It uses no installed extension or profile.
+A publisher verification page can stop this browser before any text loads.
+The tool never switches browsers or sources after a refusal.
+
+**Using regular Google Chrome for NYT on macOS.** Enable this only if you
+trust every caller to open NYT articles and read the text available in your
+Chrome session. Chrome uses its usual history, cookies, extensions, redirects
+and network access. The isolated browser's network restrictions do not apply.
+
+Set `WEB2MD_NYT_BROWSER=chrome` in the launcher's `.env` and restart the
+server. Keep using `vault="nyt_bpc"`. The setting is independent of WSJ
+and cannot be chosen by an MCP caller. To try a single CLI call, run
+
+```bash
+WEB2MD_NYT_BROWSER=chrome python article2md.py 'https://www.nytimes.com/2026/12/13/business/china-us-rare-earths.html' --vault nyt_bpc
+```
+
+Use a direct dated `.html` link with a simple path and query. Chrome must
+be installed in a logged-in Mac desktop session. If prompted, allow the
+launching app to control Google Chrome under **System Settings → Privacy
+& Security → Automation**. No remote debugging or JavaScript from Apple
+Events is needed.
+
+Each call opens a new window, saves the rendered page in a private temporary
+folder and closes its own tab if it still shows the requested story. The
+worker checks both saved addresses and the canonical link, passes only the
+identified story and selected public metadata to the extractor, and removes
+the capture. It never reads the profile directory or exports cookies.
+Both browsers reject recognized checks and likely previews, including NYT's
+`optimistic-truncator` marker. These checks cannot guarantee completeness.
+Remove the setting and restart the server to restore the default.
 
 For `ft_app`, supply an HTTP or HTTPS address on `ft.com`, `www.ft.com`
 or `app.ft.com` with the path `/content/<UUID>`. Only the article ID goes
