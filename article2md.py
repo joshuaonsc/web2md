@@ -8,6 +8,7 @@ import atexit
 import contextvars
 import ipaddress
 import json
+import os
 import re
 import socket
 import subprocess
@@ -737,6 +738,29 @@ def _wsj_url(url):
     )
 
 
+# Chrome uses the ordinary network and profile here. Restrict what an MCP
+# caller can open more narrowly than in the isolated browser. In particular,
+# reject paths with encoded separators, traversal, or arbitrary WSJ endpoints.
+_WSJ_CHROME_PATH = re.compile(
+    r"(?:/[a-zA-Z0-9_-]+)+/[a-zA-Z0-9_-]+-(?:[a-fA-F0-9]{8}|[0-9]{10,16})/?"
+)
+_WSJ_CHROME_QUERY = re.compile(
+    r"[a-zA-Z0-9._~-]+=[a-zA-Z0-9._~-]*(?:&[a-zA-Z0-9._~-]+=[a-zA-Z0-9._~-]*)*"
+)
+
+
+def _wsj_chrome_url(url):
+    parts = urlsplit(_wsj_url(url))
+    address = urlunsplit(("https", "www.wsj.com", parts.path, parts.query, ""))
+    if (len(address) > 2048 or not _WSJ_CHROME_PATH.fullmatch(parts.path)
+            or (parts.query and not _WSJ_CHROME_QUERY.fullmatch(parts.query))):
+        raise Article2MdError(
+            "Regular Chrome requires a direct WSJ article link ending in its article ID",
+            kind="bad_request",
+        )
+    return address
+
+
 _NYT_ARTICLE = re.compile(
     r"/20[0-9]{2}/(?:0[1-9]|1[0-2])/(?:0[1-9]|[12][0-9]|3[01])/"
     r"(?:[A-Za-z0-9._~%-]+/)*[A-Za-z0-9._~%-]+\.html"
@@ -798,10 +822,29 @@ def _same_wsj_page(first, second):
     )
 
 
-def _read_wsj(url, cancel_event):
-    print("[article2md] wsj_referrer using headless Chromium", file=sys.stderr, flush=True)
+def _wsj_browser():
+    # Only the machine's owner can opt in to using a regular Chrome session.
+    # No caller-controlled tool argument can select it, even after a refusal.
+    browser = os.environ.get("WEB2MD_WSJ_BROWSER", "").strip().lower() or "chromium"
+    if browser not in {"chrome", "chromium"}:
+        raise Article2MdError("WEB2MD_WSJ_BROWSER must be chromium or chrome", kind="internal")
+    return browser
+
+
+def _read_wsj(url, cancel_event, browser):
+    if browser == "chrome":
+        worker = "article2md_wsj_chrome.py"
+        label = "regular Google Chrome on macOS"
+        note = ("The page was read from a new window in the server owner's regular "
+                "Google Chrome session on macOS.")
+    else:
+        worker = "article2md_wsj.py"
+        label = "headless Chromium"
+        note = ("The page was rendered in a fresh headless Chromium session with a "
+                "Chrome-compatible browser identity and the news-aggregator referrer identified by BPC.")
+    print(f"[article2md] wsj_referrer using {label}", file=sys.stderr, flush=True)
     rendered = _run_worker(
-        "article2md_wsj.py", {"url": _wsj_url(url)}, b"",
+        worker, {"url": _wsj_url(url)}, b"",
         _MAX_FETCH_SECONDS, "WSJ browser rendering", cancel_event,
     )
     if rendered.get("status") != "ok":
@@ -835,8 +878,7 @@ def _read_wsj(url, cancel_event):
         "Vault used: wsj_referrer.",
         f"Original article URL: {url}",
         f"Read directly from the Wall Street Journal at {source_url}",
-        "The page was rendered in a fresh headless Chromium session with a "
-        "Chrome-compatible browser identity and the news-aggregator referrer identified by BPC.",
+        note,
         "Link and image URLs are extracted from the publisher's HTML.",
         *_extraction_notes(result),
     ]
@@ -1221,7 +1263,10 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
     vault = _normalise_vault(vault)
     _validate_snapshot(snapshot, vault)
     app_url = _ft_app_url(url) if vault == "ft_app" else None
-    wsj_url = _wsj_url(url) if vault == "wsj_referrer" else None
+    wsj_browser = _wsj_browser() if vault == "wsj_referrer" else None
+    wsj_url = None
+    if wsj_browser:
+        wsj_url = _wsj_chrome_url(url) if wsj_browser == "chrome" else _wsj_url(url)
     wapo_url = _wapo_url(url) if vault == "wapo_crawler" else None
     nyt_url = _nyt_url(url) if vault == "nyt_bpc" else None
     direct_url = app_url or wsj_url or wapo_url or nyt_url
@@ -1239,7 +1284,7 @@ def fetch_article(url, vault=DEFAULT_VAULT, *, allow_local=False, snapshot=DEFAU
         if app_url:
             body, metadata, source_url, notes = _read_ft_app(url, app_url, cancel_event)
         elif wsj_url:
-            body, metadata, source_url, notes = _read_wsj(url, cancel_event)
+            body, metadata, source_url, notes = _read_wsj(url, cancel_event, wsj_browser)
         elif wapo_url:
             body, metadata, source_url, notes = _read_wapo(url, cancel_event)
         elif nyt_url:

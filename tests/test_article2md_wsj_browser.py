@@ -365,3 +365,32 @@ def test_browser_surfaces_http_failure(page):
     serve(page, "<html><body>Check page</body></html>", status=401)
     with pytest.raises(article.Article2MdError, match="WSJ browser returned HTTP 401"):
         wsj._read_page(page, URL)
+
+
+@pytest.mark.parametrize("status, markup, reason", [
+    (401, '<p>Please enable JS and disable any ad blocker</p>', 'publisher verification page'),
+    (403, '<script src="https://geo.captcha-delivery.com/check.js"></script>',
+     'publisher verification page'),
+    (401, '<form>Sign in <input type="password"></form>', 'sign-in page'),
+    (200, '<p>Please enable JS and disable any ad blocker</p>', 'publisher verification page'),
+])
+def test_access_pages_are_refused_without_retry_or_leaking_page_text(
+        page, monkeypatch, status, markup, reason):
+    monkeypatch.setattr(wsj, "_RENDER_SECONDS", 0.1)
+    seen = serve(page, f"<html><body>{markup}<p>private-value</p></body></html>", status=status)
+    with pytest.raises(article.Article2MdError) as caught:
+        wsj._read_page(page, URL)
+    assert caught.value.kind == "refused"
+    assert reason in str(caught.value)
+    if status != 200:
+        assert f"HTTP {status}" in str(caught.value)
+    assert "private-value" not in str(caught.value)
+    assert seen == [article._WSJ_REFERRER]
+
+
+def test_no_verification_diagnosis_from_article_text_or_unknown_response(page):
+    page.set_content('<main><article><p data-type="paragraph">'
+                     'Please enable JS and disable any ad blocker</p></article></main>')
+    assert wsj._access_page(page) is None
+    page.set_content("<p>Access denied</p>")
+    assert wsj._access_page(page) is None

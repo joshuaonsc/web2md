@@ -38,6 +38,8 @@ def page(body=STORY, *, canonical=URL):
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
+    monkeypatch.delenv("WEB2MD_WSJ_BROWSER", raising=False)
+
     def denied(*args, **kwargs):
         raise AssertionError("the WSJ tests must not access the network")
 
@@ -48,6 +50,7 @@ def offline(monkeypatch):
 
 
 def browser_result(monkeypatch, result=None):
+    monkeypatch.delenv("WEB2MD_WSJ_BROWSER", raising=False)
     calls = []
     run = article._run_worker
     if result is None:

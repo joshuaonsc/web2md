@@ -237,14 +237,45 @@ def _is_preview(state, article_url):
     return bool(state.get("paid") and state.get("paragraphs", 0) <= 2 and words <= 100)
 
 
+_ACCESS_PAGE = r"""
+() => {
+    if (document.querySelector('main article p[data-type="paragraph"]')) return null;
+    const text = (document.body?.innerText || '').trim();
+    if (text.length > 1500) return null;
+    if (/^please enable js and disable any ad blocker/i.test(text) ||
+        document.querySelector('iframe[src*=".captcha-delivery.com/"], script[src*=".captcha-delivery.com/"]'))
+        return 'check';
+    if (document.querySelector('input[type="password"]') && /sign in|log in/i.test(text))
+        return 'login';
+    return null;
+}
+"""
+
+
+def _access_page(page):
+    """Describe a known barrier without logging response text, cookies or tokens."""
+    try:
+        result = page.evaluate(_ACCESS_PAGE)
+    except Exception:
+        # A closing tab or a non-HTML response must not mask the HTTP status.
+        return None
+    if result == "check":
+        return "publisher verification page"
+    if result == "login":
+        return "sign-in page"
+    return None
+
+
 def _read_page(page, article_url):
     response = page.goto(
         article_url, referer=_WSJ_REFERRER, wait_until="domcontentloaded", timeout=30_000,
     )
     if not response or response.status != 200:
         status = f"HTTP {response.status}" if response else "no response"
+        barrier = _access_page(page) if response and response.status in (401, 403) else None
+        detail = f" ({barrier})" if barrier else ""
         raise Article2MdError(
-            f"WSJ browser returned {status}",
+            f"WSJ browser returned {status}{detail}",
             kind=kind_of_http_status(response.status if response else None),
         )
     started = time.monotonic()
@@ -292,6 +323,9 @@ def _read_page(page, article_url):
                 )
             return {"url": _wsj_url(page.url), "html": content}
         page.wait_for_timeout(250)
+    barrier = _access_page(page)
+    if barrier:
+        raise Article2MdError(f"WSJ browser returned a {barrier}", kind="refused")
     if saw_preview:
         raise Article2MdError(
             "WSJ browser returned only a possible article preview", kind="unreadable"
@@ -359,10 +393,10 @@ def render(url):
         ) from exc
 
 
-def main():
+def main(renderer=None):
     try:
         url = _wsj_url(json.load(sys.stdin)["url"])
-        result = {"status": "ok", **render(url)}
+        result = {"status": "ok", **(renderer or render)(url)}
     except Article2MdError as exc:
         result = {"status": "error", "error": str(exc), "kind": exc.kind}
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))

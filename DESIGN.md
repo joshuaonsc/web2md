@@ -1195,7 +1195,7 @@ access. The worker obtains native platform details from a locally fulfilled
 synthetic page, then makes one article navigation; the synthetic page makes no
 network request. It does not use the reader's browser, profile or extension.
 
-Browser requests are restricted to the publisher hosts and resources needed
+In isolated Chromium, requests are restricted to the publisher hosts and resources needed
 to render, and a redirect is checked before it is followed. A move between
 sections is accepted only for the same full article slug and eight-digit
 hexadecimal ID. The canonical address and rendered article must identify
@@ -1206,6 +1206,41 @@ worker removes identified publisher footer, author-bio and related-story element
 passing the page to the existing Markdown and picture extractor. Existing
 time, size, cancellation and one-article-at-a-time limits still apply.
 Offline tests use made-up pages, including previews and unsafe redirects.
+
+On 2026-12-30 the same outage article returned a 770-byte HTTP 401 page
+with DataDome and CAPTCHA markers in both Playwright 1.56 / Chromium 141
+and the previously successful Playwright 1.60 / Chromium 148. Fresh,
+signed-out Chrome 159 also received a 401 on the two trial articles.
+Changing the executable alone did not restore access. The isolated worker
+now identifies recognizable verification and sign-in pages without copying
+the response text into diagnostics.
+
+On the same Mac, regular Google Chrome 159 loaded both articles. Three rounds
+through the MCP handler returned all 11 marked paragraphs of the Azure
+outage article and all 21 of the email outage article. The final round also
+verified both headlines, subheadings, image links and captions. The trials do not
+isolate the effect of profile state, extensions, or other browser differences.
+They cannot establish continued access or the completeness of future pages.
+
+The server owner can opt in with `WEB2MD_WSJ_BROWSER=chrome`. The same
+`wsj_referrer` call then opens one regular Chrome window on macOS. Chrome
+handles the visit with its own settings and extensions. The worker neither
+sets a referrer in this mode nor reads cookies from the user's profile.
+Only enable this mode if all server callers are trusted to open articles
+in that browser. A caller's argument, a missing dependency or a failed request
+will never switch a server into this mode.
+
+The regular browser can follow redirects and load outside resources. The
+worker accepts only WSJ article paths ending in an ID and simple query
+parameters. It addresses its new tab by window and tab ID and checks the
+host and story slug before asking Chrome to save a single file. It checks
+both MHTML addresses and the canonical link before passing any text back.
+Only the first HTML part is parsed, without executing scripts or loading
+resources. The page's article word-count meta tag replaces the script data
+that Chrome omits from a saved page. The worker keeps one article, its
+headline and subheading, and selected article metadata. A private temporary
+directory holds the capture during the call. The worker removes it on exit,
+including ordinary cancellation.
 
 Commits: [`004aedb`][004aedb], [`82e3590`][82e3590], [`8743c8a`][8743c8a].
 

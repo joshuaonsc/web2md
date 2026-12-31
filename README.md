@@ -72,7 +72,7 @@ Both the CLI and `article_to_markdown` read exactly one source per call.
 | --- | --- |
 | `archive.is` (default) | One saved copy selected by `snapshot`. |
 | `ft_app` | The article in the Financial Times web app, in a fresh signed-out Chromium session. |
-| `wsj_referrer` | A direct WSJ request with the news-aggregator referrer identified by BPC. |
+| `wsj_referrer` | A direct WSJ read in isolated Chromium or, by local opt-in, regular Google Chrome on macOS. |
 | `wapo_crawler` | A direct Washington Post request with the crawler headers identified by BPC. |
 | `nyt_bpc` | A New York Times article rendered in fresh headless Chromium with Chromium's desktop Chrome user agent and matching client hints, plus selected NYT metering blocks from BPC's rule. |
 
@@ -109,14 +109,36 @@ heading is left with nothing under it. Other lost lists and lost headings are
 not reported. A Washington Post page read directly is held against its own source
 text, and the call fails if any is missing.
 
-`wsj_referrer` requests an article directly from `wsj.com` or
-`www.wsj.com` in a fresh, signed-out headless Chromium session using the
-referrer identified by BPC. Its Chrome-compatible client hints retain the
-browser's own platform and version. It uses the shared Markdown extractor and
-does not use your Chrome profile or require Chrome or BPC to be installed.
-The publisher can still block the request or change its page, and preview
-detection cannot guarantee that every article is complete. A failure does not
-switch to the archive.
+`wsj_referrer` reads `wsj.com` or `www.wsj.com` directly. The default
+(`WEB2MD_WSJ_BROWSER=chromium`) uses fresh, signed-out headless Chromium with
+the referrer identified by BPC. It needs neither your Chrome profile nor an
+installed extension. Both browser options use the shared Markdown extractor.
+A publisher check, sign-in prompt or possible preview can still stop a read.
+The tool never tries another browser or source after a refusal.
+
+**Using regular Google Chrome for WSJ on macOS.** Only enable this for
+trusted MCP callers. Anyone who can call the tool can then open WSJ articles
+in your regular Chrome session and read the article text available to that
+session. Chrome uses its usual history, cookies, extensions, redirects and
+network settings. The isolated browser's network restrictions do not apply.
+
+Set `WEB2MD_WSJ_BROWSER=chrome` in the launcher's `.env` and restart the
+server. For the CLI, prefix the command with that setting. Keep using
+`vault="wsj_referrer"`. The browser choice is local and cannot be set by
+an MCP caller. Supply a direct article link with its article ID. Use the
+clean link if a sharing query contains encoded characters.
+
+Chrome must be installed in a logged-in macOS desktop session. The first
+read may prompt you to allow the launching app to control Google Chrome
+under **System Settings → Privacy & Security → Automation**. No remote
+debugging or JavaScript from Apple Events setting is needed.
+
+Each call opens a new Chrome window, saves the rendered page to a private
+temporary file, and closes the tab it created if it still shows that story.
+The worker checks the saved address, canonical link, and article body. It
+passes the story and selected metadata to the extractor and removes the
+temporary file. It does not read the profile directory or export cookies.
+To switch back, remove the setting and restart the server.
 
 The project instructions select `wsj_referrer` for WSJ links unless another
 source is requested. The CLI and MCP defaults remain `archive.is` when the

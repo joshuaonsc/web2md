@@ -477,9 +477,10 @@ async def article_to_markdown(
         vault: Use `archive.is` (default) for a saved copy, or
             `ft_app` for a Financial Times /content/<UUID> link on ft.com,
             www.ft.com or app.ft.com. The latter reads the FT web app in a
-            fresh signed-out browser. `wsj_referrer` renders a WSJ article
-            directly in fresh headless Chromium with a news-aggregator
-            referrer. `nyt_bpc` renders a New York Times article in fresh
+            fresh signed-out browser. `wsj_referrer` reads a WSJ article
+            directly in fresh headless Chromium by default, or in regular
+            Google Chrome on macOS if the server owner has enabled it.
+            `nyt_bpc` renders a New York Times article in fresh
             headless Chromium using Chromium's desktop Chrome user agent and
             matching client hints, plus selected NYT metering blocks from
             BPC's rule. It does not apply BPC's request-only
